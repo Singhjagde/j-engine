@@ -1,7 +1,11 @@
-/// Blood and Box3D as a library for phones: `libmobile.so` for Android, `libmobile.a` for iPhones.
+/// Blood and Box3D as a library for Android. Blood has no Android section in `Ffi`, so Box3D comes
+/// ready-made from `tools/android_libs.sh`.
 Package {
     name: "mobile"
     caps: []
     deps: [Dep { name: "physics", caps: [], allow_ffi: true }]
-    ffi: Ffi { symbols: ["mobile_*"] }
+    ffi: Ffi {
+        symbols: ["mobile_*"]
+        common: Link { libs: ["box3d", "m"], lib_dirs: ["vendor/lib"] }
+    }
 }

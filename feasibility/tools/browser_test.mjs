@@ -25,7 +25,7 @@ await new Promise(done => server.once('listening', done))
 
 const profile = fs.mkdtempSync(path.join(os.tmpdir(), 'j-engine-'))
 const flags = ['--headless=new', '--remote-debugging-port=0', `--user-data-dir=${profile}`, '--no-first-run', '--enable-unsafe-webgpu', '--window-size=420,420']
-if (software) flags.push('--use-webgpu-adapter=swiftshader', '--enable-features=Vulkan', '--no-sandbox')
+if (software) flags.push('--use-webgpu-adapter=swiftshader', '--enable-features=Vulkan', '--use-vulkan=swiftshader', '--use-angle=swiftshader', '--disable-vulkan-surface', '--no-sandbox', '--disable-dev-shm-usage')
 const browser = spawn(chrome, [...flags, `http://127.0.0.1:${server.address().port}/`], { stdio: 'ignore' })
 let failed = true
 try {
@@ -49,7 +49,7 @@ try {
     fs.writeFileSync(path.join(here, 'out', 'triangle.png'), Buffer.from((await call('Page.captureScreenshot')).data, 'base64'))
     console.log(JSON.stringify(result, null, 1))
 
-    const strongest = rgb => rgb.indexOf(Math.max(...rgb))
+    const strongest = rgb => rgb ? rgb.indexOf(Math.max(...rgb)) : -1
     const checks = {
         'no page or WebGPU errors': !result.error && result.errors.length === 0,
         'triangle covers about a third of the view': result.triangle > 0.28 && result.triangle < 0.36,

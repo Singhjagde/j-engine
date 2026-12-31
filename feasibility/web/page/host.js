@@ -6,6 +6,7 @@ async function run() {
     const adapter = await navigator.gpu?.requestAdapter()
     if (!adapter) return { error: navigator.gpu ? 'no WebGPU adapter' : 'this browser has no WebGPU' }
     const device = await adapter.requestDevice()
+    device.lost.then(info => errors.push(`graphics lost (${info.reason}): ${info.message}`))
     device.addEventListener('uncapturederror', e => errors.push(e.error.message))
     const canvas = document.getElementById('view')
     const context = canvas.getContext('webgpu')

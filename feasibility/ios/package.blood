@@ -1,0 +1,7 @@
+/// Blood and Box3D as a library for iPhones.
+Package {
+    name: "ios"
+    caps: []
+    deps: [Dep { name: "physics", caps: [], allow_ffi: true }]
+    ffi: Ffi { symbols: ["ios_*"] }
+}

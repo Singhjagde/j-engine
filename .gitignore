@@ -4,6 +4,7 @@ bin/
 **/dist/
 feasibility/out/
 feasibility/web/vendor/
+feasibility/mobile/vendor/
 *.pdb
 
 # Made by `bengine new` and `bengine upgrade`; they hold the path of this folder on one computer

@@ -20,7 +20,7 @@ want=$(grep "  $file\$" "$here/blood.sha256" | cut -d' ' -f1)
 have=$( (sha256sum "$file" 2>/dev/null || shasum -a 256 "$file") | cut -d' ' -f1)
 [ "$want" = "$have" ] || { echo "$file does not match tools/blood.sha256" >&2; exit 1; }
 case "$file" in
-    *.zip) unzip -q "$file"; bin=$folder/bin ;;
+    *.zip) /c/Windows/System32/tar.exe -xf "$file"; bin=$folder/bin ;;
     *) tar xzf "$file"; bin=$folder ;;
 esac
 rm "$file"
