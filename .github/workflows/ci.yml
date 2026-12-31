@@ -4,9 +4,6 @@ on:
   pull_request:
 permissions:
   contents: read
-concurrency:
-  group: ci-${{ github.ref }}
-  cancel-in-progress: true
 defaults:
   run:
     shell: bash
@@ -73,6 +70,12 @@ jobs:
       - uses: actions/checkout@v4
       - name: Install Blood
         run: tools/install_blood.sh "$RUNNER_TEMP/blood" | tail -1 >> "$GITHUB_PATH"
+      # LLVM 18's wasm-ld gives Blood and the C library overlapping memory. 22 is known to work.
+      - name: Install LLVM 22
+        run: |
+          curl -fsSL --retry 3 https://apt.llvm.org/llvm.sh -o "$RUNNER_TEMP/llvm.sh"
+          sudo bash "$RUNNER_TEMP/llvm.sh" 22
+          echo /usr/lib/llvm-22/bin >> "$GITHUB_PATH"
       - name: Build Box3D for the browser
         run: |
           base=https://github.com/WebAssembly/wasi-sdk/releases/download/wasi-sdk-35
@@ -80,13 +83,14 @@ jobs:
           curl -fsSL "$base/wasi-sysroot-35.0+m.tar.gz" | tar xz
           curl -fsSL "$base/libclang_rt-35.0+m.tar.gz" | tar xz
           cd "$GITHUB_WORKSPACE/feasibility"
-          PATH="$(ls -d /usr/lib/llvm-*/bin | sort -V | tail -1):$PATH"
           tools/web_libs.sh "$RUNNER_TEMP/wasi/wasi-sysroot-35.0+m" "$RUNNER_TEMP/wasi/libclang_rt-35.0+m/wasm32-unknown-wasip1/libclang_rt.builtins.a"
       - name: Build the page
         run: |
-          PATH="$(ls -d /usr/lib/llvm-*/bin | sort -V | tail -1):$PATH"
           mkdir -p out/web && cp web/page/* out/web/
           blood build web --emit cdylib --target wasm32-wasip1 -o out/web/web.wasm
+        working-directory: feasibility
+      - name: Physics and memory
+        run: node tools/wasm_test.mjs out/web/web.wasm
         working-directory: feasibility
       - run: node tools/browser_test.mjs --software
         working-directory: feasibility
