@@ -1,0 +1,264 @@
+/// Collision: pushing round bodies out of solids, and ray casts.
+namespace engine
+
+const DEG: f32 = 0.017453292
+
+/// How far and which way to move to get out of a solid.
+@derive(Copy)
+pub struct Push { normal: math.Vec3, depth: f32 }
+
+/// What a capsule touched while being pushed out of solids.
+@derive(Copy)
+pub struct Contact { ground: bool = false, ground_uid: u32 = 0, wall: bool = false }
+
+/// Result of a ray cast. `index` is valid until the end of the current step.
+@derive(Copy)
+pub struct Hit { index: u64, uid: u32, point: math.Vec3, normal: math.Vec3, distance: f32 }
+
+@derive(Copy)
+struct RayHit { t: f32, normal: math.Vec3 }
+
+fn sign_of(x: f32) -> f32 { if x < 0.0 { -1.0 } else { 1.0 } }
+
+/// Pushes away from a point `q` on the surface, for a sphere centred at `p`.
+fn push_from_point(p: math.Vec3, q: math.Vec3, r: f32) -> Option<Push> {
+    let d = p.sub(q)
+    let l2 = d.length_sq()
+    if l2 >= r * r || l2 < 0.0000000001 { return .None }
+    let l = l2.sqrt()
+    .Some(Push { normal: d.scale(1.0 / l), depth: r - l })
+}
+
+fn push_box(p: math.Vec3, r: f32, h: math.Vec3) -> Option<Push> {
+    let q = p.clamp(h.neg(), h)
+    if p.sub(q).length_sq() > 0.0000000001 { return push_from_point(p, q, r) }
+    // The centre is inside: leave through the nearest face.
+    let dx = h.x - p.x.abs()
+    let dy = h.y - p.y.abs()
+    let dz = h.z - p.z.abs()
+    if dy <= dx && dy <= dz {
+        .Some(Push { normal: math.Vec3.new(0.0, sign_of(p.y), 0.0), depth: dy + r })
+    } else if dx <= dz {
+        .Some(Push { normal: math.Vec3.new(sign_of(p.x), 0.0, 0.0), depth: dx + r })
+    } else {
+        .Some(Push { normal: math.Vec3.new(0.0, 0.0, sign_of(p.z)), depth: dz + r })
+    }
+}
+
+fn push_cylinder(p: math.Vec3, r: f32, rad: f32, half: f32) -> Option<Push> {
+    let flat = (p.x * p.x + p.z * p.z).sqrt()
+    let inside_side = flat <= rad
+    let inside_ends = p.y.abs() <= half
+    if inside_side && inside_ends {
+        let side = rad - flat
+        let end = half - p.y.abs()
+        if end <= side || flat < 0.0001 {
+            return .Some(Push { normal: math.Vec3.new(0.0, sign_of(p.y), 0.0), depth: end + r })
+        }
+        return .Some(Push { normal: math.Vec3.new(p.x / flat, 0.0, p.z / flat), depth: side + r })
+    }
+    let k: f32 = if inside_side { 1.0 } else { rad / flat }
+    let q = math.Vec3.new(p.x * k, std.f32.clamp(p.y, -half, half), p.z * k)
+    push_from_point(p, q, r)
+}
+
+fn push_ball(d: math.Vec3, r: f32, rad: f32) -> Option<Push> {
+    let reach = r + rad
+    let l2 = d.length_sq()
+    if l2 >= reach * reach { return .None }
+    let l = l2.sqrt()
+    if l < 0.0001 { return .Some(Push { normal: math.Vec3.Y, depth: reach }) }
+    .Some(Push { normal: d.scale(1.0 / l), depth: reach - l })
+}
+
+/// How a sphere at `c` with radius `r` must move to stop overlapping `e`.
+/// With `flat` set (2D games) depth along Z is ignored.
+pub fn push_sphere(e: Entity, c: math.Vec3, r: f32, flat: bool) -> Option<Push> {
+    let d = c.sub(e.pos)
+    if flat { d.z = 0.0 }
+    let reach = r + e.size.length() * 0.5
+    if d.length_sq() > reach * reach { return .None }
+    let h = e.size.scale(0.5)
+    if e.shape == .Sphere { return push_ball(d, r, h.x) }
+    if e.shape == .Quad && !flat { return .None }
+    if flat { h.z = 1000000.0 }
+    let p = e.rot.conjugate().mul_vec3(d)
+    let local = match e.shape {
+        .Cylinder => push_cylinder(p, r, h.x, h.y)
+        .Cone => push_cylinder(p, r, h.x, h.y)
+        .Capsule => {
+            let s = std.f32.max(h.y - h.x, 0.0)
+            push_ball(math.Vec3.new(p.x, p.y - std.f32.clamp(p.y, -s, s), p.z), r, h.x)
+        }
+        _ => push_box(p, r, h)
+    }
+    match local {
+        .Some(l) => .Some(Push { normal: e.rot.mul_vec3(l.normal), depth: l.depth })
+        .None => .None
+    }
+}
+
+/// Moves an upright capsule out of every solid. `walk` turns floor contacts into standing.
+pub fn push_capsule(
+    es: Vec<Entity>, flat: bool, walk: bool, radius: f32, height: f32, mut feet: math.Vec3,
+    mut vel: math.Vec3,
+) -> Contact {
+    let out = Contact {}
+    for _ in 0..3 {
+        let moved = false
+        for e in es {
+            if !e.alive || e.body != .Solid { continue }
+            for k in 0..3u32 {
+                let y = if k == 0 { radius } else if k == 1 { height * 0.5 } else { height - radius }
+                let c = math.Vec3.new(feet.x, feet.y + y, feet.z)
+                let .Some(p) = push_sphere(e, c, radius, flat) else { continue }
+                if p.depth < 0.00001 { continue }
+                let n = p.normal
+                moved = true
+                if walk && n.y > 0.65 {
+                    // Straight up, so standing on a slope does not slide.
+                    feet.y += p.depth / n.y
+                    if vel.y < 0.0 { vel.y = 0.0 }
+                    out.ground = true
+                    out.ground_uid = e.uid
+                } else {
+                    feet = feet.add(n.scale(p.depth))
+                    let into = vel.dot(n)
+                    if into < 0.0 { vel = vel.sub(n.scale(into)) }
+                    if n.y.abs() < 0.65 { out.wall = true }
+                }
+            }
+        }
+        if !moved { break }
+    }
+    out
+}
+
+fn ray_ball(o: math.Vec3, d: math.Vec3, rad: f32) -> Option<RayHit> {
+    let b = o.dot(d)
+    let c = o.length_sq() - rad * rad
+    if c > 0.0 && b > 0.0 { return .None }
+    let disc = b * b - c
+    if disc < 0.0 { return .None }
+    let t = std.f32.max(-b - disc.sqrt(), 0.0)
+    .Some(RayHit { t, normal: o.add(d.scale(t)).normalize_or_zero() })
+}
+
+fn ray_box(o: math.Vec3, d: math.Vec3, h: math.Vec3) -> Option<RayHit> {
+    let near: f32 = 0.0
+    let far: f32 = 1000000000.0
+    let n = d.neg()
+    let os = [o.x, o.y, o.z]
+    let ds = [d.x, d.y, d.z]
+    let hs = [h.x, h.y, h.z]
+    for i in 0..3u64 {
+        if ds[i].abs() < 0.0000001 {
+            if os[i].abs() > hs[i] { return .None }
+            continue
+        }
+        let a = (-hs[i] - os[i]) / ds[i]
+        let b = (hs[i] - os[i]) / ds[i]
+        let lo = std.f32.min(a, b)
+        let hi = std.f32.max(a, b)
+        if lo > near {
+            near = lo
+            let s: f32 = if ds[i] > 0.0 { -1.0 } else { 1.0 }
+            n = math.Vec3.new(if i == 0 { s } else { 0.0 }, if i == 1 { s } else { 0.0 }, if i == 2 { s } else { 0.0 })
+        }
+        if hi < far { far = hi }
+        if near > far { return .None }
+    }
+    .Some(RayHit { t: near, normal: n })
+}
+
+fn ray_cylinder(o: math.Vec3, d: math.Vec3, rad: f32, half: f32) -> Option<RayHit> {
+    let best: Option<RayHit> = .None
+    let a = d.x * d.x + d.z * d.z
+    if a > 0.0000001 {
+        let b = o.x * d.x + o.z * d.z
+        let c = o.x * o.x + o.z * o.z - rad * rad
+        let disc = b * b - a * c
+        if disc < 0.0 { return .None }
+        let t = (-b - disc.sqrt()) / a
+        let y = o.y + d.y * t
+        if t >= 0.0 && y.abs() <= half {
+            best = .Some(RayHit { t, normal: math.Vec3.new(o.x + d.x * t, 0.0, o.z + d.z * t).normalize_or_zero() })
+        }
+    }
+    if d.y.abs() > 0.0000001 {
+        let s = -sign_of(d.y)
+        let t = (s * half - o.y) / d.y
+        let x = o.x + d.x * t
+        let z = o.z + d.z * t
+        let closer = match best {
+            .Some(b) => t < b.t
+            .None => true
+        }
+        if t >= 0.0 && x * x + z * z <= rad * rad && closer {
+            best = .Some(RayHit { t, normal: math.Vec3.new(0.0, s, 0.0) })
+        }
+    }
+    best
+}
+
+/// Where a ray first meets `e`. `dir` must have length 1.
+fn ray_entity(e: Entity, origin: math.Vec3, dir: math.Vec3) -> Option<RayHit> {
+    let h = e.size.scale(0.5)
+    let to = origin.sub(e.pos)
+    if e.shape == .Sphere { return ray_ball(to, dir, h.x) }
+    // Skip the exact test when the ray misses the surrounding ball.
+    if ray_ball(to, dir, e.size.length() * 0.5) is .None { return .None }
+    let inv = e.rot.conjugate()
+    let o = inv.mul_vec3(to)
+    let d = inv.mul_vec3(dir)
+    let local = match e.shape {
+        .Cylinder => ray_cylinder(o, d, h.x, h.y)
+        .Cone => ray_cylinder(o, d, h.x, h.y)
+        .Capsule => {
+            let s = std.f32.max(h.y - h.x, 0.0)
+            let best = ray_cylinder(o, d, h.x, s)
+            for k in 0..2u32 {
+                let y = if k == 0 { s } else { -s }
+                let .Some(b) = ray_ball(math.Vec3.new(o.x, o.y - y, o.z), d, h.x) else { continue }
+                let closer = match best {
+                    .Some(x) => b.t < x.t
+                    .None => true
+                }
+                if closer { best = .Some(b) }
+            }
+            best
+        }
+        _ => ray_box(o, d, h)
+    }
+    match local {
+        .Some(l) => .Some(RayHit { t: l.t, normal: e.rot.mul_vec3(l.normal) })
+        .None => .None
+    }
+}
+
+/// The first entity a ray meets, ignoring held items, dead entities and any with tag `skip`.
+/// With `solids_only`, only `Solid` entities stop the ray.
+pub fn World.raycast(
+    w: World, origin: math.Vec3, dir: math.Vec3, range: f32, skip: str = "", solids_only: bool = false,
+) -> Option<Hit> {
+    let d = dir.normalize_or_zero()
+    if d.length_sq() < 0.5 { return .None }
+    let best: Option<Hit> = .None
+    let nearest = range
+    for i in 0..w.entities.len() {
+        let hit = {
+            let e = w.entities.get_view(i) ?? return .None
+            if !e.alive || e.held || !e.visible || (solids_only && e.body != .Solid) { continue }
+            if !skip.is_empty() && e.tag == skip { continue }
+            let .Some(h) = ray_entity(e, origin, d) else { continue }
+            (h, e.uid)
+        }
+        if hit.0.t < nearest {
+            nearest = hit.0.t
+            best = .Some(Hit {
+                index: i, uid: hit.1, point: origin.add(d.scale(hit.0.t)), normal: hit.0.normal, distance: hit.0.t,
+            })
+        }
+    }
+    best
+}

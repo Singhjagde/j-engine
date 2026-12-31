@@ -1,0 +1,41 @@
+namespace hot_host
+
+@repr(C) @derive(Copy)
+pub struct State { ticks: u64, distance: f64, speed: f64 }
+
+priv extern service Loader {
+    fn open(log: u64, path: std.ffi.CStr) -> u64 = "ma_dlopen"
+    fn find(log: u64, library: u64, name: std.ffi.CStr) -> u64 = "ma_dlsym"
+    @indirect fn tick(call: u64, mut state: State)
+}
+
+/// Usage: hot_host FOLDER EXTENSION. Loads FOLDER/game1.EXTENSION and moves on to game2, game3 and so
+/// on as soon as FOLDER/game2.ready appears. Stops after game3.
+pub fn main() needs { std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.Stdio } fails { std.sys.IoError } {
+    let folder = std.sys.Env.arg(0) ?? "out/hot"
+    let extension = std.sys.Env.arg(1) ?? "dll"
+    provide { Loader, std.Unsafe } {
+        let state = State { ticks: 0, distance: 0.0, speed: 0.0 }
+        let version: u64 = 0
+        let call: u64 = 0
+        // One minute at most.
+        for _ in 0..12000 {
+            let next = version + 1
+            if std.sys.Fs.exists("$folder/game$next.ready") ?? false {
+                let library = provide { std.mem.Arena } {
+                    Loader.open(0, std.ffi.CStr.from_str("$folder/game$next.$extension") ?? c"")
+                }
+                let found = if library == 0 { 0 } else { Loader.find(0, library, c"game_tick") }
+                if found == 0 { std.sys.Stdio.write_out("version $next: could not load\n")?; return }
+                let before = state.ticks
+                call = found
+                version = next
+                Loader.tick(call, mut state)
+                std.sys.Stdio.write_out("version $version: ticks $before -> ${state.ticks}, speed ${state.speed}\n")?
+                if version == 3 { return }
+            }
+            if call != 0 { Loader.tick(call, mut state) }
+            std.sys.Clock.sleep(std.time.millis(5))
+        }
+    }
+}

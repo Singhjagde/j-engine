@@ -1,0 +1,16 @@
+/// miniaudio (C, public domain or MIT-0) called from Blood.
+Package {
+    name: "audio"
+    caps: []
+    ffi: Ffi {
+        symbols: ["ma_*"]
+        common: Link {
+            c_sources: ["vendor/miniaudio/miniaudio.c"]
+            include_dirs: ["vendor/miniaudio"]
+            c_flags: ["-std=c11", "-O2"]
+        }
+        linux: Link { libs: ["m", "dl"], ld_flags: ["-pthread"] }
+        macos: Link { frameworks: ["CoreFoundation", "CoreAudio", "AudioToolbox"] }
+        windows: Link { libs: ["ole32", "user32", "advapi32"] }
+    }
+}

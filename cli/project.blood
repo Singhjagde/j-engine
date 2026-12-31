@@ -1,0 +1,184 @@
+/// Finds the engine, the game and the Blood compiler, and builds only what changed.
+namespace bengine
+
+/// Why a command could not finish, and what to do about it.
+pub struct Stop { message: str, hint: str = "" }
+
+pub fn stopped(message: str, hint: str = "") -> Stop { Stop { message: message.clone(), hint: hint.clone() } }
+
+/// Where things are: the engine's own folder, the game's folder and the Blood compiler.
+pub struct Place { home: str, game: str, blood: str }
+
+fn slashes(p: str) -> str { std.text.replace(p, "\\", "/") }
+
+fn is_file(path: str) -> bool needs { std.sys.Fs } {
+    let .Ok(s) = try std.sys.Fs.stat(path) else { return false }
+    s.kind == .File
+}
+
+/// The engine folder: BENGINE_HOME, or the folder above the one holding this program.
+pub fn find_home() -> str needs { std.sys.Fs, std.sys.Env, std.sys.Process } fails { Stop } {
+    let tries: Vec<str> = []
+    if std.sys.Env.var_non_empty("BENGINE_HOME") is .Some(h) { tries.push(slashes(h)) }
+    let exe = std.sys.Process.self_path() ?? ""
+    if !exe.is_empty() {
+        let dir = std.path.parent(slashes(exe)) ?? "."
+        tries.push(std.path.parent(dir) ?? "..")
+        tries.push(dir)
+    }
+    for t in tries { if is_file("$t/host/web/engine.js") { return t.clone() } }
+    fail stopped("The engine's files are missing.", "Keep bengine.exe in the bin folder of blood-engine, or set BENGINE_HOME to that folder.")
+}
+
+/// The Blood compiler: BLOOD_EXE, the normal install folder, or whatever is on PATH.
+pub fn find_blood() -> str needs { std.sys.Fs, std.sys.Env } {
+    if std.sys.Env.var_non_empty("BLOOD_EXE") is .Some(b) { return b }
+    if std.sys.Env.var_non_empty("LOCALAPPDATA") is .Some(l) {
+        let p = "${slashes(l)}/Programs/Blood/bin/blood.exe"
+        if is_file(p) { return p }
+    }
+    "blood"
+}
+
+/// What follows `prefix` in `text`, if `text` starts with it.
+pub fn after(text: str, prefix: str) -> Option<str> {
+    if std.text.starts_with(text, prefix) { .Some(text[prefix.len()..].clone()) } else { .None }
+}
+
+/// `path` as seen from the folder `base`. A full path, such as D:/x or /x, stays as it is.
+pub fn from_folder(base: str, path: str) -> str {
+    let p = slashes(path)
+    let full = std.text.starts_with(p, "/") || (p.len() > 1 && p.byte(1) == ':')
+    std.path.normalize(if full { p } else { std.path.join(base, p) })
+}
+
+/// Finds the game in `dir`, or in a folder above it.
+pub fn find_game(dir: str) -> str needs { std.sys.Fs } fails { Stop } {
+    let at = slashes(std.sys.Fs.resolve(dir) ?? dir.clone())
+    let first = at.clone()
+    for _ in 0..12 {
+        if is_file("$at/scene.json") && is_file("$at/game/package.blood") { return at }
+        let .Ok(up) = try std.path.parent(at) else { break }
+        if up == at { break }
+        at = up
+    }
+    fail stopped("There is no game in $first.", "Go to a game's folder, pass --dir FOLDER, or make a game with: bengine new NAME")
+}
+
+/// Every file under `root`, as paths relative to it, in a fixed order.
+pub fn files_under(root: str) -> Vec<str> needs { std.sys.Fs } {
+    let out: Vec<str> = []
+    walk(root, "", mut out)
+    out.sort()
+    out
+}
+
+fn walk(root: str, rel: str, mut out: Vec<str>) needs { std.sys.Fs } {
+    let here = if rel.is_empty() { root.clone() } else { "$root/$rel" }
+    let .Ok(items) = try std.sys.Fs.list(here) else { return }
+    for e in items {
+        let p = if rel.is_empty() { e.name.clone() } else { "$rel/${e.name}" }
+        if e.kind == .Dir { walk(root, p, mut out) } else if e.kind == .File { out.push(p) }
+    }
+}
+
+/// A short text that changes when any of the files changes.
+pub fn stamp_of(root: str, files: Vec<str>) -> str needs { std.sys.Fs } {
+    let all = ""
+    for f in files {
+        let .Ok(s) = try std.sys.Fs.stat("$root/$f") else { continue }
+        all.push("$f ${s.len} ${s.modified.ns}\n")
+    }
+    "${std.hash.fnv1a(all)}"
+}
+
+/// The game's and engine's source files.
+fn sources(game: str) -> Vec<str> needs { std.sys.Fs } {
+    let out: Vec<str> = ["workspace.blood"]
+    for dir in ["game", "engine"] {
+        for f in files_under("$game/$dir") {
+            if std.text.ends_with(f, ".blood") && !std.text.ends_with(f, "_tests.blood") { out.push("$dir/$f") }
+        }
+    }
+    out
+}
+
+pub fn code_stamp(game: str) -> str needs { std.sys.Fs } { stamp_of(game, sources(game)) }
+
+/// Runs the Blood compiler in the game's folder and returns what it printed when it fails.
+pub fn run_blood(p: Place, args: Vec<str>) -> Option<str> needs { std.sys.Process } fails { Stop } {
+    let c = std.sys.command(p.blood)
+    c.args = args.clone()
+    c.cwd = p.game.clone()
+    c.timeout_ns = 600_000_000_000
+    let o = std.sys.Process.run_status(c) catch {
+        _ => fail stopped("The Blood compiler could not be started.", "Install Blood from https://github.com/anomalyco/blood, or set BLOOD_EXE to blood.exe.")
+    }
+    if o.status == (.Code { code: 0 }) { return .None }
+    let said = std.text.trim("${o.stdout}\n${o.stderr}")
+    .Some(if o.timed_out { "The compiler took longer than ten minutes.\n$said" } else { said })
+}
+
+/// What to build: the browser module or the program behind `bengine sim`.
+@derive(Copy)
+pub enum Product { Web, Sim }
+
+/// Builds when the sources changed since last time. Returns whether it had to build.
+pub fn build(p: Place, what: Product) -> bool needs { std.sys.Fs, std.sys.Process } fails { Stop, std.sys.IoError } {
+    let name = match what { .Web => "game.wasm", .Sim => "sim.exe" }
+    let out = "${p.game}/build/$name"
+    let note = "$out.stamp"
+    let now = code_stamp(p.game)
+    if is_file(out) && (std.sys.Fs.read_text(note) ?? "") == now { return false }
+    std.sys.Fs.make_dir_all("${p.game}/build")?
+    if !is_file("${p.game}/game/package.lock") {
+        if run_blood(p, ["pkg", "lock"])? is .Some(said) { fail stopped("The game's packages could not be locked.\n$said") }
+    }
+    let fresh = match what { .Web => "build/new.wasm", .Sim => "build/new.exe" }
+    let args: Vec<str> = match what {
+        .Web => ["build", "game.web", "-o", fresh.clone(), "--emit", "cdylib", "--target", "wasm32-unknown-unknown"]
+        .Sim => ["build", "game.sim", "-o", fresh.clone()]
+    }
+    if run_blood(p, args)? is .Some(said) { fail stopped("The game's code does not compile.\n$said", "Fix the lines named above. `bengine check` lists every mistake at once.") }
+    if is_file(out) { std.sys.Fs.remove(out)? }
+    std.sys.Fs.rename("${p.game}/$fresh", out)?
+    std.sys.write_text(note, now)?
+    true
+}
+
+/// Reads scene.json and stops with every mistake when it has any.
+pub fn good_scene(p: Place) -> str needs { std.sys.Fs } fails { Stop } {
+    let text = read_scene(p)?
+    let problems = scene_problems(p, text)
+    if problems.is_empty() { return text }
+    fail stopped("scene.json has mistakes:\n${list_problems(problems)}")
+}
+
+pub fn read_scene(p: Place) -> str needs { std.sys.Fs } fails { Stop } {
+    let text = std.sys.Fs.read_text("${p.game}/scene.json") catch { _ => fail stopped("scene.json could not be read as text.") }
+    // Some Windows editors put an invisible mark at the start of the file.
+    std.text.strip_prefix(text, "\u{feff}") ?? text
+}
+
+/// The scene's mistakes, including files it names that are not in the assets folder.
+pub fn scene_problems(p: Place, text: str) -> Vec<engine.Problem> needs { std.sys.Fs } {
+    let l = engine.load(text)
+    let out = l.problems.clone()
+    let lists = [("images", l.world.images.clone()), ("models", l.world.models.clone())]
+    for (key, files) in lists {
+        for f in files {
+            if is_file("${p.game}/assets/$f") { continue }
+            out.push(engine.Problem {
+                path: "scene.$key", message: "\"$f\" is not in the assets folder"
+                hint: engine.suggest(f, files_under("${p.game}/assets"))
+            })
+        }
+    }
+    out
+}
+
+pub fn list_problems(ps: Vec<engine.Problem>) -> str {
+    let out = ""
+    for p in ps { out.push("  ${p.path}: ${p.message}${if p.hint.is_empty() { "" } else { "  ${p.hint}" }}\n") }
+    std.text.trim_end(out)
+}

@@ -1,0 +1,30 @@
+namespace web
+
+/// WebGPU as the browser host offers it. Only JavaScript can reach WebGPU, so `page/host.js`
+/// implements these three calls and Blood decides everything that is drawn.
+pub extern service Gpu {
+    fn pipeline(wgsl: [u8]) -> u32 = "gpu_pipeline"
+    fn vertices(data: [f32]) -> u32 = "gpu_vertices"
+    fn draw(pipeline: u32, vertices: u32, count: u32, red: f32, green: f32, blue: f32) = "gpu_draw"
+}
+
+priv const SHADER: str = r#"
+struct Out { @builtin(position) at: vec4f, @location(0) color: vec3f }
+@vertex fn vs(@location(0) at: vec2f, @location(1) color: vec3f) -> Out {
+    return Out(vec4f(at, 0.0, 1.0), color);
+}
+@fragment fn fs(in: Out) -> @location(0) vec4f { return vec4f(in.color, 1.0); }
+"#
+
+/// Draws one triangle with a red, a green and a blue corner on a dark blue background.
+@export("web_triangle")
+pub fn triangle() needs { Gpu } {
+    let corners: [f32; 15] = [
+        0.0, 0.8, 1.0, 0.0, 0.0,
+        -0.8, -0.8, 0.0, 1.0, 0.0,
+        0.8, -0.8, 0.0, 0.0, 1.0,
+    ]
+    let pipeline = Gpu.pipeline(SHADER)
+    let vertices = Gpu.vertices(corners)
+    Gpu.draw(pipeline, vertices, 3, 0.05, 0.05, 0.2)
+}

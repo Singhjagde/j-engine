@@ -1,0 +1,106 @@
+/// Prints what the engine offers. Everything comes from the engine itself, so it is never out of date.
+namespace bengine
+
+pub const INPUT_HELP: str = "An input script is a list of moves separated by spaces. Each one is BUTTONS, or BUTTONS:STEPS.
+There are 60 steps in a second. Buttons are held for that many steps (1 if left out), and join with +.
+
+  forward back left right jump fire aim use sprint reload restart
+  wait:STEPS        do nothing
+  look:X,Y:STEPS    turn by X degrees to the right and Y degrees up, spread over the steps
+
+Example: forward+sprint:60 look:90,0:20 jump fire wait:30
+"
+
+fn table(title: str, fields: Vec<engine.Field>) -> str {
+    let out = "$title\n"
+    for f in fields { out.push("  ${pad(f.name, 14)}${pad(f.kind, 26)}${f.help}\n") }
+    out.push("\n")
+    out
+}
+
+pub fn scene_text() -> str {
+    let out = "scene.json holds the level. Unknown keys and wrong types are refused.\n\n"
+    out.push(table("TOP LEVEL", engine.scene_fields()))
+    out.push(table("sky", engine.sky_fields()))
+    out.push(table("player", engine.player_fields()))
+    out.push(table("entities[] and prefabs{}", engine.entity_fields()))
+    out
+}
+
+@derive(std.Json)
+struct SceneTables { scene: Vec<engine.Field>, sky: Vec<engine.Field>, player: Vec<engine.Field>, entity: Vec<engine.Field> }
+
+pub fn scene_json() -> str {
+    std.json.encode(SceneTables {
+        scene: engine.scene_fields(), sky: engine.sky_fields(), player: engine.player_fields(), entity: engine.entity_fields()
+    })
+}
+
+@derive(std.Json)
+pub struct ApiItem { code: str, help: str }
+
+/// Public types and world functions, read from the engine's source.
+pub fn api(p: Place) -> Vec<ApiItem> needs { std.sys.Fs } fails { std.sys.IoError, std.Malformed } {
+    let out: Vec<ApiItem> = []
+    for name in ["world.blood", "types.blood", "physics.blood"] {
+        let text = std.sys.Fs.read_text("${p.home}/engine/$name")?
+        api_of(text, name == "world.blood", mut out)
+    }
+    for f in ["pub fn rgb(", "pub fn color("] {
+        let help = ""
+        for line in std.text.lines(std.sys.Fs.read_text("${p.home}/engine/scene.blood")?) {
+            if after(line, "/// ") is .Some(h) { help = if help.is_empty() { h } else { "$help $h" } }
+            else {
+                if std.text.starts_with(line, f) { out.push(ApiItem { code: std.text.replace(signature(line), "fn ", "fn engine."), help: help.clone() }) }
+                help = ""
+            }
+        }
+    }
+    out
+}
+
+fn signature(line: str) -> str {
+    let head = line[0..std.text.rfind(line, " {") ?? line.len()].clone()
+    std.text.trim(std.text.strip_prefix(head, "pub ") ?? head)
+}
+
+fn api_of(text: str, all: bool, mut out: Vec<ApiItem>) {
+    let help = ""
+    // The struct or enum being read, or "" between them.
+    let body = ""
+    for line in std.text.lines(text) {
+        if !body.is_empty() {
+            body.push("\n$line")
+            if line == "}" {
+                out.push(ApiItem { code: body.clone(), help: help.clone() })
+                body = ""
+                help = ""
+            }
+            continue
+        }
+        if after(line, "/// ") is .Some(h) {
+            help = if help.is_empty() { h } else { "$help $h" }
+            continue
+        }
+        if std.text.starts_with(line, "@") { continue }
+        if std.text.starts_with(line, "pub struct ") || std.text.starts_with(line, "pub enum ") {
+            body.push(line[4..])
+            if !std.text.ends_with(line, "}") { continue }
+            out.push(ApiItem { code: body.clone(), help: help.clone() })
+            body = ""
+        } else if std.text.starts_with(line, "pub fn ") && (all || std.text.starts_with(line, "pub fn Input.") || std.text.starts_with(line, "pub fn World.raycast")) {
+            out.push(ApiItem { code: signature(line), help: help.clone() })
+        }
+        help = ""
+    }
+}
+
+pub fn api_text(items: Vec<ApiItem>) -> str {
+    let out = "Game code lives in game/game.blood: `start(mut w: engine.World) -> State` runs once, and
+`update(mut w: engine.World, mut s: State)` runs 60 times a second, after physics.
+Call functions on the world, such as w.sound(\"hit\"). Types need their package name, such as engine.Entity.
+
+"
+    for i in items { out.push("${i.code}\n    ${i.help}\n\n") }
+    out
+}

@@ -1,0 +1,10 @@
+/// Blood, Box3D and a WebGPU triangle in one browser module. Build it with `tools/web.sh`.
+Package {
+    name: "web"
+    caps: []
+    deps: [Dep { name: "physics", caps: [], allow_ffi: true }]
+    ffi: Ffi {
+        symbols: ["web_*", "gpu_*"]
+        common: Link { libs: ["box3d", "c", "builtins"], lib_dirs: ["vendor/lib"], ld_flags: ["--allow-undefined"] }
+    }
+}

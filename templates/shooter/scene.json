@@ -1,0 +1,45 @@
+{
+  "name": "Drone Arena",
+  "look": "stylized",
+  "gravity": 20,
+  "sky": { "top": "#2f6fd6", "horizon": "#cfe6f7", "ground": "#6d6257", "sun": "#fff0d2", "sun_yaw": 35, "sun_pitch": 42, "sun_strength": 3, "fog": 0.008 },
+  "player": { "control": "first", "pos": [0, 0, 11], "yaw": 0, "speed": 6.5, "jump": 7.5, "fov": 75 },
+  "data": { "waves": 3, "drones_first_wave": 3, "drone_speed": 2.6, "drone_damage": 10, "seconds_between_hits": 1, "seconds_between_shots": 0.16 },
+  "prefabs": {
+    "drone": { "tag": "drone", "shape": "sphere", "size": 1.1, "color": "#e2483d", "metal": 0.3, "rough": 0.35, "glow": 0.25, "body": "walker", "hp": 3 },
+    "crate": { "shape": "box", "size": 1.5, "color": "#c98a4b", "surface": "planks", "rough": 0.8, "body": "solid" },
+    "pillar": { "shape": "cylinder", "size": [1.4, 5, 1.4], "color": "#d9d2c5", "surface": "stone", "rough": 0.85, "body": "solid" },
+    "cell": { "tag": "cell", "shape": "box", "size": 0.5, "color": "#3dff9e", "glow": 1.6, "spin": [40, 90, 0], "light": { "color": "#3dff9e", "range": 5, "strength": 1.6 } }
+  },
+  "entities": [
+    { "id": "floor", "size": [44, 1, 44], "pos": [0, -0.5, 0], "color": "#9aa7ad", "surface": "tiles", "rough": 0.6, "body": "solid" },
+    { "id": "wall-n", "size": [44, 5, 1], "pos": [0, 2.5, -22], "color": "#b9624a", "surface": "brick", "rough": 0.9, "body": "solid" },
+    { "id": "wall-s", "size": [44, 5, 1], "pos": [0, 2.5, 22], "color": "#b9624a", "surface": "brick", "rough": 0.9, "body": "solid" },
+    { "id": "wall-e", "size": [1, 5, 44], "pos": [22, 2.5, 0], "color": "#b9624a", "surface": "brick", "rough": 0.9, "body": "solid" },
+    { "id": "wall-w", "size": [1, 5, 44], "pos": [-22, 2.5, 0], "color": "#b9624a", "surface": "brick", "rough": 0.9, "body": "solid" },
+
+    { "id": "stage", "size": [9, 1.2, 7], "pos": [0, 0.6, -8], "color": "#7f8c93", "surface": "metal", "rough": 0.45, "metal": 0.6, "body": "solid" },
+    { "id": "stairs", "size": [4, 0.4, 0.8], "pos": [0, 0.2, -3], "color": "#8f9ca3", "surface": "metal", "rough": 0.5, "body": "solid" },
+    { "id": "stairs-top", "size": [4, 0.8, 0.8], "pos": [0, 0.4, -3.8], "color": "#8f9ca3", "surface": "metal", "rough": 0.5, "body": "solid" },
+    { "id": "ramp", "size": [3, 0.3, 6], "pos": [-6.9, 0.45, -8], "rot": [0, 90, 12], "color": "#e0a63c", "surface": "stripes", "rough": 0.7, "body": "solid" },
+    { "id": "lift", "size": [3, 0.4, 3], "pos": [9, 0.3, -8], "color": "#4d8fd1", "surface": "grid", "metal": 0.4, "rough": 0.4, "body": "solid", "move": { "to": [9, 4, -8], "seconds": 3.5 } },
+    { "id": "ledge", "size": [6, 0.5, 6], "pos": [14, 4, -14], "color": "#7f8c93", "surface": "metal", "metal": 0.6, "rough": 0.45, "body": "solid" },
+
+    { "id": "pillar-a", "prefab": "pillar", "pos": [-10, 2.5, 4], "repeat": { "count": [2, 1, 2], "step": [20, 0, 9] } },
+    { "id": "crate-a", "prefab": "crate", "pos": [5, 0.75, 3], "rot": [0, 18, 0] },
+    { "id": "crate-b", "prefab": "crate", "pos": [6.4, 0.75, 4.2], "rot": [0, -9, 0] },
+    { "id": "crate-c", "prefab": "crate", "pos": [5.6, 2.25, 3.5], "rot": [0, 40, 0] },
+    { "id": "crate-d", "prefab": "crate", "pos": [-5, 0.75, 2], "rot": [0, 31, 0] },
+    { "id": "ball-a", "shape": "sphere", "size": 1.2, "pos": [-2.6, 2, 3], "color": "#f4f1ea", "surface": "stripes", "rough": 0.3, "body": "ball", "bounce": 0.6 },
+    { "id": "orb", "shape": "sphere", "size": 1.6, "pos": [0, 3, -9.5], "color": "#e9eef2", "metal": 1, "rough": 0.08, "spin": [0, 30, 0], "body": "solid" },
+
+    { "id": "cell-a", "prefab": "cell", "pos": [14, 5, -14] },
+    { "id": "cell-b", "prefab": "cell", "pos": [-15, 0.9, -15] },
+    { "id": "cell-c", "prefab": "cell", "pos": [-15, 0.9, 14] },
+
+    { "id": "gun", "held": true, "size": [0.055, 0.075, 0.3], "pos": [0.2, -0.17, -0.56], "color": "#39424f", "metal": 0.5, "rough": 0.4 },
+    { "id": "gun-grip", "held": true, "size": [0.045, 0.13, 0.06], "pos": [0.2, -0.25, -0.46], "rot": [-14, 0, 0], "color": "#8a5a35", "rough": 0.8 },
+    { "id": "gun-barrel", "held": true, "shape": "cylinder", "rot": [90, 0, 0], "size": [0.034, 0.22, 0.034], "pos": [0.2, -0.155, -0.78], "color": "#e0a63c", "metal": 0.8, "rough": 0.3 },
+    { "id": "gun-flash", "held": true, "shape": "sphere", "size": 0.09, "pos": [0.2, -0.155, -0.93], "color": "#ffd98a", "glow": 6, "visible": false }
+  ]
+}

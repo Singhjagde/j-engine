@@ -1,0 +1,302 @@
+/// One simulation step: movers, player, bodies, touches and lifetimes.
+namespace engine
+
+const STEP_UP: f32 = 0.42
+
+/// Runs physics for one step. Game code runs after this, then `World.finish_step`.
+pub fn World.step(mut w: World, input: Input) {
+    w.input = input
+    w.hud.clear()
+    w.touched.clear()
+    w.ticks += 1
+    w.time += TICK
+    w.shake = std.f32.max(w.shake - TICK * 2.5, 0.0)
+    let time = w.time
+    for e in mut w.entities {
+        e.prev_pos = e.pos
+        e.prev_rot = e.rot
+        if e.mover is .Some(m) {
+            let k = 0.5 - 0.5 * (std.f32.PI * time / m.seconds).cos()
+            e.pos = m.from.lerp(m.to, k)
+        } else if e.body == .Ghost || e.body == .Solid {
+            if e.tag == "spark" { e.vel.y -= 12.0 * TICK }
+            e.pos = e.pos.add(e.vel.scale(TICK))
+        }
+        if e.fps > 0.0 { e.frame = (e.frame + e.fps * TICK) % e.frames.to_f32() }
+        if e.spin.length_sq() > 0.0 { e.rot = e.rot.integrate(e.spin, TICK) }
+        if e.life >= 0.0 {
+            e.life -= TICK
+            if e.life <= 0.0 { e.alive = false }
+        }
+    }
+    step_player(mut w)
+    step_bodies(mut w)
+    find_touches(mut w)
+}
+
+/// Removes dead entities. Indexes from this step are no longer valid afterwards.
+pub fn World.finish_step(mut w: World) {
+    w.entities.retain { e => e.alive }
+    if w.player.pos.y < -80.0 && w.player.control != .Topdown { w.restart_wanted = true }
+}
+
+fn step_player(mut w: World) {
+    let p = w.player
+    p.prev_pos = p.pos
+    p.prev_yaw = p.yaw
+    p.prev_pitch = p.pitch
+    p.prev_lift = p.lift
+    p.lift *= 0.8
+    w.prev_camera2d = w.camera2d
+    if p.control == .Still {
+        w.player = p
+        return
+    }
+    let input = if p.frozen { Input {} } else { w.input }
+    let topdown = p.control == .Topdown
+    if !w.flat {
+        p.yaw -= input.look_x
+        if p.yaw > 180.0 {
+            p.yaw -= 360.0
+            p.prev_yaw -= 360.0
+        }
+        if p.yaw < -180.0 {
+            p.yaw += 360.0
+            p.prev_yaw += 360.0
+        }
+        p.pitch = std.f32.clamp(p.pitch + input.look_y, -89.0, 89.0)
+    }
+
+    // Ride on a moving platform.
+    if p.on_ground {
+        for e in w.entities {
+            if e.uid == p.ground_uid { p.pos = p.pos.add(e.pos.sub(e.prev_pos)) }
+        }
+    }
+
+    let side: f32 = (if input.down(.Right) { 1.0 } else { 0.0 }) - (if input.down(.Left) { 1.0 } else { 0.0 })
+    let ahead: f32 = (if input.down(.Forward) { 1.0 } else { 0.0 }) - (if input.down(.Back) { 1.0 } else { 0.0 })
+    let yaw = p.yaw * DEG
+    let wish = if topdown {
+        math.Vec3.new(side, ahead, 0.0)
+    } else if w.flat {
+        math.Vec3.new(side, 0.0, 0.0)
+    } else {
+        math.Vec3.new(yaw.cos() * side - yaw.sin() * ahead, 0.0, -yaw.sin() * side - yaw.cos() * ahead)
+    }
+    let fast = input.down(.Sprint) && (w.flat || ahead > 0.0)
+    let target = wish.normalize_or_zero().scale(p.speed * (if fast { p.sprint } else { 1.0 }))
+    let grip = std.f32.min((if p.on_ground || topdown { 14.0 } else { 4.0 }) * TICK, 1.0)
+    p.vel.x += (target.x - p.vel.x) * grip
+    p.vel.z += (target.z - p.vel.z) * grip
+    if topdown { p.vel.y += (target.y - p.vel.y) * grip }
+
+    p.jump_wait = if input.pressed(.Jump) { 0.0 } else { p.jump_wait + TICK }
+    let jumped = false
+    if !topdown {
+        p.vel.y = std.f32.max(p.vel.y - w.gravity * TICK, -45.0)
+        if p.jump > 0.0 && p.jump_wait < 0.12 && p.since_ground < 0.1 {
+            p.vel.y = p.jump
+            p.jump_wait = 1.0
+            p.since_ground = 1.0
+            jumped = true
+            w.sound("jump")
+        }
+        // Letting go early makes a shorter jump in platformers.
+        if p.control == .Platformer && p.vel.y > 0.0 && !input.down(.Jump) { p.vel.y -= w.gravity * TICK }
+    }
+
+    let was_on_ground = p.on_ground
+    let fall = p.vel.y
+    let start = p.pos
+    let start_vel = p.vel
+    let touch = slide(w, p, mut p.pos, mut p.vel)
+
+    // Walk up small steps: measure the ledge just ahead, then make the same move at its height.
+    if touch.wall && was_on_ground && !jumped && !topdown && target.length_sq() > 0.01 {
+        let probe = math.Vec3.new(start.x, start.y + STEP_UP, start.z)
+        let ahead_vel = target.normalize_or_zero().scale((p.radius + 0.05) / TICK)
+        if !slide(w, p, mut probe, mut ahead_vel).wall {
+            let settled = for _ in 0..7 {
+                let v = math.Vec3.ZERO
+                if push_capsule(w.entities, w.flat, true, p.radius, p.height, mut probe, mut v).ground { break true }
+                probe.y -= STEP_UP / 6.0
+            } else { false }
+            let rise = probe.y - start.y
+            if settled && rise > 0.02 && rise < STEP_UP + 0.02 {
+                p.pos = math.Vec3.new(start.x, start.y + rise, start.z)
+                p.vel = math.Vec3.new(start_vel.x, 0.0, start_vel.z)
+                let _ = slide(w, p, mut p.pos, mut p.vel)
+                touch.ground = true
+                p.lift -= rise
+            }
+        }
+    }
+
+    // Stay glued to the ground when walking down slopes and steps.
+    if !touch.ground && was_on_ground && !jumped && !topdown && p.vel.y <= 0.0 {
+        let pos = math.Vec3.new(p.pos.x, p.pos.y - 0.25, p.pos.z)
+        let vel = math.Vec3.ZERO
+        let down = push_capsule(w.entities, w.flat, true, p.radius, p.height, mut pos, mut vel)
+        if down.ground && !down.wall && pos.y <= p.pos.y {
+            p.pos = pos
+            p.vel.y = 0.0
+            touch = down
+        }
+    }
+
+    p.on_ground = touch.ground
+    p.ground_uid = touch.ground_uid
+    if p.on_ground {
+        if !was_on_ground && fall < -4.0 { w.sound("land") }
+        p.since_ground = 0.0
+        let before = (p.walked / 2.3).floor()
+        p.walked += distance_flat(p.pos, p.prev_pos)
+        if (p.walked / 2.3).floor() > before { w.sound("step") }
+    } else {
+        p.since_ground += TICK
+    }
+    if w.flat { p.pos.z = p.prev_pos.z }
+    w.player = p
+
+    if w.flat {
+        let c = w.player_center()
+        w.camera2d = w.camera2d.lerp(c, 0.12)
+        w.camera2d.z = 0.0
+    }
+    if w.find("player") is .Some(i) {
+        w.entities[i].pos = w.player_center()
+        w.entities[i].prev_pos = math.Vec3.new(p.prev_pos.x, p.prev_pos.y + p.height * 0.5, p.prev_pos.z)
+        if !w.flat {
+            w.entities[i].rot = math.Quat.from_rotation_y(p.yaw * DEG)
+            w.entities[i].prev_rot = w.entities[i].rot
+        }
+    }
+}
+
+fn distance_flat(a: math.Vec3, b: math.Vec3) -> f32 { (a.x - b.x).hypot(a.z - b.z) }
+
+/// Moves the player's capsule in pieces small enough not to pass through thin walls.
+fn slide(w: World, p: Player, mut pos: math.Vec3, mut vel: math.Vec3) -> Contact {
+    let walk = p.control != .Topdown
+    let pieces = std.f32.clamp((vel.length() * TICK / (p.radius * 0.4)).ceil(), 1.0, 16.0)
+    let dt = TICK / pieces
+    let all = Contact {}
+    for _ in 0..pieces.to_u64() {
+        pos = pos.add(vel.scale(dt))
+        let c = push_capsule(w.entities, w.flat, walk, p.radius, p.height, mut pos, mut vel)
+        if c.ground {
+            all.ground = true
+            all.ground_uid = c.ground_uid
+        }
+        if c.wall { all.wall = true }
+    }
+    all
+}
+
+fn step_bodies(mut w: World) {
+    let falls = w.player.control != .Topdown
+    for i in 0..w.entities.len() {
+        let body = w.entities[i].body
+        if !w.entities[i].alive || body == .Ghost || body == .Solid { continue }
+        let pos = w.entities[i].pos
+        let vel = w.entities[i].vel
+        let size = w.entities[i].size
+        let r = std.f32.min(size.x, size.y) * 0.5
+        if falls { vel.y = std.f32.max(vel.y - w.gravity * TICK, -45.0) }
+        let pieces = std.f32.clamp((vel.length() * TICK / (r * 0.5)).ceil(), 1.0, 8.0)
+        let dt = TICK / pieces
+        let grounded = false
+        for _ in 0..pieces.to_u64() {
+            pos = pos.add(vel.scale(dt))
+            if body == .Walker {
+                let feet = math.Vec3.new(pos.x, pos.y - size.y * 0.5, pos.z)
+                if push_capsule(w.entities, w.flat, falls, r, size.y, mut feet, mut vel).ground { grounded = true }
+                pos = math.Vec3.new(feet.x, feet.y + size.y * 0.5, feet.z)
+            } else {
+                for e in w.entities {
+                    if !e.alive || e.body != .Solid { continue }
+                    let .Some(p) = push_sphere(e, pos, r, w.flat) else { continue }
+                    pos = pos.add(p.normal.scale(p.depth))
+                    let into = vel.dot(p.normal)
+                    if into < 0.0 {
+                        let back: f32 = if into < -1.0 { 1.0 + w.entities[i].bounce } else { 1.0 }
+                        vel = vel.sub(p.normal.scale(into * back))
+                    }
+                    if p.normal.y > 0.65 { grounded = true }
+                }
+            }
+        }
+        // Keep moving bodies from standing inside each other.
+        for j in 0..i {
+            let b = w.entities[j].body
+            if !w.entities[j].alive || b == .Ghost || b == .Solid { continue }
+            let rj = std.f32.min(w.entities[j].size.x, w.entities[j].size.y) * 0.5
+            let d = pos.sub(w.entities[j].pos)
+            if body == .Walker && b == .Walker { d.y = 0.0 }
+            let l = d.length()
+            let gap = r + rj - l
+            if gap > 0.0 && l > 0.0001 {
+                let n = d.scale(1.0 / l)
+                pos = pos.add(n.scale(gap * 0.5))
+                w.entities[j].pos = w.entities[j].pos.sub(n.scale(gap * 0.5))
+                let speed = vel.sub(w.entities[j].vel).dot(n)
+                if speed < 0.0 && body == .Ball && b == .Ball {
+                    vel = vel.sub(n.scale(speed * 0.9))
+                    w.entities[j].vel = w.entities[j].vel.add(n.scale(speed * 0.9))
+                }
+            }
+        }
+        // The player shoves bodies aside.
+        if w.player.control != .Still {
+            let q = w.player
+            let low = q.pos.y + q.radius
+            let high = std.f32.max(q.pos.y + q.height - q.radius, low)
+            let near = math.Vec3.new(q.pos.x, std.f32.clamp(pos.y, low, high), q.pos.z)
+            let d = pos.sub(near)
+            if w.flat { d.z = 0.0 }
+            if body == .Walker { d.y = 0.0 }
+            let l = d.length()
+            let gap = r + q.radius - l
+            let tall = (pos.y - near.y).abs() < size.y * 0.5 + q.radius
+            if gap > 0.0 && l > 0.0001 && tall {
+                let n = d.scale(1.0 / l)
+                pos = pos.add(n.scale(gap))
+                let push = q.vel.sub(vel).dot(n)
+                if push > 0.0 && body == .Ball { vel = vel.add(n.scale(push * 1.2)) }
+            }
+        }
+        if body == .Ball {
+            if grounded || !falls { vel = vel.scale(1.0 - 0.8 * TICK) }
+            let roll = if w.flat && falls {
+                math.Vec3.new(0.0, 0.0, -vel.x / r)
+            } else {
+                math.Vec3.new(vel.z / r, 0.0, -vel.x / r)
+            }
+            w.entities[i].rot = w.entities[i].rot.integrate(roll, TICK)
+        }
+        if w.flat { pos.z = w.entities[i].prev_pos.z }
+        w.entities[i].pos = pos
+        w.entities[i].vel = vel
+        w.entities[i].on_ground = grounded
+        if pos.y < -100.0 && falls { w.entities[i].alive = false }
+    }
+}
+
+fn find_touches(mut w: World) {
+    let p = w.player
+    if p.control == .Still { return }
+    let found: Vec<u32> = []
+    for e in w.entities {
+        if !e.alive || e.held || e.id == "player" || e.tag == "spark" { continue }
+        for k in 0..3u32 {
+            let y = if k == 0 { p.radius } else if k == 1 { p.height * 0.5 } else { p.height - p.radius }
+            let c = math.Vec3.new(p.pos.x, p.pos.y + y, p.pos.z)
+            if push_sphere(e, c, p.radius + 0.06, w.flat) is .Some(_) {
+                found.push(e.uid)
+                break
+            }
+        }
+    }
+    w.touched = move found
+}

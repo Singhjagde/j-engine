@@ -1,0 +1,11 @@
+namespace physics
+
+test "a box and a ball fall and rest on the floor" {
+    provide { Box3d } {
+        let early = drop_test(10)
+        assert early.box_y < 5.0 && early.box_y > 4.0
+        let end = drop_test(240)
+        assert end.box_y > 0.48 && end.box_y < 0.52
+        assert end.ball_y > 0.48 && end.ball_y < 0.52
+    }
+}

@@ -1,0 +1,5 @@
+/// Milestone 1: small programs that prove what Blood can do for J Engine.
+Workspace {
+    members: ["physics", "window", "audio", "speaker", "web", "hot/game", "hot/host", "mobile"]
+    toolchain: "0.0.28"
+}

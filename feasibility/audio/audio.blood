@@ -1,0 +1,52 @@
+/// The part of miniaudio the probe needs. Layouts match miniaudio.h 0.11.26 on 64-bit desktops.
+namespace audio
+
+/// `ma_engine_config`, 264 bytes: channels at 60, sample rate at 64, `noDevice` at 132.
+@repr(C) pub struct EngineConfig { words: [u64; 33] }
+
+@repr(C) @derive(Copy)
+pub struct WaveConfig { format: i32, channels: u32, sample_rate: u32, kind: i32, amplitude: f64, frequency: f64 }
+
+pub extern service MiniAudio {
+    fn alloc(size: std.ffi.CSize, callbacks: u64) -> u64 = "ma_malloc"
+    fn release(p: u64, callbacks: u64) = "ma_free"
+    fn default_config() -> EngineConfig = "ma_engine_config_init"
+    fn start(config: EngineConfig, engine: u64) -> i32 = "ma_engine_init"
+    fn stop(engine: u64) = "ma_engine_uninit"
+    fn sample_rate(engine: u64) -> u32 = "ma_engine_get_sample_rate"
+    fn time(engine: u64) -> u64 = "ma_engine_get_time_in_pcm_frames"
+    fn read(engine: u64, @ptr mut out: [f32], frames: u64, done: u64) -> i32 = "ma_engine_read_pcm_frames"
+    fn wave_start(config: WaveConfig, wave: u64) -> i32 = "ma_waveform_init"
+    fn sound_start(engine: u64, source: u64, flags: u32, group: u64, sound: u64) -> i32 = "ma_sound_init_from_data_source"
+    fn sound_play(sound: u64) -> i32 = "ma_sound_start"
+    fn sound_stop(sound: u64) = "ma_sound_uninit"
+    fn sound_volume(sound: u64, volume: f32) = "ma_sound_set_volume"
+}
+
+@derive(Copy) pub struct Tone { engine: u64, wave: u64, sound: u64 }
+
+/// Starts an engine that plays a sine tone. Without a device it only mixes into memory.
+pub fn play_tone(hertz: f64, volume: f32, device: bool) -> Option<Tone> needs { MiniAudio } {
+    let config = MiniAudio.default_config()
+    // Without a device miniaudio cannot guess the channel count (byte 60).
+    if !device { config.words[16] = 1u64 << 32u64; config.words[7] = 2u64 << 32u64 }
+    config.words[8] = 48000
+    let engine = MiniAudio.alloc(std.ffi.CSize.from_u64(1360), 0)
+    if MiniAudio.start(config, engine) != 0 { return .None }
+    let wave = MiniAudio.alloc(std.ffi.CSize.from_u64(120), 0)
+    let shape = WaveConfig { format: 5, channels: 1, sample_rate: 48000, kind: 0, amplitude: 0.5, frequency: hertz }
+    if MiniAudio.wave_start(shape, wave) != 0 { return .None }
+    let sound = MiniAudio.alloc(std.ffi.CSize.from_u64(1024), 0)
+    if MiniAudio.sound_start(engine, wave, 0, 0, sound) != 0 { return .None }
+    MiniAudio.sound_volume(sound, volume)
+    if MiniAudio.sound_play(sound) != 0 { return .None }
+    .Some(Tone { engine, wave, sound })
+}
+
+pub fn Tone.end(move t: Tone) needs { MiniAudio } {
+    MiniAudio.sound_stop(t.sound)
+    MiniAudio.stop(t.engine)
+    MiniAudio.release(t.sound, 0)
+    MiniAudio.release(t.wave, 0)
+    MiniAudio.release(t.engine, 0)
+}

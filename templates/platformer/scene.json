@@ -1,0 +1,53 @@
+{
+  "name": "Slime Hop",
+  "mode": "2d",
+  "look": "stylized",
+  "view_height": 13,
+  "gravity": 32,
+  "sky": { "top": "#5b8fe0", "horizon": "#d8efff" },
+  "player": { "control": "platformer", "pos": [-9, 0, 0], "speed": 6.5, "jump": 14.5, "height": 1.5, "radius": 0.42 },
+  "data": { "lives": 3, "slime_speed": 1.6, "bounce": 10, "fall_line": -8 },
+  "images": ["hero.png", "slime.png", "coin.png", "grass.png", "dirt.png", "brick.png", "flag.png", "hills.png"],
+  "prefabs": {
+    "coin": { "tag": "coin", "shape": "quad", "image": "coin.png", "color": "#ffffff", "frames": 4, "fps": 8, "size": [0.8, 0.8, 0.1] },
+    "slime": { "tag": "slime", "shape": "quad", "image": "slime.png", "color": "#ffffff", "frames": 2, "fps": 4, "size": [1.2, 1.2, 0.4], "body": "walker" },
+    "grass": { "shape": "quad", "image": "grass.png", "color": "#ffffff", "tile": true, "body": "solid" },
+    "dirt": { "shape": "quad", "image": "dirt.png", "color": "#ffffff", "tile": true },
+    "brick": { "shape": "quad", "image": "brick.png", "color": "#ffffff", "tile": true, "body": "solid" }
+  },
+  "entities": [
+    { "id": "hills-far", "shape": "quad", "image": "hills.png", "color": "#8fb8e6", "pos": [-40, 1, -20], "size": [40, 15, 1], "repeat": { "count": [4, 1, 1], "step": [40, 0, 0] } },
+    { "id": "hills-near", "shape": "quad", "image": "hills.png", "color": "#ffffffb0", "pos": [-34, -1.5, -15], "size": [28, 10, 1], "repeat": { "count": [5, 1, 1], "step": [28, 0, 0] } },
+
+    { "id": "ground-a", "prefab": "grass", "pos": [-5, -0.5, 0], "size": [18, 1, 1] },
+    { "id": "ground-a-dirt", "prefab": "dirt", "pos": [-5, -4.5, 0], "size": [18, 7, 1] },
+    { "id": "ground-b", "prefab": "grass", "pos": [16, -0.5, 0], "size": [18, 1, 1] },
+    { "id": "ground-b-dirt", "prefab": "dirt", "pos": [16, -4.5, 0], "size": [18, 7, 1] },
+    { "id": "ground-c", "prefab": "grass", "pos": [44, -0.5, 0], "size": [20, 1, 1] },
+    { "id": "ground-c-dirt", "prefab": "dirt", "pos": [44, -4.5, 0], "size": [20, 7, 1] },
+    { "id": "edge", "prefab": "brick", "pos": [-14.5, 4, 0], "size": [1, 20, 1] },
+    { "id": "edge-end", "prefab": "brick", "pos": [54.5, 4, 0], "size": [1, 20, 1] },
+
+    { "id": "step-a", "prefab": "brick", "pos": [0.5, 2.5, 0], "size": [3, 1, 1] },
+    { "id": "step-b", "prefab": "brick", "pos": [14.5, 2.5, 0], "size": [5, 1, 1] },
+    { "id": "step-c", "prefab": "brick", "pos": [21, 5, 0], "size": [4, 1, 1] },
+    { "id": "lift", "prefab": "brick", "pos": [27, 0.5, 0], "size": [3, 1, 1], "move": { "to": [32, 3.5, 0], "seconds": 2.5 } },
+    { "id": "stair-a", "prefab": "brick", "pos": [44.5, 0.5, 0], "size": [1, 1, 1] },
+    { "id": "stair-b", "prefab": "brick", "pos": [45.5, 1, 0], "size": [1, 2, 1] },
+    { "id": "stair-c", "prefab": "brick", "pos": [46.5, 1.5, 0], "size": [1, 3, 1] },
+
+    { "id": "coins-a", "prefab": "coin", "pos": [-5, 1.2, 0], "repeat": { "count": [3, 1, 1], "step": [1.3, 0, 0] } },
+    { "id": "coins-b", "prefab": "coin", "pos": [-0.5, 3.8, 0], "repeat": { "count": [3, 1, 1], "step": [1, 0, 0] } },
+    { "id": "coins-c", "prefab": "coin", "pos": [13, 3.8, 0], "repeat": { "count": [4, 1, 1], "step": [1, 0, 0] } },
+    { "id": "coins-d", "prefab": "coin", "pos": [20, 6.3, 0], "repeat": { "count": [3, 1, 1], "step": [1, 0, 0] } },
+    { "id": "coins-e", "prefab": "coin", "pos": [38, 1.2, 0], "repeat": { "count": [3, 1, 1], "step": [1.3, 0, 0] } },
+
+    { "id": "slime-a", "prefab": "slime", "pos": [2, 0.6, 1] },
+    { "id": "slime-b", "prefab": "slime", "pos": [17, 0.6, 1] },
+    { "id": "slime-c", "prefab": "slime", "pos": [22, 0.6, 1] },
+    { "id": "slime-d", "prefab": "slime", "pos": [41, 0.6, 1] },
+
+    { "id": "flag", "shape": "quad", "image": "flag.png", "color": "#ffffff", "pos": [51, 1.5, 0], "size": [3, 3, 1] },
+    { "id": "player", "shape": "quad", "image": "hero.png", "color": "#ffffff", "frames": 5, "size": [1.55, 1.6, 0.5], "pos": [-9, 0.8, 2] }
+  ]
+}

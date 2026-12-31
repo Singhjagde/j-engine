@@ -1,0 +1,258 @@
+/// Turns the world into plain numbers that any renderer can draw.
+///
+/// Layout, in 32-bit floats (docs/FRAME.md explains every slot):
+/// 0..96 header, 96..160 eight lamps, 160..2080 batches, 2080.. instances of 24 floats.
+namespace engine
+
+/// Raised whenever the frame's layout changes. host/web/engine.js refuses any other number.
+pub const LAYOUT: f32 = 1.0
+pub const HEADER: u64 = 96
+pub const LAMPS_AT: u64 = 96
+pub const BATCHES_AT: u64 = 160
+pub const MAX_BATCHES: u64 = 480
+pub const INSTANCES_AT: u64 = 2080
+pub const INSTANCE: u64 = 24
+/// Half the width of the area around the camera that receives sun shadows.
+const SHADOW_REACH: f32 = 30.0
+
+/// Where the picture is taken from.
+@derive(Copy)
+pub struct Camera { pos: math.Vec3, right: math.Vec3, up: math.Vec3, forward: math.Vec3, fov: f32 }
+
+@derive(Copy)
+struct DrawItem { group: u32, key: u32, depth: f32, index: u64 }
+
+/// The camera between the last two steps. `alpha` 0 is the previous step and 1 is the current one.
+pub fn World.camera(w: World, alpha: f32) -> Camera {
+    let p = w.player
+    if w.flat {
+        let c = w.prev_camera2d.lerp(w.camera2d, alpha)
+        let j = jolt(w, 0.15)
+        return Camera {
+            pos: math.Vec3.new(c.x + j.x, c.y + j.y, 100.0), right: math.Vec3.X, up: math.Vec3.Y
+            forward: math.Vec3.NEG_Z, fov: w.view_height,
+        }
+    }
+    let j = jolt(w, 2.5)
+    let yaw = (std.f32.lerp(p.prev_yaw, p.yaw, alpha) + j.x) * DEG
+    let pitch = (std.f32.lerp(p.prev_pitch, p.pitch, alpha) + j.y) * DEG
+    let forward = math.Vec3.new(-yaw.sin() * pitch.cos(), pitch.sin(), -yaw.cos() * pitch.cos())
+    let right = math.Vec3.new(yaw.cos(), 0.0, -yaw.sin())
+    let up = right.cross(forward)
+    let feet = p.prev_pos.lerp(p.pos, alpha)
+    let bob = if p.control == .First { (p.walked * 2.7).sin() * 0.035 * std.f32.min(p.vel.length() / 6.0, 1.0) } else { 0.0 }
+    let eye = math.Vec3.new(feet.x, feet.y + p.height - 0.12 + bob + std.f32.lerp(p.prev_lift, p.lift, alpha), feet.z)
+    let pos = if p.control == .Third {
+        let back = forward.neg()
+        let far = match w.raycast(eye, back, p.distance + 0.3, "", true) {
+            .Some(h) => std.f32.max(h.distance - 0.3, 0.3)
+            .None => p.distance
+        }
+        eye.add(back.scale(far))
+    } else {
+        eye
+    }
+    Camera { pos, right, up, forward, fov: p.fov }
+}
+
+fn jolt(w: World, amount: f32) -> math.Vec2 {
+    let s = w.shake * w.shake * amount
+    math.Vec2.new((w.time * 71.0).sin() * s, (w.time * 97.0).cos() * s)
+}
+
+fn put3(mut out: [f32], at: u64, v: math.Vec3) {
+    out[at] = v.x
+    out[at + 1] = v.y
+    out[at + 2] = v.z
+}
+
+fn put_mat(mut out: [f32], at: u64, m: math.Mat4) {
+    let cols = [m.x_axis, m.y_axis, m.z_axis, m.w_axis]
+    for i in 0..4u64 {
+        out[at + i * 4] = cols[i].x
+        out[at + i * 4 + 1] = cols[i].y
+        out[at + i * 4 + 2] = cols[i].z
+        out[at + i * 4 + 3] = cols[i].w
+    }
+}
+
+/// Matrix that maps the world into the sun's shadow map, moved in whole texels so shadows stay still.
+fn sun_matrix(w: World, cam: Camera) -> math.Mat4 {
+    let s = w.sky.sun_dir.normalize_or_zero()
+    let up = if s.y.abs() > 0.95 { math.Vec3.Z } else { math.Vec3.Y }
+    let view = math.Mat4.look_to_rh(math.Vec3.ZERO, s.neg(), up)
+    let center = if w.flat { math.Vec3.new(cam.pos.x, cam.pos.y, 0.0) } else {
+        cam.pos.add(math.Vec3.new(cam.forward.x, 0.0, cam.forward.z).normalize_or_zero().scale(SHADOW_REACH * 0.6))
+    }
+    let c = view.transform_point3(center)
+    let texel = SHADOW_REACH * 2.0 / 2048.0
+    let x = (c.x / texel).floor() * texel
+    let y = (c.y / texel).floor() * texel
+    let r = SHADOW_REACH
+    math.Mat4.orthographic_rh_no(x - r, x + r, y - r, y + r, -c.z - 90.0, -c.z + 90.0).mul(view)
+}
+
+fn mesh_of(e: Entity) -> u32 {
+    if e.shape == .Model { 6 + e.model } else { shape_index(e.shape).to_u32() }
+}
+
+/// Writes one frame into `out` and returns how many instances it holds.
+pub fn World.write_frame(w: World, alpha: f32, aspect: f32, mut out: [f32]) -> u32 {
+    if out.len() < INSTANCES_AT { return 0 }
+    let cam = w.camera(alpha)
+    let view = math.Mat4.look_to_rh(cam.pos, cam.forward, cam.up)
+    let tan_y = if w.flat { cam.fov * 0.5 } else { (cam.fov * DEG * 0.5).tan() }
+    let proj = if w.flat {
+        math.Mat4.orthographic_rh_no(-tan_y * aspect, tan_y * aspect, -tan_y, tan_y, 0.1, 300.0)
+    } else {
+        math.Mat4.perspective_rh_no(cam.fov * DEG, aspect, 0.05, 600.0)
+    }
+    put_mat(mut out, 0, view)
+    put_mat(mut out, 16, proj)
+    put_mat(mut out, 32, sun_matrix(w, cam))
+    let s = w.sky
+    put3(mut out, 48, cam.pos)
+    out[51] = w.time + (alpha - 1.0) * TICK
+    put3(mut out, 52, s.sun_dir)
+    out[55] = s.sun_strength
+    put3(mut out, 56, s.sun_color)
+    out[59] = if s.shadows && s.sun_strength > 0.0 && !w.flat { 1.0 } else { 0.0 }
+    put3(mut out, 60, s.top)
+    out[63] = s.fog
+    put3(mut out, 64, s.horizon)
+    out[67] = match w.look { .Stylized => 0.0, .Realistic => 1.0, .Retro => 2.0 }
+    put3(mut out, 68, s.ground)
+    out[71] = if w.flat { 1.0 } else { 0.0 }
+    put3(mut out, 72, cam.right)
+    out[75] = tan_y * aspect
+    put3(mut out, 76, cam.up)
+    out[79] = tan_y
+    put3(mut out, 80, cam.forward)
+    out[83] = s.exposure
+
+    let lamps = put_lamps(w, cam, alpha, mut out)
+    out[84] = lamps.to_f32()
+
+    let items = draw_list(w, cam, alpha)
+    let room = (out.len() - INSTANCES_AT) / INSTANCE
+    let count = std.num.min(items.len(), room)
+    let batches: u64 = 0
+    let last_group: u32 = 99
+    let last_key: u32 = 0
+    let drawn: u64 = 0
+    for n in 0..count {
+        let it = items[n]
+        if it.group != last_group || it.key != last_key {
+            if batches == MAX_BATCHES { break }
+            let at = BATCHES_AT + batches * 4
+            out[at] = (it.key / 256).to_f32()
+            out[at + 1] = n.to_f32()
+            out[at + 2] = 0.0
+            out[at + 3] = (it.group * 256 + it.key % 256).to_f32()
+            batches += 1
+            last_group = it.group
+            last_key = it.key
+        }
+        out[BATCHES_AT + (batches - 1) * 4 + 2] += 1.0
+        put_instance(w, it.index, cam, alpha, mut out, INSTANCES_AT + n * INSTANCE)
+        drawn += 1
+    }
+    out[85] = drawn.to_f32()
+    out[86] = batches.to_f32()
+    out[87] = LAYOUT
+    drawn.to_u32()
+}
+
+/// Groups: 0 solid things, 1 see-through things from far to near, 2 held items.
+fn draw_list(w: World, cam: Camera, alpha: f32) -> Vec<DrawItem> {
+    let items: Vec<DrawItem> = Vec.with_capacity(w.entities.len())
+    for i in 0..w.entities.len() {
+        let .Some(e) = w.entities.get_view(i) else { continue }
+        if !e.alive || !e.visible { continue }
+        let key = mesh_of(e) * 256 + e.image
+        let depth = if w.flat { -e.pos.z } else { e.prev_pos.lerp(e.pos, alpha).sub(cam.pos).dot(cam.forward) }
+        let group: u32 = if w.flat || (e.color.w < 0.999 && !e.held) { 1 } else if e.held { 2 } else { 0 }
+        items.push(DrawItem { group, key, depth, index: i })
+    }
+    items.sort_by { a, b =>
+        if a.group != b.group { a.group.cmp(b.group) }
+        else if a.group == 1 && a.depth != b.depth { if a.depth > b.depth { Ordering.Less } else { Ordering.Greater } }
+        else if (a.group != 1 || w.flat) && a.key != b.key { a.key.cmp(b.key) }
+        else { a.index.cmp(b.index) }
+    }
+    items
+}
+
+fn put_instance(w: World, index: u64, cam: Camera, alpha: f32, mut out: [f32], at: u64) {
+    let .Some(e) = w.entities.get_view(index) else { return }
+    let pos = e.prev_pos.lerp(e.pos, alpha)
+    let rot = e.prev_rot.nlerp(e.rot, alpha)
+    let size = if e.tag == "spark" { e.size.scale(std.f32.clamp(e.life / std.f32.max(e.timer, 0.01), 0.0, 1.0)) } else { e.size }
+    let r = rot.to_mat3()
+    let x = r.x_axis
+    let y = r.y_axis
+    let z = r.z_axis
+    if e.held {
+        let back = cam.forward.neg()
+        x = turn(cam, back, x)
+        y = turn(cam, back, y)
+        z = turn(cam, back, z)
+        pos = cam.pos.add(turn(cam, back, pos))
+    }
+    let sx = x.scale(size.x)
+    let sy = y.scale(size.y)
+    let sz = z.scale(size.z)
+    out[at] = sx.x
+    out[at + 1] = sy.x
+    out[at + 2] = sz.x
+    out[at + 3] = pos.x
+    out[at + 4] = sx.y
+    out[at + 5] = sy.y
+    out[at + 6] = sz.y
+    out[at + 7] = pos.y
+    out[at + 8] = sx.z
+    out[at + 9] = sy.z
+    out[at + 10] = sz.z
+    out[at + 11] = pos.z
+    out[at + 12] = e.color.x
+    out[at + 13] = e.color.y
+    out[at + 14] = e.color.z
+    out[at + 15] = e.color.w
+    out[at + 16] = e.metal
+    out[at + 17] = e.rough
+    out[at + 18] = e.glow
+    out[at + 19] = surface_index(e.surface).to_f32()
+    put3(mut out, at + 20, size)
+    // One number holds the mirror flag, the picture shown, the number of pictures and the tile flag.
+    let frames = std.num.clamp(e.frames, 1u32, 512u32)
+    let frame = std.f32.clamp(e.frame, 0.0, (frames - 1).to_f32()).to_u32()
+    let flip: u32 = if e.flip { 1 } else { 0 }
+    let tile: u32 = if e.tile { 1048576 } else { 0 }
+    out[at + 23] = (flip + frame * 2 + frames * 1024 + tile).to_f32()
+}
+
+fn turn(cam: Camera, back: math.Vec3, v: math.Vec3) -> math.Vec3 {
+    cam.right.scale(v.x).add(cam.up.scale(v.y)).add(back.scale(v.z))
+}
+
+/// Writes the 8 lamps nearest to the camera: position, range, colour times strength, unused.
+fn put_lamps(w: World, cam: Camera, alpha: f32, mut out: [f32]) -> u64 {
+    let near: Vec<(f32, u64)> = []
+    for i in 0..w.entities.len() {
+        let .Some(e) = w.entities.get_view(i) else { continue }
+        if e.alive && e.lamp is .Some(_) { near.push((e.pos.sub(cam.pos).length_sq(), i)) }
+    }
+    near.sort_by { a, b => if a.0 < b.0 { Ordering.Less } else if a.0 > b.0 { Ordering.Greater } else { a.1.cmp(b.1) } }
+    let n = std.num.min(near.len(), 8u64)
+    for k in 0..n {
+        let .Some(e) = w.entities.get_view(near[k].1) else { continue }
+        let .Some(l) = e.lamp else { continue }
+        let at = LAMPS_AT + k * 8
+        let pos = e.prev_pos.lerp(e.pos, alpha)
+        put3(mut out, at, if e.held { cam.pos.add(turn(cam, cam.forward.neg(), pos)) } else { pos })
+        out[at + 3] = l.range
+        put3(mut out, at + 4, l.color.scale(l.strength))
+        out[at + 7] = 0.0
+    }
+    n
+}

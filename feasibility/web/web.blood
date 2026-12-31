@@ -1,0 +1,28 @@
+namespace web
+
+/// Runs the drop test inside the browser and returns where the box came to rest.
+@export("web_drop_box")
+pub fn drop_box(steps: u32) -> f32 {
+    provide { physics.Box3d } { physics.drop_test(steps.to_u64()).box_y }
+}
+
+/// Builds lists in Blood while Box3D allocates in C, then checks that neither wrote over the other.
+/// Returns the number of damaged values, which must be 0.
+@export("web_memory_mix")
+pub fn memory_mix(rounds: u32) -> u32 {
+    let kept: Vec<Vec<u64>> = []
+    let bad: u32 = 0
+    provide { physics.Box3d } {
+        for r in 0..rounds.to_u64() {
+            let row: Vec<u64> = []
+            for i in 0u64..2000u64 { row.push(r * 1000003 + i) }
+            kept.push(row)
+            let y = physics.drop_test(120).box_y
+            if y < 0.48 || y > 0.52 { bad += 1 }
+        }
+    }
+    for r in 0..rounds.to_u64() {
+        for i in 0u64..2000u64 { if kept[r][i] != r * 1000003 + i { bad += 1 } }
+    }
+    bad
+}

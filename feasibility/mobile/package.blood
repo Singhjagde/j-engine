@@ -1,0 +1,7 @@
+/// Blood and Box3D as a library for phones: `libmobile.so` for Android, `libmobile.a` for iPhones.
+Package {
+    name: "mobile"
+    caps: []
+    deps: [Dep { name: "physics", caps: [], allow_ffi: true }]
+    ffi: Ffi { symbols: ["mobile_*"] }
+}

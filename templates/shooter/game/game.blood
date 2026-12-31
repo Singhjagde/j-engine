@@ -1,0 +1,167 @@
+/// A small first-person arena: shoot every wave of drones and collect the cells for health.
+///
+/// `start` runs once, and `update` runs 60 times a second after physics. Everything you place or
+/// tune lives in scene.json; numbers under "data" are read with `w.number`.
+namespace game
+
+/// What the game remembers between steps.
+pub struct State {
+    health: f32 = 100.0
+    score: u32 = 0
+    wave: u32 = 0
+    reload: f32 = 0.0
+    recoil: f32 = 0.0
+    hurt: f32 = 0.0
+    /// Seconds since the game ended.
+    ended: f32 = 0.0
+    over: bool = false
+    won: bool = false
+}
+
+pub fn start(mut w: engine.World) -> State {
+    next_wave(mut w, 1)
+    State { wave: 1 }
+}
+
+fn next_wave(mut w: engine.World, wave: u32) {
+    let n = w.number("drones_first_wave", 3.0).to_u32() + wave - 1
+    for i in 0..n {
+        let a = i.to_f32() / n.to_f32() * std.f32.TAU + wave.to_f32()
+        let r = w.random(12.0, 16.0)
+        let _ = w.spawn_prefab("drone", math.Vec3.new(a.sin() * r, 3.0, a.cos() * r))
+    }
+}
+
+pub fn update(mut w: engine.World, mut s: State) {
+    if s.over || s.won {
+        show_end(mut w, s)
+        s.ended += engine.TICK
+        if s.ended < 1.0 { return }
+        if w.input.pressed(.Restart) || w.input.pressed(.Fire) { w.restart() }
+        return
+    }
+    shoot(mut w, mut s)
+    drones(mut w, mut s)
+    cells(mut w, mut s)
+
+    if w.count("drone") == 0 {
+        if s.wave >= w.number("waves", 3.0).to_u32() {
+            s.won = true
+            w.player.frozen = true
+            w.sound("win")
+        } else {
+            s.wave += 1
+            next_wave(mut w, s.wave)
+            w.sound("click")
+        }
+    }
+    if s.health <= 0.0 {
+        s.over = true
+        w.player.frozen = true
+        w.sound("lose")
+    }
+    show_status(mut w, s)
+}
+
+fn shoot(mut w: engine.World, mut s: State) {
+    let dt = engine.TICK
+    s.reload -= dt
+    s.recoil = std.f32.max(s.recoil - dt * 6.0, 0.0)
+    if w.input.down(.Fire) && s.reload <= 0.0 {
+        s.reload = w.number("seconds_between_shots", 0.16)
+        s.recoil = 1.0
+        w.sound("shoot")
+        w.kick(0.12)
+        if w.aim(80.0) is .Some(h) {
+            if w.is(h.index, "drone") {
+                w.entities[h.index].hp -= 1.0
+                w.sound("hit")
+                w.burst(h.point, engine.rgb("#ffd257"), 5, 4.0)
+                if w.entities[h.index].hp <= 0.0 {
+                    let at = w.entities[h.index].pos
+                    w.remove(h.index)
+                    w.burst(at, engine.rgb("#ff5a36"), 24, 7.0)
+                    w.sound("explode")
+                    w.kick(0.35)
+                    s.score += 100
+                }
+            } else {
+                w.burst(h.point, engine.rgb("#ffe9b0"), 4, 2.5)
+            }
+        }
+    }
+    hold_gun(mut w, s.recoil)
+}
+
+/// Places the gun parts in front of the camera: walking sways them and firing kicks them back.
+fn hold_gun(mut w: engine.World, recoil: f32) {
+    let sway = (w.player.walked * 2.7).sin() * 0.008
+    let parts: Vec<str> = ["gun", "gun-grip", "gun-barrel", "gun-flash"]
+    let rest = [
+        math.Vec3.new(0.2, -0.17, -0.56), math.Vec3.new(0.2, -0.25, -0.46)
+        math.Vec3.new(0.2, -0.155, -0.78), math.Vec3.new(0.2, -0.155, -0.93)
+    ]
+    for n in 0..parts.len() {
+        let name = parts[n]
+        let .Some(i) = w.find(name) else { continue }
+        w.entities[i].pos = rest[n].add(math.Vec3.new(sway, -sway.abs(), recoil * 0.06))
+        if name != "gun-flash" { continue }
+        let lit = recoil > 0.7
+        w.entities[i].visible = lit
+        w.entities[i].lamp = if lit {
+            .Some(engine.Lamp { color: math.Vec3.new(1.0, 0.75, 0.4), range: 9.0, strength: 5.0 })
+        } else {
+            .None
+        }
+    }
+}
+
+fn drones(mut w: engine.World, mut s: State) {
+    let speed = w.number("drone_speed", 2.6) + s.wave.to_f32() * 0.25
+    let target = w.player_center()
+    s.hurt = std.f32.max(s.hurt - engine.TICK, 0.0)
+    for i in 0..w.entities.len() {
+        if !w.is(i, "drone") { continue }
+        let gap = w.chase(i, target, speed)
+        let near = gap < 1.1 && (w.entities[i].pos.y - target.y).abs() < 2.0
+        if near && s.hurt <= 0.0 {
+            s.hurt = w.number("seconds_between_hits", 1.0)
+            s.health = std.f32.max(s.health - w.number("drone_damage", 10.0), 0.0)
+            w.sound("hurt")
+            w.kick(0.4)
+        }
+    }
+}
+
+fn cells(mut w: engine.World, mut s: State) {
+    for i in 0..w.entities.len() {
+        if !w.is(i, "cell") || !w.touching(i) { continue }
+        let at = w.entities[i].pos
+        w.remove(i)
+        w.burst(at, engine.rgb("#5dffb0"), 14, 4.0)
+        w.sound("pickup")
+        s.health = std.f32.min(s.health + 25.0, 100.0)
+        s.score += 50
+    }
+}
+
+fn show_status(mut w: engine.World, s: State) {
+    w.crosshair()
+    let color = if s.health > 35.0 { "#5dffb0" } else { "#ff5a5a" }
+    w.bar(0.03, 0.92, 340.0, 26.0, s.health / 100.0, color)
+    w.text(0.03, 0.885, 26.0, "Health")
+    w.text(0.97, 0.06, 44.0, "${s.score}", "#ffffff", "right")
+    w.text(0.03, 0.06, 32.0, "Wave ${s.wave}   Drones ${w.count("drone")}")
+    if s.hurt > 0.5 { w.text(0.5, 0.75, 40.0, "Hit!", "#ff5a5a", "center") }
+    w.watch("health", s.health)
+    w.watch("score", s.score.to_f32())
+    w.watch("wave", s.wave.to_f32())
+}
+
+fn show_end(mut w: engine.World, s: State) {
+    w.text(0.5, 0.40, 96.0, if s.won { "Arena cleared" } else { "You were overrun" }, if s.won { "#5dffb0" } else { "#ff5a5a" }, "center")
+    w.text(0.5, 0.51, 44.0, "Score ${s.score}", "#ffffff", "center")
+    w.text(0.5, 0.59, 30.0, "Fire or press Enter to play again", "#ffffff", "center")
+    w.watch("health", s.health)
+    w.watch("score", s.score.to_f32())
+}

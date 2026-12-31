@@ -1,0 +1,7 @@
+/// Opens the real speakers. A separate program, because test machines have no sound card.
+Package {
+    name: "speaker"
+    entry: "speaker.main"
+    caps: [.Clock, .Stdio]
+    deps: [Dep { name: "audio", caps: [], allow_ffi: true }]
+}

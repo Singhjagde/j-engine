@@ -1,0 +1,11 @@
+/// Your game. The engine is the workspace member next to it.
+Package {
+    name: "game"
+    entry: "game.sim.main"
+    deps: [
+        Dep { name: "engine", source: .Path { path: "../engine" }, caps: [] }
+        Dep { name: "math", source: .Blood, caps: [] }
+    ]
+    caps: [.Env, .Fs, .Stdio]
+    ffi: Ffi { symbols: ["be_*"] }
+}

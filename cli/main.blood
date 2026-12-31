@@ -1,0 +1,330 @@
+/// The command line. Each command returns a `Reply`, printed as text, or as JSON with --json.
+namespace bengine
+
+pub const VERSION: str = "0.1.0"
+
+@derive(cli.Command)
+pub struct Cli {
+    @cli.Command(help: "Print one JSON object: {ok, data} or {ok, error, hint}")
+    json: bool,
+    @cli.Command(help: "The game's folder", default: ".")
+    dir: str,
+    cmd: Cmd,
+}
+
+@derive(cli.Command)
+pub enum Cmd {
+    @cli.Command(help: "Make a new game")
+    New {
+        @cli.Command(positional: true, help: "Folder name of the game")
+        name: str,
+        @cli.Command(short: "t", help: "shooter, platformer or blank", default: "shooter")
+        template: str,
+    },
+    @cli.Command(help: "Find mistakes in the code, the scene and the assets")
+    Check,
+    @cli.Command(help: "Compile the game for the browser")
+    Build,
+    @cli.Command(help: "Play in the browser, reloading when files change")
+    Preview {
+        @cli.Command(short: "p", help: "Port to use; the next free one is taken if it is busy", default: "7878")
+        port: u32,
+        @cli.Command(help: "Open the browser too")
+        open: bool,
+    },
+    @cli.Command(help: "Save a picture of the game after some steps")
+    Shot {
+        @cli.Command(short: "o", help: "Where to save the .png", default: "build/shot.png")
+        out: str,
+        @cli.Command(short: "s", help: "Steps to play first (60 a second)", default: "60")
+        steps: u32,
+        @cli.Command(short: "i", help: "Input script, such as \"forward:60 fire\"", default: "")
+        input: str,
+        @cli.Command(help: "Try another look: stylized, realistic or retro", default: "")
+        look: str,
+        @cli.Command(help: "Picture size", default: "1280x720")
+        size: str,
+    },
+    @cli.Command(help: "Play without a picture and print the game's state")
+    Sim {
+        @cli.Command(short: "s", help: "Steps to play (60 a second)", default: "60")
+        steps: u32,
+        @cli.Command(short: "i", help: "Input script, such as \"forward:60 fire\"", default: "")
+        input: str,
+        @cli.Command(short: "e", help: "Also print the state every this many steps", default: "0")
+        every: u32,
+        @cli.Command(help: "Include entities that have no id")
+        all: bool,
+    },
+    @cli.Command(help: "Read or change scene.json")
+    Scene { sub: SceneCmd },
+    @cli.Command(help: "Make the finished game: web")
+    Export {
+        @cli.Command(positional: true, help: "web (windows and android are not ready yet)")
+        target: str,
+        @cli.Command(short: "o", help: "Where to put it (default: dist/web)", default: "")
+        out: str,
+        @cli.Command(help: "Make one .html file that opens without a server")
+        single: bool,
+    },
+    @cli.Command(help: "Explain the scene format, the game API or input scripts")
+    Describe {
+        @cli.Command(positional: true, help: "scene, api or input")
+        topic: str,
+    },
+    @cli.Command(help: "Give an older game this version of the engine")
+    Upgrade,
+    @cli.Command(help: "Check that everything the engine needs is installed")
+    Doctor,
+}
+
+@derive(cli.Command)
+pub enum SceneCmd {
+    @cli.Command(help: "List the entities")
+    List,
+    @cli.Command(help: "Print one part of the scene")
+    Get {
+        @cli.Command(positional: true, help: "entity:ID, prefab:NAME, player, sky.fog, data.lives ...")
+        path: str,
+    },
+    @cli.Command(help: "Change parts of the scene")
+    Set {
+        @cli.Command(positional: true, help: "PATH=VALUE, such as entity:crate.pos=[0,1,0] or player.speed=8")
+        changes: Vec<str>,
+    },
+    @cli.Command(help: "Add an entity")
+    Add {
+        @cli.Command(positional: true, help: "KEY=VALUE, such as id=crate prefab=box pos=[0,1,0]")
+        keys: Vec<str>,
+    },
+    @cli.Command(help: "Remove an entity, a prefab or a key")
+    Rm {
+        @cli.Command(positional: true, help: "entity:ID, prefab:NAME, sky.fog ...")
+        path: str,
+    },
+}
+
+/// What a command answers. `data` is JSON.
+pub struct Reply { ok: bool = true, text: str, data: str }
+
+fn say(text: str, data: str) -> Reply { Reply { text: text.clone(), data: data.clone() } }
+
+fn q(s: str) -> str { std.json.encode(s) }
+
+pub fn main() -> u8 {
+    provide { std.sys.Host } {
+        let args = rejoin(std.os.args())
+        let c = cli.parse_versioned<Cli>("bengine", "bengine $VERSION", args) catch { u => return cli.report(u) }
+        let r = try answer_to(c)
+        let out = match r {
+            .Ok(a) => if c.json { "{\"ok\":${a.ok},\"data\":${a.data}}\n" } else { "${std.text.trim_end(a.text)}\n" }
+            .Err(e) => if c.json { "{\"ok\":false,\"error\":${q(e.message)},\"hint\":${q(e.hint)}}\n" } else { "Error: ${e.message}\n${if e.hint.is_empty() { "" } else { "${e.hint}\n" }}" }
+        }
+        let _ = try std.sys.Stdio.write_out(out)
+        match r { .Ok(a) => if a.ok { 0u8 } else { 1 }, .Err(_) => 1 }
+    }
+}
+
+/// Runs the command and turns file trouble into a message.
+fn answer_to(c: Cli) -> Reply
+needs { std.sys.Fs, std.sys.Env, std.sys.Process, std.sys.Stdio, std.sys.Net, std.sys.Poll, std.sys.Clock } fails { Stop } {
+    try { run(c)? } catch {
+        std.sys.IoError { kind, path } => fail stopped("A file could not be used: $path (${std.text.show(kind)})")
+        std.Malformed { .. } => fail stopped("A file is not valid text.")
+        Stop { message, hint } => fail Stop { message, hint }
+    }
+}
+
+fn place(dir: str) -> Place needs { std.sys.Fs, std.sys.Env, std.sys.Process } fails { Stop } {
+    Place { home: find_home()?, game: find_game(dir)?, blood: find_blood() }
+}
+
+fn run(c: Cli) -> Reply
+needs { std.sys.Fs, std.sys.Env, std.sys.Process, std.sys.Stdio, std.sys.Net, std.sys.Poll, std.sys.Clock }
+fails { Stop, std.sys.IoError, std.Malformed } {
+    match c.cmd {
+        .New { name, template } => {
+            let to = create(find_home()?, find_blood(), c.dir, name, template)?
+            say("Made $to\nNext: go to that folder and run  .\\bengine.cmd preview --open", "{\"path\":${q(to)}}")
+        }
+        .Check => check(place(c.dir)?)?
+        .Build => {
+            let did = build(place(c.dir)?, .Web)?
+            say(if did { "Built build/game.wasm" } else { "Nothing changed since the last build." }, "{\"built\":$did}")
+        }
+        .Preview { port, open } => preview(place(c.dir)?, port, open, c.json)?
+        .Shot { out, steps, input, look, size } => {
+            let p = place(c.dir)?
+            let wh = std.text.split(size, "x")
+            let w = if wh.len() == 2 { std.num.parse_u64(wh[0]) ?? 0 } else { 0 }
+            let h = if wh.len() == 2 { std.num.parse_u64(wh[1]) ?? 0 } else { 0 }
+            if w < 200 || h < 100 || w > 4096 || h > 4096 { fail stopped("\"$size\" is not a usable picture size.", "Use WIDTHxHEIGHT, from 200x100 to 4096x4096.") }
+            let to = from_folder(p.game, out)
+            let state = shoot(p, ShotAsk { out: to.clone(), steps, input: input.clone(), look: look.clone(), width: w.to_u32(), height: h.to_u32() })?
+            say("Saved $to\n$state", "{\"path\":${q(to)},\"state\":$state}")
+        }
+        .Sim { steps, input, every, all } => sim(place(c.dir)?, steps, input, every, all)?
+        .Scene { sub } => scene(place(c.dir)?, sub)?
+        .Export { target, out, single } => export(place(c.dir)?, target, out, single)?
+        .Describe { topic } => match topic {
+            "scene" => say(scene_text(), scene_json())
+            "api" => {
+                let items = api(Place { home: find_home()?, game: "", blood: "" })?
+                say(api_text(items), std.json.encode(items))
+            }
+            "input" => say(INPUT_HELP, q(INPUT_HELP))
+            _ => fail stopped("There is nothing called \"$topic\" to describe.", "Topics: scene, api, input.")
+        }
+        .Upgrade => {
+            let n = upgrade(place(c.dir)?)?
+            say("The game now has engine $VERSION. The old engine is in build/engine-before.", "{\"version\":${q(VERSION)},\"replaced\":$n}")
+        }
+        .Doctor => doctor()
+    }
+}
+
+fn check(p: Place) -> Reply needs { std.sys.Fs, std.sys.Process } fails { Stop } {
+    let code = run_blood(p, ["check", "--all-errors"])? ?? ""
+    let problems = scene_problems(p, read_scene(p)?)
+    let ok = code.is_empty() && problems.is_empty()
+    let text = ""
+    if !code.is_empty() { text.push("Code:\n$code\n") }
+    if !problems.is_empty() { text.push("scene.json:\n${list_problems(problems)}\n") }
+    if ok { text.push("No mistakes found.") }
+    Reply { ok, text, data: "{\"code\":${q(code)},\"scene\":${std.json.encode(problems)}}" }
+}
+
+fn sim(p: Place, steps: u32, input: str, every: u32, all: bool) -> Reply
+needs { std.sys.Fs, std.sys.Process } fails { Stop, std.sys.IoError } {
+    if engine.read_script(input) is .Err(e) { fail stopped(e, "See: bengine describe input") }
+    let _ = good_scene(p)?
+    let _ = build(p, .Sim)?
+    let c = std.sys.command("${p.game}/build/sim.exe")
+    c.args = ["${p.game}/scene.json", "$steps", "$every", if all { "all" } else { "some" }]
+    if !input.is_empty() { c.args.push(input.clone()) }
+    c.cwd = p.game.clone()
+    c.timeout_ns = 300_000_000_000
+    let o = std.sys.Process.run_status(c)?
+    if o.timed_out { fail stopped("The simulation took longer than five minutes.", "Ask for fewer --steps, or look for a loop that never ends.") }
+    if o.status != (.Code { code: 0 }) {
+        fail stopped("The game crashed while running:\n${std.text.trim(o.stderr)}", "The message names the file and line.")
+    }
+    let lines = std.text.lines(std.text.trim(o.stdout))
+    say(o.stdout, "[${std.text.join(lines, ",")}]")
+}
+
+fn scene(p: Place, sub: SceneCmd) -> Reply needs { std.sys.Fs } fails { Stop, std.sys.IoError } {
+    let text = read_scene(p)?
+    let v = std.json.Value.parse(text) catch {
+        _ => fail stopped("scene.json is not valid JSON:\n${list_problems(scene_problems(p, text))}")
+    }
+    match sub {
+        .List => say(entity_table(v), (look_up(v, ["entities"]) ?? std.json.Value.parse("[]") ?? .Null).encode())
+        .Get { path } => {
+            let found = look_up(v, locate(v, path)?)?
+            say(tidy(found), found.encode())
+        }
+        .Set { changes } => {
+            for x in changes {
+                let a = assignment(x)?
+                put(mut v, locate(v, a.0)?, a.1.clone())?
+            }
+            let _ = save_scene(p, text, v)?
+            say("Changed ${changes.len()} value(s) in scene.json.", "{\"changed\":${changes.len()}}")
+        }
+        .Add { keys } => {
+            let e = std.json.Value.parse("{}") ?? .Null
+            for x in keys {
+                let a = assignment(x)?
+                put(mut e, std.text.split(a.0, "."), a.1.clone())?
+            }
+            let id = part(e, "id")
+            if id.is_empty() { fail stopped("The new entity needs an id.", "Example: bengine scene add id=crate shape=box pos=[0,1,0]") }
+            add_entity(mut v, move e)?
+            let _ = save_scene(p, text, v)?
+            say("Added \"$id\".", "{\"added\":${q(id)}}")
+        }
+        .Rm { path } => {
+            let steps = locate(v, path)?
+            cut(mut v, steps)?
+            let _ = save_scene(p, text, v)?
+            say("Removed $path.", "{\"removed\":${q(path)}}")
+        }
+    }
+}
+
+fn export(p: Place, target: str, out: str, single: bool) -> Reply
+needs { std.sys.Fs, std.sys.Process } fails { Stop, std.sys.IoError } {
+    match target {
+        "web" => {
+            let rel = if !out.is_empty() { slashes(out) } else if single { "dist/${std.path.file_name(p.game) ?? "game"}.html" } else { "dist/web" }
+            let to = from_folder(p.game, rel)
+            let made = export_web(p, to, single)?
+            let next = if single { "Open it by double-clicking." } else { "Upload everything in this folder to any web host." }
+            say("Exported to $to\n$next", "{\"path\":${q(to)},\"files\":${std.json.encode(made)}}")
+        }
+        "windows" | "android" => fail stopped("Export to $target is not ready yet. Only web works in version $VERSION.", "A web export already plays in the browser on Windows and Android: bengine export web")
+        _ => fail stopped("\"$target\" is not something the engine can export to.", "Use: bengine export web")
+    }
+}
+
+fn preview(p: Place, port: u32, open: bool, json: bool) -> Reply
+needs { std.sys.Fs, std.sys.Process, std.sys.Stdio, std.sys.Net, std.sys.Poll, std.sys.Clock }
+fails { Stop, std.sys.IoError } {
+    if port == 0 || port > 65000 { fail stopped("--port must be from 1 to 65000.") }
+    let trouble = try {
+        let _ = build(p, .Web)?
+        ""
+    } catch {
+        Stop { message, .. } => message
+        _ => "The build folder could not be written."
+    }
+    for n in 0..20u32 {
+        let at = (port + n).to_u16()
+        let .Ok(listener) = try http.listen_on(http.LOOPBACK, at) else { continue }
+        defer std.sys.Net.close(move listener) catch { _ => () }
+        let url = "http://127.0.0.1:$at/"
+        let _ = try std.sys.Stdio.write_out(if json {
+            "{\"ok\":true,\"data\":{\"url\":${q(url)},\"problem\":${q(trouble)}}}\n"
+        } else {
+            "Playing at $url   (press Ctrl+C to stop)\nSaved changes show up by themselves.\n${if trouble.is_empty() { "" } else { "$trouble\n" }}"
+        })
+        if open {
+            let c = std.sys.command("cmd")
+            c.args = ["/c", "start", "", url]
+            let _ = try std.sys.Process.run_status(c)
+        }
+        provide { Preview(move p.clone()) } {
+            try {
+                http.serve_on(listener, http.ServeOptions {}) { _ => .Continue }?
+            } catch {
+                std.sys.IoError { kind, path } => fail std.sys.IoError { kind, path }
+                _ => fail stopped("The preview server could not start.")
+            }
+        }
+        return say("The preview stopped.", "{}")
+    }
+    fail stopped("Ports $port to ${port + 19} are all busy.", "Choose another with --port.")
+}
+
+fn doctor() -> Reply needs { std.sys.Fs, std.sys.Env, std.sys.Process } {
+    let rows: Vec<(str, bool, str)> = []
+    let home = match try find_home() { .Ok(h) => h, .Err(_) => "" }
+    rows.push(("Engine files", !home.is_empty(), if home.is_empty() { "not found; set BENGINE_HOME" } else { home }))
+    let c = std.sys.command(find_blood())
+    c.args = ["--version"]
+    let v = match try std.sys.Process.run_status(c) { .Ok(o) => std.text.trim(o.stdout), .Err(_) => "" }
+    rows.push(("Blood compiler", !v.is_empty(), if v.is_empty() { "not found; install it from https://github.com/anomalyco/blood" } else { v }))
+    let guide = "${std.path.parent(std.path.parent(find_blood()) ?? "") ?? ""}/share/blood/skill/SKILL.md"
+    if is_file(guide) { rows.push(("Blood language guide", true, guide)) }
+    rows.push(("Browser for pictures", find_browser() is .Some(_), find_browser() ?? "not found; install Chrome or Edge"))
+    let ok = true
+    let text = ""
+    let data = ""
+    for (name, good, note) in rows {
+        ok = ok && good
+        text.push("${if good { "ok      " } else { "MISSING " }}${pad(name, 24)}$note\n")
+        data.push("${if data.is_empty() { "" } else { "," }}{\"name\":${q(name)},\"ok\":$good,\"note\":${q(note)}}")
+    }
+    Reply { ok, text, data: "[$data]" }
+}

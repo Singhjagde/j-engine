@@ -1,0 +1,15 @@
+/// An empty game: a floor, a box and a player who can walk around.
+///
+/// `start` runs once, and `update` runs 60 times a second after physics.
+namespace game
+
+/// What the game remembers between steps.
+pub struct State { seconds: f32 = 0.0 }
+
+pub fn start(mut w: engine.World) -> State { State {} }
+
+pub fn update(mut w: engine.World, mut s: State) {
+    s.seconds += engine.TICK
+    w.crosshair()
+    w.watch("seconds", s.seconds)
+}

@@ -1,0 +1,6 @@
+namespace mobile
+
+@export("mobile_drop_box")
+pub fn drop_box(steps: u32) -> f32 {
+    provide { physics.Box3d } { physics.drop_test(steps.to_u64()).box_y }
+}

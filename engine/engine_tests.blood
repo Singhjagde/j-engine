@@ -1,0 +1,295 @@
+/// Behaviour tests for physics, scenes, frames and scripted input.
+namespace engine
+
+fn world_of(entities: str, player: str = "\"pos\":[0,0,0]") -> World {
+    let l = load("{\"player\":{$player},\"entities\":[$entities]}")
+    assert l.problems == []
+    l.world
+}
+
+fn hold(mut w: World, held: u32, steps: u64) {
+    for _ in 0..steps {
+        w.step(Input { held, before: w.input.held })
+        w.finish_step()
+    }
+}
+
+fn close(a: f32, b: f32, by: f32) -> bool { (a - b).abs() <= by }
+
+const FLOOR: str = "{\"id\":\"floor\",\"pos\":[0,-0.5,0],\"size\":[60,1,60],\"body\":\"solid\"}"
+
+test "player falls and stands on the floor" {
+    let w = world_of(FLOOR, "\"pos\":[0,3,0]")
+    hold(mut w, 0, 120)
+    assert w.player.on_ground
+    assert close(w.player.pos.y, 0.0, 0.01)
+}
+
+test "player walks forward along -Z at its speed" {
+    let w = world_of(FLOOR)
+    hold(mut w, Button.Forward.bit(), 120)
+    assert close(w.player.pos.z, -11.6, 0.4)
+    assert close(w.player.pos.x, 0.0, 0.01)
+}
+
+test "a wall stops the player without letting it through" {
+    let w = world_of("$FLOOR,{\"pos\":[0,2,-5],\"size\":[20,4,0.2],\"body\":\"solid\"}")
+    hold(mut w, Button.Forward.bit() | Button.Sprint.bit(), 240)
+    assert close(w.player.pos.z, -4.55, 0.02)
+    assert w.player.on_ground
+}
+
+test "player slides along a wall when walking into it at an angle" {
+    let w = world_of("$FLOOR,{\"pos\":[0,2,-3],\"size\":[60,4,0.2],\"body\":\"solid\"}")
+    hold(mut w, Button.Forward.bit() | Button.Right.bit(), 120)
+    assert w.player.pos.x > 6.0
+    assert w.player.pos.z > -2.56
+}
+
+test "player climbs stairs but not a tall ledge" {
+    let steps = "{\"pos\":[0,0.15,-3],\"size\":[4,0.3,1],\"body\":\"solid\"},{\"pos\":[0,0.3,-4],\"size\":[4,0.6,1],\"body\":\"solid\"},{\"pos\":[0,0.45,-6],\"size\":[4,0.9,3],\"body\":\"solid\"}"
+    let w = world_of("$FLOOR,$steps")
+    hold(mut w, Button.Forward.bit(), 62)
+    assert close(w.player.pos.y, 0.9, 0.05)
+    let w2 = world_of("$FLOOR,{\"pos\":[0,0.5,-4],\"size\":[4,1,2],\"body\":\"solid\"}")
+    hold(mut w2, Button.Forward.bit(), 120)
+    assert close(w2.player.pos.y, 0.0, 0.02)
+    assert w2.player.pos.z > -2.7
+}
+
+test "player walks up and down a ramp and does not slide when standing on it" {
+    let w = world_of("$FLOOR,{\"pos\":[0,0.5,-6],\"rot\":[20,0,0],\"size\":[4,0.4,8],\"body\":\"solid\"}")
+    hold(mut w, Button.Forward.bit(), 85)
+    let high = w.player.pos.y
+    assert high > 0.8
+    hold(mut w, 0, 60)
+    let rest = w.player.pos
+    hold(mut w, 0, 60)
+    assert w.player.pos.distance(rest) < 0.01
+    hold(mut w, Button.Back.bit(), 20)
+    assert w.player.on_ground
+}
+
+test "jump rises about v squared over two g and lands again" {
+    let w = world_of(FLOOR)
+    hold(mut w, 0, 5)
+    let top: f32 = 0.0
+    hold(mut w, Button.Jump.bit(), 1)
+    for _ in 0..60 {
+        hold(mut w, 0, 1)
+        top = std.f32.max(top, w.player.pos.y)
+    }
+    assert close(top, 1.35, 0.12)
+    assert w.player.on_ground
+}
+
+test "player rides a moving platform" {
+    let w = world_of("{\"id\":\"lift\",\"pos\":[0,-0.5,0],\"size\":[4,1,4],\"body\":\"solid\",\"move\":{\"to\":[10,-0.5,0],\"seconds\":2}}")
+    hold(mut w, 0, 120)
+    assert close(w.player.pos.x, 10.0, 0.1)
+    assert w.player.on_ground
+}
+
+test "a fast fall does not pass through a thin floor" {
+    let w = world_of("{\"pos\":[0,-0.05,0],\"size\":[10,0.1,10],\"body\":\"solid\"}", "\"pos\":[0,70,0]")
+    hold(mut w, 0, 400)
+    assert close(w.player.pos.y, 0.0, 0.02)
+}
+
+test "balls roll, bounce and come to rest above the floor" {
+    let w = world_of("$FLOOR,{\"id\":\"b\",\"shape\":\"sphere\",\"pos\":[5,4,5],\"body\":\"ball\"}")
+    hold(mut w, 0, 400)
+    let i = w.find("b") ?? 99
+    assert close(w.entities[i].pos.y, 0.5, 0.02)
+}
+
+test "walkers chase the player and are blocked by walls" {
+    let w = world_of("$FLOOR,{\"id\":\"e\",\"shape\":\"capsule\",\"size\":[0.8,1.8,0.8],\"pos\":[0,1,-8],\"body\":\"walker\"}")
+    for _ in 0..240 {
+        let i = w.find("e") ?? 99
+        let to = w.player.pos
+        let _ = w.chase(i, to, 3.0)
+        hold(mut w, 0, 1)
+    }
+    let i = w.find("e") ?? 99
+    assert close(w.entities[i].pos.z, -0.75, 0.1)
+    assert close(w.entities[i].pos.y, 0.9, 0.03)
+}
+
+test "touching reports pickups and only while close" {
+    let w = world_of("$FLOOR,{\"id\":\"coin\",\"tag\":\"coin\",\"pos\":[0,1,-3],\"size\":0.5}")
+    w.step(Input {})
+    let i = w.find("coin") ?? 99
+    assert !w.touching(i)
+    hold(mut w, Button.Forward.bit(), 32)
+    w.step(Input {})
+    assert w.touching(i)
+}
+
+test "rays hit each shape at the right distance" {
+    let shapes: Vec<str> = ["box", "sphere", "cylinder", "capsule"]
+    for s in shapes {
+        let w = world_of("{\"id\":\"t\",\"shape\":\"$s\",\"pos\":[0,0,-10],\"size\":[2,4,2]}")
+        let .Some(h) = w.raycast(math.Vec3.ZERO, math.Vec3.NEG_Z, 50.0) else { assert false; continue }
+        assert close(h.distance, 9.0, 0.001)
+        assert close(h.normal.z, 1.0, 0.001)
+        assert w.raycast(math.Vec3.ZERO, math.Vec3.Z, 50.0) is .None
+        assert w.raycast(math.Vec3.ZERO, math.Vec3.NEG_Z, 5.0) is .None
+        assert w.raycast(math.Vec3.new(1.2, 0.0, 0.0), math.Vec3.NEG_Z, 50.0) is .None
+    }
+}
+
+test "a turned box is hit on its turned face" {
+    let w = world_of("{\"id\":\"t\",\"pos\":[0,0,-10],\"rot\":[0,45,0],\"size\":[2,2,2]}")
+    let .Some(h) = w.raycast(math.Vec3.ZERO, math.Vec3.NEG_Z, 50.0) else { return }
+    assert close(h.distance, 8.586, 0.01)
+}
+
+test "dead entities leave and prefabs arrive" {
+    let l = load("{\"prefabs\":{\"foe\":{\"tag\":\"foe\",\"hp\":3}},\"entities\":[{\"id\":\"a\",\"prefab\":\"foe\",\"pos\":[1,2,3]}]}")
+    let w = l.world
+    assert l.problems == []
+    assert w.count("foe") == 1 && w.entities[0].hp == 3.0 && w.entities[0].pos.y == 2.0
+    assert w.spawn_prefab("foe", math.Vec3.ZERO) is .Some(_)
+    assert w.spawn_prefab("nope", math.Vec3.ZERO) is .None
+    assert w.count("foe") == 2
+    w.remove(0)
+    assert w.count("foe") == 1
+    w.finish_step()
+    assert w.entities.len() == 1
+}
+
+test "scene mistakes are found with their place and a fix" {
+    let ps = load("{\"lok\":\"retro\",\"entities\":[{\"id\":\"a\",\"shape\":\"bx\",\"colour\":\"#fff\"},{\"id\":\"a\",\"pos\":[1,2],\"size\":0}]}").problems
+    let at: Vec<str> = [p.path.clone() for p in ps]
+    assert at.contains("scene.lok") && at.contains("entities[0:a].shape") && at.contains("entities[0:a].colour")
+    assert at.contains("entities[1:a].id") && at.contains("entities[1:a].pos") && at.contains("entities[1:a].size")
+    let fix = ""
+    for p in ps { if p.path == "scene.lok" { fix = p.hint.clone() } }
+    assert fix == "Did you mean \"look\"?"
+    assert load("{ \"name\": ").problems.len() == 1
+}
+
+test "repeat makes a grid with numbered ids" {
+    let w = world_of("{\"id\":\"p\",\"pos\":[0,0,0],\"repeat\":{\"count\":[3,1,2],\"step\":[2,0,5]}}")
+    assert w.entities.len() == 6
+    let i = w.find("p-5") ?? 99
+    assert w.entities[i].pos == math.Vec3.new(4.0, 0.0, 5.0)
+}
+
+test "colours convert to linear light" {
+    assert color("#ffffff") == .Some(math.Vec4 { x: 1.0, y: 1.0, z: 1.0, w: 1.0 })
+    assert color("#12345") is .None && color("#gg0000") is .None && color("red") is .None
+    let .Some(c) = color("#80808080") else { return }
+    assert close(c.x, 0.2159, 0.001) && close(c.w, 0.502, 0.001)
+}
+
+test "input scripts read buttons, waits and looks" {
+    let .Ok(cues) = read_script("forward+sprint:30 wait:5 look:90,-10:9 fire") else { assert false; return }
+    assert cues.len() == 4
+    assert cues[0] == Cue { held: 257, look_x: 0.0, look_y: 0.0, steps: 30 }
+    assert cues[2].look_x == 10.0 && cues[3].held == 32 && cues[3].steps == 1
+    assert read_script("foward:3") is .Err(_) && read_script("fire:0") is .Err(_) && read_script("look:3") is .Err(_)
+}
+
+test "frames hold a valid camera and grouped instances" {
+    let w = world_of("$FLOOR,{\"shape\":\"sphere\",\"pos\":[0,1,-5]},{\"pos\":[1,1,-5],\"color\":\"#ffffff80\"},{\"shape\":\"sphere\",\"pos\":[2,1,-5]},{\"held\":true,\"pos\":[0.3,-0.3,-0.6],\"size\":0.1}")
+    let out = Vec.filled<f32>(INSTANCES_AT + 16 * INSTANCE, 0.0)
+    assert w.write_frame(1.0, 1.5, mut out) == 5
+    assert out[86] == 4.0
+    assert out[BATCHES_AT + 4 + 2] == 2.0
+    // The point the camera looks at lands in the middle of the picture.
+    let c = w.camera(1.0)
+    let p = c.pos.add(c.forward.scale(5.0))
+    let clip = math.Vec4 { x: 0.0, y: 0.0, z: 0.0, w: 0.0 }
+    let v = math.Vec4 {
+        x: out[0] * p.x + out[4] * p.y + out[8] * p.z + out[12], y: out[1] * p.x + out[5] * p.y + out[9] * p.z + out[13]
+        z: out[2] * p.x + out[6] * p.y + out[10] * p.z + out[14], w: 1.0
+    }
+    clip.x = out[16] * v.x
+    clip.y = out[21] * v.y
+    assert close(clip.x, 0.0, 0.001) && close(clip.y, 0.0, 0.001) && close(v.z, -5.0, 0.001)
+    // Too small a buffer is cut short instead of overrun.
+    let small = Vec.filled<f32>(INSTANCES_AT + 2 * INSTANCE, 0.0)
+    assert w.write_frame(1.0, 1.5, mut small) == 2
+    let tiny = Vec.filled<f32>(10, 0.0)
+    assert w.write_frame(1.0, 1.5, mut tiny) == 0
+}
+
+test "platformer mode keeps the player in its plane" {
+    let l = load("{\"mode\":\"2d\",\"player\":{\"control\":\"platformer\",\"pos\":[0,1,0]},\"entities\":[{\"pos\":[0,-0.5,0],\"size\":[40,1,1],\"body\":\"solid\"},{\"pos\":[5,1,0],\"size\":[1,4,1],\"body\":\"solid\"}]}")
+    assert l.problems == []
+    let w = l.world
+    hold(mut w, Button.Right.bit(), 180)
+    assert close(w.player.pos.x, 4.15, 0.02) && w.player.pos.z == 0.0 && close(w.player.pos.y, 0.0, 0.01)
+}
+
+test "topdown mode moves freely with no gravity" {
+    let l = load("{\"mode\":\"2d\",\"player\":{\"control\":\"topdown\",\"pos\":[0,0,0],\"height\":0.8,\"radius\":0.4},\"entities\":[{\"pos\":[0,5,0],\"size\":[4,1,1],\"body\":\"solid\"}]}")
+    let w = l.world
+    hold(mut w, Button.Forward.bit(), 180)
+    assert close(w.player.pos.y, 3.7, 0.02)
+    hold(mut w, 0, 60)
+    assert close(w.player.pos.y, 3.7, 0.05)
+}
+
+fn start_counter(mut w: World) -> u32 {
+    w.watch("started", 1.0)
+    0
+}
+
+fn count_steps(mut w: World, mut n: u32) {
+    n += 1
+    if w.input.pressed(.Restart) { w.restart() }
+}
+
+test "the same script always gives the same world, and restart resets it" {
+    let scene = "{\"entities\":[$FLOOR,{\"id\":\"b\",\"shape\":\"sphere\",\"pos\":[0.2,5,-2],\"body\":\"ball\"}]}"
+    let reports: Vec<str> = []
+    for _ in 0..2 {
+        let a = App.open<u32>(scene, start_counter)
+        a.script = match read_script("forward:40 jump look:45,0:10 forward+right:60") { .Ok(c) => c, .Err(_) => [] }
+        for _ in 0..200 { a.tick(0, 0.0, 0.0, start_counter, count_steps) }
+        reports.push(a.world.report(a.restarts, true))
+    }
+    assert reports[0] == reports[1]
+    let a = App.open<u32>(scene, start_counter)
+    for _ in 0..50 { a.tick(1, 0.0, 0.0, start_counter, count_steps) }
+    assert a.state == 50
+    a.tick(1024, 0.0, 0.0, start_counter, count_steps)
+    assert a.state == 0 && a.restarts == 1 && a.world.ticks == 0 && a.world.player.pos.z == 0.0
+    // Holding the button does not restart again and again.
+    for _ in 0..5 { a.tick(1024, 0.0, 0.0, start_counter, count_steps) }
+    assert a.restarts == 1
+}
+
+fn chase_for(mut w: World, id: str, steps: u64) -> f32 {
+    let left: f32 = 0.0
+    for _ in 0..steps {
+        let to = w.player_center()
+        left = w.chase(w.find(id) ?? 99, to, 3.0)
+        hold(mut w, 0, 1)
+    }
+    left
+}
+
+test "walkers go round pillars, long walls and corners" {
+    let foe = "{\"id\":\"e\",\"shape\":\"sphere\",\"size\":1.1,\"pos\":[0,1,-10],\"body\":\"walker\"}"
+    let things: Vec<str> = [
+        "{\"shape\":\"cylinder\",\"size\":[1.4,5,1.4],\"pos\":[0,2.5,-5],\"body\":\"solid\"}"
+        "{\"size\":[9,1.2,2],\"pos\":[0.5,0.6,-5],\"body\":\"solid\"}"
+        "{\"size\":[6,2,0.5],\"pos\":[0,1,-4],\"body\":\"solid\"},{\"size\":[0.5,2,3],\"pos\":[-3,1,-5.5],\"body\":\"solid\"}"
+        "{\"size\":[2,2,2],\"pos\":[0,1,-5],\"rot\":[0,45,0],\"body\":\"solid\"}"
+    ]
+    for t in things {
+        let w = world_of("$FLOOR,$foe,$t")
+        assert chase_for(mut w, "e", 900) < 1.1
+    }
+}
+
+test "chasing works seen from above in 2d" {
+    let l = load("{\"mode\":\"2d\",\"player\":{\"control\":\"topdown\",\"pos\":[0,0,0],\"height\":0.8,\"radius\":0.4},\"entities\":[{\"id\":\"e\",\"size\":0.8,\"pos\":[0,9,0],\"body\":\"walker\"},{\"pos\":[0,4,0],\"size\":[4,1,1],\"body\":\"solid\"}]}")
+    assert l.problems == []
+    let w = l.world
+    assert chase_for(mut w, "e", 600) < 1.0
+}

@@ -1,0 +1,171 @@
+/// Puts the game and the browser host together into a page, takes pictures of it and exports it.
+namespace bengine
+
+@derive(std.Json)
+struct ShotPlan { steps: u32, script: str, width: u32, height: u32 }
+
+/// Read by host/web/engine.js as `window.BE`.
+@derive(std.Json)
+struct Boot { wasm: str, scene: str, base: str, @std.Json(omit_empty) seen: Option<Version>, @std.Json(omit_empty) shot: Option<ShotPlan> }
+
+fn host_file(p: Place, name: str) -> str needs { std.sys.Fs } fails { Stop } {
+    std.sys.Fs.read_text("${p.home}/host/web/$name") catch { _ => fail stopped("The engine file host/web/$name is missing.") }
+}
+
+/// JSON that is safe inside a <script> element.
+fn in_script(json: str) -> str { std.text.replace(json, "<", "\\u003c") }
+
+fn title_of(scene: str) -> str {
+    let .Ok(v) = try std.json.Value.parse(scene) else { return "J Engine" }
+    let .Some(n) = v.get_view("name") else { return "J Engine" }
+    n.as_str() ?? "J Engine"
+}
+
+fn html_text(s: str) -> str { std.text.replace(std.text.replace(s, "&", "&amp;"), "<", "&lt;") }
+
+fn boot_script(b: Boot, assets: str) -> str {
+    let json = std.json.encode(b)
+    let head = std.text.strip_suffix(json, "}") ?? json
+    "<script>window.BE=${in_script("$head,\"assets\":$assets}")}</script>"
+}
+
+/// A page that loads its scripts, code, scene and assets as separate files.
+/// With `seen`, the page reloads itself when the preview server reports anything newer.
+pub fn page_with_files(p: Place, scene: str, seen: Option<Version>) -> str needs { std.sys.Fs } fails { Stop } {
+    let boot = boot_script(Boot { wasm: "game.wasm", scene: "scene.json", base: "", seen: seen.clone(), shot: .None }, "{}")
+    let page = std.text.replace(host_file(p, "index.html")?, "<title>J Engine</title>", "<title>${html_text(title_of(scene))}</title>")
+    std.text.replace(page, "<!--BOOT-->", "$boot\n<script src=\"render.js\"></script>\n<script src=\"engine.js\"></script>")
+}
+
+pub fn mime(name: str) -> str {
+    match std.text.lower(std.path.extension(name) ?? "") {
+        "png" => "image/png"
+        "jpg" | "jpeg" => "image/jpeg"
+        "webp" => "image/webp"
+        "gif" => "image/gif"
+        "svg" => "image/svg+xml"
+        "glb" => "model/gltf-binary"
+        "json" => "application/json"
+        "js" => "text/javascript; charset=utf-8"
+        "html" => "text/html; charset=utf-8"
+        "wasm" => "application/wasm"
+        _ => "application/octet-stream"
+    }
+}
+
+/// One page with everything inside it. It opens straight from disk, with no server.
+fn page_in_one(p: Place, scene: str, shot: Option<ShotPlan>) -> str needs { std.sys.Fs } fails { Stop, std.sys.IoError } {
+    let wasm = std.enc.base64_str(std.sys.Fs.read("${p.game}/build/game.wasm")?, .Standard)
+    let l = engine.load(scene)
+    let assets = "{"
+    for list in [l.world.images.clone(), l.world.models.clone()] {
+        for f in list {
+            if assets.len() > 1 { assets.push(",") }
+            let data = std.enc.base64_str(std.sys.Fs.read("${p.game}/assets/$f")?, .Standard)
+            assets.push("${std.json.encode(f)}:\"data:${mime(f)};base64,$data\"")
+        }
+    }
+    assets.push("}")
+    let boot = boot_script(Boot { wasm, scene: scene.clone(), base: "", seen: .None, shot: shot.clone() }, assets)
+    let page = std.text.replace(host_file(p, "index.html")?, "<title>J Engine</title>", "<title>${html_text(title_of(scene))}</title>")
+    std.text.replace(page, "<!--BOOT-->", "$boot\n<script>${host_file(p, "render.js")?}</script>\n<script>${host_file(p, "engine.js")?}</script>")
+}
+
+/// Chrome or Edge, whichever is installed. BENGINE_BROWSER wins.
+pub fn find_browser() -> Option<str> needs { std.sys.Fs, std.sys.Env } {
+    if std.sys.Env.var_non_empty("BENGINE_BROWSER") is .Some(b) { return .Some(b) }
+    for root in ["ProgramFiles", "ProgramFiles(x86)", "LOCALAPPDATA"] {
+        let .Some(dir) = std.sys.Env.var_non_empty(root) else { continue }
+        for exe in ["Google/Chrome/Application/chrome.exe", "Microsoft/Edge/Application/msedge.exe", "Chromium/Application/chrome.exe"] {
+            let p = "${slashes(dir)}/$exe"
+            if is_file(p) { return .Some(p) }
+        }
+    }
+    for p in ["/usr/bin/google-chrome", "/usr/bin/chromium", "/Applications/Google Chrome.app/Contents/MacOS/Google Chrome"] {
+        if is_file(p) { return .Some(p.clone()) }
+    }
+    .None
+}
+
+pub struct ShotAsk { out: str, steps: u32, input: str, look: str, width: u32, height: u32 }
+
+/// Renders the game after `steps` steps and saves a PNG. Returns the game's state as JSON.
+pub fn shoot(p: Place, ask: ShotAsk) -> str
+needs { std.sys.Fs, std.sys.Process, std.sys.Env } fails { Stop, std.sys.IoError } {
+    let .Some(browser) = find_browser() else {
+        fail stopped("Pictures need Chrome or Edge, and neither was found.", "Install one, or set BENGINE_BROWSER to its .exe file.")
+    }
+    if engine.read_script(ask.input) is .Err(e) { fail stopped(e, "Example: --input \"forward:60 look:90,0:30 fire\"") }
+    let scene = good_scene(p)?
+    if !ask.look.is_empty() { scene = with_look(scene, ask.look)? }
+    let _ = build(p, .Web)?
+    let key = "${std.sys.Process.pid()}"
+    let html = "${p.game}/build/shot-$key.html"
+    let profile = "${p.game}/build/browser-$key"
+    if is_file(ask.out) { std.sys.Fs.remove(ask.out)? }
+    std.sys.Fs.make_dir_all(std.path.parent(ask.out) ?? ".")?
+    std.sys.write_text(html, page_in_one(p, scene, .Some(ShotPlan { steps: ask.steps, script: ask.input.clone(), width: ask.width, height: ask.height }))?)?
+    let c = std.sys.command(browser)
+    c.args = [
+        "--headless=new", "--hide-scrollbars", "--no-first-run", "--enable-logging=stderr", "--force-device-scale-factor=1"
+        "--window-size=${ask.width},${ask.height}", "--virtual-time-budget=60000", "--user-data-dir=$profile"
+        "--screenshot=${ask.out}", "file:///${std.text.replace(html, " ", "%20")}"
+    ]
+    c.timeout_ns = 120_000_000_000
+    let ran = try std.sys.Process.run_status(c)
+    let _ = try std.sys.Fs.remove(html)
+    let _ = try std.sys.Fs.remove_tree(profile)
+    let .Ok(o) = ran else { fail stopped("The browser could not be started: $browser") }
+    if between(o.stderr, "\"BENGINE: ", "\", source:") is .Some(e) { fail stopped(std.text.replace(e, " | ", "\n")) }
+    let .Some(state) = between(o.stderr, "\"BENGINE-STATE ", "\", source:") else {
+        fail stopped("The game did not finish drawing.", if o.timed_out { "It took longer than two minutes. Try fewer --steps." } else { "Run `bengine preview` and look at the browser's console." })
+    }
+    if !is_file(ask.out) { fail stopped("The browser did not save the picture to ${ask.out}.") }
+    state
+}
+
+fn between(text: str, from: str, to: str) -> Option<str> {
+    let .Ok(a) = try std.text.split_once(text, from) else { return .None }
+    let .Ok(b) = try std.text.split_once(a.after, to) else { return .None }
+    .Some(b.before.clone())
+}
+
+fn with_look(scene: str, look: str) -> str fails { Stop } {
+    if !engine.look_words().contains(look) {
+        fail stopped("There is no look called \"$look\".", engine.suggest(look, engine.look_words()))
+    }
+    let .Ok(v) = try std.json.Value.parse(scene) else { return scene.clone() }
+    put(mut v, ["look"], .Str { value: look.clone() })?
+    v.encode()
+}
+
+/// Writes a finished web build into `out`: a folder, or one .html file when `single` is set.
+pub fn export_web(p: Place, out: str, single: bool) -> Vec<str>
+needs { std.sys.Fs, std.sys.Process } fails { Stop, std.sys.IoError } {
+    let scene = good_scene(p)?
+    let _ = build(p, .Web)?
+    if single {
+        std.sys.Fs.make_dir_all(std.path.parent(out) ?? ".")?
+        std.sys.write_text(out, page_in_one(p, scene, .None)?)?
+        return [out.clone()]
+    }
+    std.sys.Fs.make_dir_all(out)?
+    let made: Vec<str> = ["index.html", "render.js", "engine.js", "scene.json", "game.wasm"]
+    std.sys.write_text("$out/index.html", page_with_files(p, scene, .None)?)?
+    for f in ["render.js", "engine.js"] { std.sys.write_text("$out/$f", host_file(p, f)?)? }
+    std.sys.write_text("$out/scene.json", scene)?
+    copy("${p.game}/build/game.wasm", "$out/game.wasm")?
+    let l = engine.load(scene)
+    for list in [l.world.images.clone(), l.world.models.clone()] {
+        for f in list {
+            copy("${p.game}/assets/$f", "$out/assets/$f")?
+            made.push("assets/$f")
+        }
+    }
+    made
+}
+
+pub fn copy(from: str, to: str) needs { std.sys.Fs } fails { std.sys.IoError } {
+    std.sys.Fs.make_dir_all(std.path.parent(to) ?? ".")?
+    std.sys.Fs.write(to, std.sys.Fs.read(from)?)?
+}

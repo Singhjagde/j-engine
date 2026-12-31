@@ -1,0 +1,84 @@
+namespace window
+
+priv const VISIBLE: i32 = 0x00020004
+priv const CLIENT_API: i32 = 0x00022001
+priv const EXTENSIONS_MAX: u64 = 16
+
+priv fn say(line: str) needs { std.sys.Stdio } fails { std.sys.IoError } {
+    std.sys.Stdio.write_out("$line\n")?
+}
+
+/// Opens a hidden window, starts Vulkan, names every graphics card and opens the first that can draw
+/// to the window.
+pub fn main() needs { std.sys.Stdio } fails { std.sys.IoError } {
+    provide { Glfw, Memory, std.Unsafe, Vulkan } {
+        if Glfw.init() == 0 { say("window: failed")?; return }
+        defer { Glfw.terminate() }
+        Glfw.hint(VISIBLE, 0)
+        Glfw.hint(CLIENT_API, 0)
+        let win = Glfw.create(320, 200, c"J Engine probe", 0, 0)
+        say(if win == 0 { "window: failed" } else { "window: ok" })?
+        if win == 0 { return }
+        defer { Glfw.destroy(win) }
+        Glfw.poll()
+        if Glfw.vulkan_supported() == 0 { say("vulkan: not on this computer")?; return }
+
+        let count: u32 = 0
+        let names = Glfw.needed_extensions(mut count)
+        let app = std.ffi.MutPtr.from_raw<AppInfo>(Memory.alloc(std.ffi.CSize.from_u64(48)))
+        defer { Memory.free(app.raw()) }
+        app.write(AppInfo {
+            kind: 0, next: 0, app_name: c"probe".as_ptr(), app_version: 1,
+            engine_name: c"J Engine".as_ptr(), engine_version: 1, api: 0x0040_1000,
+        })
+        let info = InstanceInfo {
+            kind: 1, next: 0, flags: 0, app: app.raw(),
+            layer_count: 0, layers: 0, extension_count: count, extensions: names,
+        }
+        let instance: u64 = 0
+        let made = Vulkan.create_instance(Glfw.proc_address(0, c"vkCreateInstance"), info, 0, mut instance)
+        say("vulkan instance: ${if made == 0 { "ok" } else { "error $made" }}")?
+        if made != 0 { return }
+        defer { Vulkan.destroy(Glfw.proc_address(instance, c"vkDestroyInstance"), instance, 0) }
+
+        let surface: u64 = 0
+        let shown = Glfw.surface(instance, win, 0, mut surface)
+        say("window surface: ${if shown == 0 { "ok" } else { "error $shown" }}")?
+        if shown != 0 { return }
+        defer { Vulkan.destroy_surface(Glfw.proc_address(instance, c"vkDestroySurfaceKHR"), instance, surface, 0) }
+
+        let cards: u32 = 16
+        let list = std.ffi.MutPtr.from_raw<u64>(Memory.alloc(std.ffi.CSize.from_u64(8 * EXTENSIONS_MAX)))
+        defer { Memory.free(list.raw()) }
+        let _ = Vulkan.list_devices(Glfw.proc_address(instance, c"vkEnumeratePhysicalDevices"), instance, mut cards, list.raw())
+        let details = std.ffi.MutPtr.from_raw<u8>(Memory.alloc(std.ffi.CSize.from_u64(4096)))
+        defer { Memory.free(details.raw()) }
+        let priority = std.ffi.MutPtr.from_raw<f32>(Memory.alloc(std.ffi.CSize.from_u64(4)))
+        priority.write(1.0)
+        let queue = std.ffi.MutPtr.from_raw<QueueInfo>(Memory.alloc(std.ffi.CSize.from_u64(40)))
+        queue.write(QueueInfo { kind: 2, next: 0, flags: 0, family: 0, count: 1, priorities: priority.raw() })
+        defer { Memory.free(priority.raw()); Memory.free(queue.raw()) }
+
+        for i in 0..cards.to_u64() {
+            let card = list.read_at(i)
+            Vulkan.properties(Glfw.proc_address(instance, c"vkGetPhysicalDeviceProperties"), card, details.raw())
+            let name = std.bytes.Bytes.new()
+            // The name starts at byte 20 of VkPhysicalDeviceProperties.
+            for at in 20u64..276u64 {
+                let b = details.read_at(at)
+                if b == 0 { break }
+                name.push_byte(b)
+            }
+            let can_show: u32 = 0
+            let _ = Vulkan.surface_support(Glfw.proc_address(instance, c"vkGetPhysicalDeviceSurfaceSupportKHR"), card, 0, surface, mut can_show)
+            let device: u64 = 0
+            let request = DeviceInfo {
+                kind: 3, next: 0, flags: 0, queue_count: 1, queues: queue.raw(),
+                layer_count: 0, layers: 0, extension_count: 0, extensions: 0, features: 0,
+            }
+            let opened = Vulkan.create_device(Glfw.proc_address(instance, c"vkCreateDevice"), card, request, 0, mut device)
+            say("card: ${name.to_str() ?? "?"}, opens: ${opened == 0}, draws to window: ${can_show != 0}")?
+            if opened == 0 { Vulkan.destroy(Glfw.proc_address(instance, c"vkDestroyDevice"), device, 0) }
+        }
+    }
+}

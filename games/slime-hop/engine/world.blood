@@ -1,0 +1,229 @@
+/// The world API used by game code.
+namespace engine
+
+/// Puts an entity somewhere without gliding there, taking its back-and-forth path along.
+pub fn move_to(mut e: Entity, pos: math.Vec3) {
+    let by = pos.sub(e.pos)
+    if e.mover is .Some(m) { e.mover = .Some(Mover { from: m.from.add(by), to: m.to.add(by), seconds: m.seconds }) }
+    e.pos = pos
+    e.prev_pos = pos
+}
+
+/// Adds an entity and returns its uid. Set `pos`, `size`, `body` and so on before spawning.
+pub fn World.spawn(mut w: World, move e: Entity) -> u32 {
+    let uid = w.next_uid
+    w.next_uid += 1
+    e.uid = uid
+    e.prev_pos = e.pos
+    e.prev_rot = e.rot
+    e.alive = true
+    w.entities.push(move e)
+    uid
+}
+
+/// Spawns a copy of a prefab from the scene file. Returns `.None` if there is no such prefab.
+pub fn World.spawn_prefab(mut w: World, name: str, pos: math.Vec3) -> Option<u32> {
+    for i in 0..w.prefabs.len() {
+        if w.prefabs[i].id != name { continue }
+        let e = w.prefabs[i].clone()
+        e.id = "$name-${w.next_uid}"
+        move_to(mut e, pos)
+        return .Some(w.spawn(move e))
+    }
+    .None
+}
+
+/// Index of the living entity with this id.
+pub fn World.find(w: World, id: str) -> Option<u64> {
+    for i in 0..w.entities.len() {
+        if w.entities[i].alive && w.entities[i].id == id { return .Some(i) }
+    }
+    .None
+}
+
+/// Index of the living entity with this uid.
+pub fn World.find_uid(w: World, uid: u32) -> Option<u64> {
+    for i in 0..w.entities.len() {
+        if w.entities[i].alive && w.entities[i].uid == uid { return .Some(i) }
+    }
+    .None
+}
+
+/// Number of living entities with this tag.
+pub fn World.count(w: World, tag: str) -> u64 {
+    let n: u64 = 0
+    for e in w.entities {
+        if e.alive && e.tag == tag { n += 1 }
+    }
+    n
+}
+
+/// True if the living entity at `i` has this tag.
+pub fn World.is(w: World, i: u64, tag: str) -> bool {
+    i < w.entities.len() && w.entities[i].alive && w.entities[i].tag == tag
+}
+
+/// Removes the entity at `i` at the end of this step.
+pub fn World.remove(mut w: World, i: u64) {
+    if i < w.entities.len() { w.entities[i].alive = false }
+}
+
+/// True if the player touched the entity at `i` this step.
+pub fn World.touching(w: World, i: u64) -> bool {
+    i < w.entities.len() && w.touched.contains(w.entities[i].uid)
+}
+
+/// A number from the scene's `data` block, or `fallback`.
+pub fn World.number(w: World, name: str, fallback: f32) -> f32 {
+    for d in w.data {
+        if d.name == name { return d.value }
+    }
+    fallback
+}
+
+/// Random number from `lo` to `hi`. The same scene and input always give the same numbers.
+pub fn World.random(mut w: World, lo: f32, hi: f32) -> f32 { w.rng.range_f32(lo, hi) }
+
+/// Plays a built-in sound: shoot, hit, jump, land, step, pickup, explode, hurt, win, lose, click.
+pub fn World.sound(mut w: World, name: str) {
+    if w.sounds.len() < 32 { w.sounds.push(name.clone()) }
+}
+
+/// Shakes the camera. 0.2 is a light knock and 1.0 is an explosion.
+pub fn World.kick(mut w: World, amount: f32) { w.shake = std.f32.min(w.shake + amount, 1.5) }
+
+/// Throws out `n` small glowing cubes that fade away.
+pub fn World.burst(mut w: World, pos: math.Vec3, color: math.Vec4, n: u64, speed: f32) {
+    for _ in 0..n {
+        let v = math.Vec3.new(w.random(-1.0, 1.0), w.random(-0.2, 1.0), if w.flat { 0.0 } else { w.random(-1.0, 1.0) })
+        let s = w.random(0.05, 0.14)
+        let life = w.random(0.35, 0.8)
+        let push = w.random(0.4, 1.0) * speed
+        let _ = w.spawn(Entity {
+            tag: "spark"
+            pos
+            size: math.Vec3.splat(s)
+            color
+            glow: 2.0
+            vel: v.scale(push)
+            spin: math.Vec3.new(6.0, 4.0, 0.0)
+            life
+            timer: life
+        })
+    }
+}
+
+/// Shows text for this step. Call it every step to keep it on screen.
+/// `x` and `y` go from 0 to 1; `align` is "left", "center" or "right".
+pub fn World.text(mut w: World, x: f32, y: f32, size: f32, text: str, color: str = "#ffffff", align: str = "left") {
+    w.hud.push(HudItem {
+        kind: "text", x, y, size, text: text.clone(), color: color.clone(), align: align.clone(), fill: 0.0, width: 0.0,
+    })
+}
+
+/// Shows a bar filled from 0 to 1 for this step.
+pub fn World.bar(mut w: World, x: f32, y: f32, width: f32, height: f32, fill: f32, color: str) {
+    w.hud.push(HudItem {
+        kind: "bar", x, y, size: height, text: "", color: color.clone(), align: "left"
+        fill: std.f32.clamp(fill, 0.0, 1.0), width,
+    })
+}
+
+/// Shows a crosshair in the middle of the screen for this step.
+pub fn World.crosshair(mut w: World, color: str = "#ffffff") {
+    w.hud.push(HudItem {
+        kind: "cross", x: 0.5, y: 0.5, size: 18.0, text: "", color: color.clone(), align: "center", fill: 0.0, width: 0.0,
+    })
+}
+
+/// Reports a named number to tests, `bengine sim` and AI tools.
+pub fn World.watch(mut w: World, name: str, value: f32) {
+    for i in 0..w.watches.len() {
+        if w.watches[i].name == name {
+            w.watches[i].value = value
+            return
+        }
+    }
+    w.watches.push(Watch { name: name.clone(), value })
+}
+
+/// Reloads the scene and starts the game again after this step.
+pub fn World.restart(mut w: World) { w.restart_wanted = true }
+
+/// The middle of the player's body.
+pub fn World.player_center(w: World) -> math.Vec3 {
+    let p = w.player.pos
+    math.Vec3.new(p.x, p.y + w.player.height * 0.5, p.z)
+}
+
+/// Walks an entity toward `target`, going round solids in the way, and turns it to face its path.
+/// Returns the distance left. Give the entity `body: "walker"` and call this on every step.
+pub fn World.chase(mut w: World, i: u64, target: math.Vec3, speed: f32) -> f32 {
+    let d = target.sub(w.entities[i].pos)
+    let above = w.player.control == .Topdown
+    if w.flat { d.z = 0.0 }
+    if !above { d.y = 0.0 }
+    let dist = d.length()
+    if dist < 0.01 { return dist }
+    let dir = d.normalize_or_zero()
+    if !w.flat || above { dir = way_round(mut w, i, dir, dist) }
+    w.entities[i].vel.x = dir.x * speed
+    if above { w.entities[i].vel.y = dir.y * speed }
+    if !w.flat {
+        w.entities[i].vel.z = dir.z * speed
+        w.entities[i].rot = math.Quat.from_rotation_y((-dir.x).atan2(-dir.z))
+    }
+    dist
+}
+
+/// The direction closest to `dir` that is free for a short way. It keeps to one side for a while,
+/// so the walker goes round a wall instead of shaking in front of it.
+fn way_round(mut w: World, i: u64, dir: math.Vec3, dist: f32) -> math.Vec3 {
+    let size = w.entities[i].size
+    let r = std.f32.min(size.x, if w.flat { size.y } else { size.z }) * 0.5
+    let reach = std.f32.min(r + 0.7, dist)
+    let left = w.entities[i].detour
+    if way_is_free(w, i, dir, r, reach) {
+        w.entities[i].detour = if left.abs() <= TICK { 0.0 } else { left - TICK * left.signum() }
+        return dir
+    }
+    let side: f32 = if left != 0.0 { left.signum() } else if w.entities[i].uid % 2 == 0 { 1.0 } else { -1.0 }
+    // With no side chosen yet, the smaller turn wins. Otherwise the other side is the last resort.
+    for n in 0..10u64 {
+        let turn = if left == 0.0 { n / 2 } else { n % 5 }
+        let flip = if left == 0.0 { n % 2 == 1 } else { n >= 5 }
+        let s = if flip { -side } else { side }
+        let way = turned(dir, s * (turn + 1).to_f32() * 30.0 * DEG, w.flat)
+        if way_is_free(w, i, way, r, reach) {
+            w.entities[i].detour = s * 1.5
+            return way
+        }
+    }
+    dir
+}
+
+fn turned(v: math.Vec3, by: f32, flat: bool) -> math.Vec3 {
+    let c = by.cos()
+    let s = by.sin()
+    if flat { return math.Vec3.new(v.x * c - v.y * s, v.x * s + v.y * c, 0.0) }
+    math.Vec3.new(v.x * c + v.z * s, 0.0, v.z * c - v.x * s)
+}
+
+/// Looks along both edges of a body of radius `r`.
+fn way_is_free(w: World, i: u64, dir: math.Vec3, r: f32, reach: f32) -> bool {
+    let e = w.entities[i].pos
+    let across = turned(dir, 90.0 * DEG, w.flat).scale(r * 0.95)
+    w.raycast(e.add(across), dir, reach, "", true) is .None && w.raycast(e.sub(across), dir, reach, "", true) is .None
+}
+
+/// True if no solid is between the two points.
+pub fn World.sees(w: World, from: math.Vec3, to: math.Vec3) -> bool {
+    let d = to.sub(from)
+    w.raycast(from, d, d.length(), "", true) is .None
+}
+
+/// Casts a ray from the middle of the screen, the way the player is aiming.
+pub fn World.aim(w: World, range: f32) -> Option<Hit> {
+    let c = w.camera(1.0)
+    w.raycast(c.pos, c.forward, range, "spark")
+}

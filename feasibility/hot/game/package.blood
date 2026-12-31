@@ -1,0 +1,2 @@
+/// Game code that is swapped while the host keeps running.
+Package { name: "hot_game", caps: [], ffi: Ffi { symbols: ["game_*"] } }

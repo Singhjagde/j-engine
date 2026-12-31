@@ -1,0 +1,106 @@
+/// The scene file format, as data. The parser refuses keys that are not listed here, and
+/// `bengine describe` prints these tables, so the documentation cannot drift from the code.
+namespace engine
+
+/// One key in a scene file.
+@derive(std.Json)
+pub struct Field { name: str, kind: str, help: str }
+
+fn field(name: str, kind: str, help: str) -> Field {
+    Field { name: name.clone(), kind: kind.clone(), help: help.clone() }
+}
+
+pub fn shape_words() -> Vec<str> { ["box", "sphere", "cylinder", "cone", "capsule", "quad", "model"] }
+pub fn surface_words() -> Vec<str> {
+    ["plain", "checker", "grid", "brick", "planks", "stone", "metal", "grass", "tiles", "stripes"]
+}
+pub fn body_words() -> Vec<str> { ["ghost", "solid", "ball", "walker"] }
+pub fn look_words() -> Vec<str> { ["stylized", "realistic", "retro"] }
+pub fn control_words() -> Vec<str> { ["first", "third", "platformer", "topdown", "still"] }
+pub fn mode_words() -> Vec<str> { ["3d", "2d"] }
+
+/// Keys at the top of a scene file.
+pub fn scene_fields() -> Vec<Field> {
+    [
+        field("name", "text", "Game title.")
+        field("look", "word", "Visual style: stylized, realistic or retro.")
+        field("mode", "word", "3d or 2d. In 2d, X is right, Y is up and Z only sets drawing order.")
+        field("gravity", "number", "Downward pull in units per second squared. Default 20.")
+        field("view_height", "number", "2d only: how many world units fit on screen vertically. Default 12.")
+        field("seed", "number", "Starting value for random numbers. Default 1.")
+        field("sky", "object", "Sky, sun and fog. See sky fields.")
+        field("player", "object", "Where the player starts and how it moves. See player fields.")
+        field("data", "object", "Your own numbers, read in game code with w.number(\"name\", fallback).")
+        field("images", "list of text", "Image files in the game's assets folder.")
+        field("models", "list of text", ".glb files in the game's assets folder.")
+        field("prefabs", "object", "Entity templates by name. Use with \"prefab\" or w.spawn_prefab.")
+        field("entities", "list of objects", "Everything placed in the world. See entity fields.")
+    ]
+}
+
+/// Keys inside `sky`.
+pub fn sky_fields() -> Vec<Field> {
+    [
+        field("top", "color", "Colour straight up.")
+        field("horizon", "color", "Colour at the horizon. Fog uses it too.")
+        field("ground", "color", "Colour of light coming from below.")
+        field("sun", "color", "Sunlight colour.")
+        field("sun_yaw", "degrees", "Compass direction of the sun.")
+        field("sun_pitch", "degrees", "Height of the sun: 0 is the horizon, 90 is overhead.")
+        field("sun_strength", "number", "Brightness of the sun. Default 3. Use 0 for none.")
+        field("shadows", "true/false", "Whether the sun casts shadows. Default true.")
+        field("fog", "number", "Fog thickness. Default 0.008. Use 0 for none.")
+        field("exposure", "number", "Overall picture brightness. Default 1.")
+    ]
+}
+
+/// Keys inside `player`.
+pub fn player_fields() -> Vec<Field> {
+    [
+        field("control", "word", "first, third, platformer, topdown or still.")
+        field("pos", "[x, y, z]", "Starting position of the feet.")
+        field("yaw", "degrees", "Starting direction. 0 looks along -Z; positive turns left.")
+        field("pitch", "degrees", "Starting tilt. Positive looks up.")
+        field("speed", "number", "Walking speed in units per second. Default 6.")
+        field("sprint", "number", "Speed multiplier while sprinting. Default 1.6.")
+        field("jump", "number", "Upward speed of a jump. Default 7.5.")
+        field("height", "number", "Body height. Default 1.75.")
+        field("radius", "number", "Body radius. Default 0.35.")
+        field("fov", "degrees", "Vertical field of view. Default 75.")
+        field("distance", "number", "Camera distance for third-person control. Default 5.")
+    ]
+}
+
+/// Keys inside an entity or prefab.
+pub fn entity_fields() -> Vec<Field> {
+    [
+        field("id", "text", "Unique name. Game code finds the entity with w.find(\"id\").")
+        field("tag", "text", "Group name shared by many entities, such as enemy or coin.")
+        field("prefab", "text", "Start from this template, then apply the other keys.")
+        field("shape", "word", "box, sphere, cylinder, cone, capsule, quad or model.")
+        field("model", "text", "File name from the models list. Sets shape to model.")
+        field("image", "text", "File name from the images list, drawn on the surface.")
+        field("flip", "true/false", "Mirror the image left to right.")
+        field("tile", "true/false", "Repeat the image once per world unit instead of stretching it.")
+        field("frames", "number", "How many animation pictures sit side by side in the image. Default 1.")
+        field("fps", "number", "Animation pictures played each second. Default 0.")
+        field("pos", "[x, y, z]", "Centre of the entity.")
+        field("rot", "[x, y, z] degrees", "Rotation around each axis.")
+        field("size", "[x, y, z] or number", "Full width, height and depth.")
+        field("color", "color", "\"#rrggbb\" or \"#rrggbbaa\".")
+        field("surface", "word", "plain, checker, grid, brick, planks, stone, metal, grass, tiles or stripes.")
+        field("metal", "0 to 1", "How metallic it looks. Default 0.")
+        field("rough", "0 to 1", "0 is a mirror, 1 is chalk. Default 0.7.")
+        field("glow", "number", "Light it seems to give off. 1 and up blooms.")
+        field("body", "word", "ghost (no collision), solid, ball (rolls) or walker (falls, blocked by solids).")
+        field("bounce", "0 to 1", "Bounciness of a ball. Default 0.5.")
+        field("spin", "[x, y, z] degrees/s", "Constant turning.")
+        field("move", "{to, seconds}", "Slide back and forth to this position. seconds is one way.")
+        field("light", "{color, range, strength}", "A lamp at the entity. The 8 nearest are used.")
+        field("held", "true/false", "Fix to the camera, for weapons. pos is right, up, back.")
+        field("visible", "true/false", "Whether it is drawn. Default true.")
+        field("life", "seconds", "Remove itself after this long.")
+        field("hp", "number", "Free for game code, such as health. Default 1.")
+        field("repeat", "{count, step}", "Make a grid of copies: count [x,y,z] and step [x,y,z].")
+    ]
+}

@@ -1,0 +1,234 @@
+/// Core data types: entities, player, camera, input and the world that holds them.
+namespace engine
+
+/// Seconds per simulation step. The engine always runs 60 steps per second.
+pub const TICK: f32 = 0.016666668
+
+/// What an entity looks like. `Model` draws a .glb file listed in the scene's `models`.
+@derive(Copy, Eq, Show)
+pub enum Shape { Box, Sphere, Cylinder, Cone, Capsule, Quad, Model }
+
+/// Built-in surface patterns, drawn by the renderer without image files.
+@derive(Copy, Eq, Show)
+pub enum Surface { Plain, Checker, Grid, Brick, Planks, Stone, Metal, Grass, Tiles, Stripes }
+
+/// How an entity takes part in physics.
+/// `Ghost` touches nothing. `Solid` never moves by itself. `Ball` rolls and bounces.
+/// `Walker` stays upright, falls, and is stopped by solids (use it for enemies).
+@derive(Copy, Eq, Show)
+pub enum Body { Ghost, Solid, Ball, Walker }
+
+/// The visual style of the whole game.
+@derive(Copy, Eq, Show)
+pub enum Look { Stylized, Realistic, Retro }
+
+/// How the player is controlled.
+@derive(Copy, Eq, Show)
+pub enum Control { First, Third, Platformer, Topdown, Still }
+
+/// Buttons a game can read. Keyboard, mouse and touch all map to these.
+@derive(Copy, Eq, Show)
+pub enum Button { Forward, Back, Left, Right, Jump, Fire, Aim, Use, Sprint, Reload, Restart }
+
+/// The bit a button uses in the input mask shared with the host.
+pub fn Button.bit(b: Button) -> u32 {
+    match b {
+        .Forward => 1
+        .Back => 2
+        .Left => 4
+        .Right => 8
+        .Jump => 16
+        .Fire => 32
+        .Aim => 64
+        .Use => 128
+        .Sprint => 256
+        .Reload => 512
+        .Restart => 1024
+    }
+}
+
+/// Input for one step: held buttons, buttons held last step, and look movement in degrees.
+@derive(Copy)
+pub struct Input {
+    held: u32 = 0
+    before: u32 = 0
+    look_x: f32 = 0.0
+    look_y: f32 = 0.0
+}
+
+/// True while the button is down.
+pub fn Input.down(i: Input, b: Button) -> bool { i.held & b.bit() != 0 }
+
+/// True only on the step the button goes down.
+pub fn Input.pressed(i: Input, b: Button) -> bool {
+    i.held & b.bit() != 0 && i.before & b.bit() == 0
+}
+
+/// Moves an entity back and forth between its start and `to`.
+@derive(Copy)
+pub struct Mover {
+    from: math.Vec3
+    to: math.Vec3
+    seconds: f32
+}
+
+/// A light carried by an entity.
+@derive(Copy)
+pub struct Lamp {
+    color: math.Vec3
+    range: f32
+    strength: f32
+}
+
+/// One thing in the world.
+pub struct Entity {
+    id: str = ""
+    tag: str = ""
+    /// Unique number given by the world. It never changes, unlike the entity's index.
+    uid: u32 = 0
+    shape: Shape = .Box
+    /// For `Shape.Model`: position in `World.models`.
+    model: u32 = 0
+    /// 0 means no image; otherwise 1 + position in `World.images`.
+    image: u32 = 0
+    pos: math.Vec3 = math.Vec3.ZERO
+    rot: math.Quat = math.Quat.IDENTITY
+    size: math.Vec3 = math.Vec3.ONE
+    /// Linear RGB colour plus opacity.
+    color: math.Vec4 = math.Vec4 { x: 0.8, y: 0.8, z: 0.8, w: 1.0 }
+    surface: Surface = .Plain
+    /// Mirrors the image left to right.
+    flip: bool = false
+    /// Repeats the image once per world unit instead of stretching it.
+    tile: bool = false
+    /// Pictures side by side in the image, the one shown now, and how many to play each second.
+    frames: u32 = 1
+    frame: f32 = 0.0
+    fps: f32 = 0.0
+    metal: f32 = 0.0
+    rough: f32 = 0.7
+    glow: f32 = 0.0
+    body: Body = .Ghost
+    vel: math.Vec3 = math.Vec3.ZERO
+    /// Turning speed in radians per second around each axis.
+    spin: math.Vec3 = math.Vec3.ZERO
+    mover: Option<Mover> = .None
+    lamp: Option<Lamp> = .None
+    /// Seconds until the entity removes itself. Below zero means never.
+    life: f32 = -1.0
+    /// Drawn in front of the camera, positioned relative to it (weapons, tools).
+    held: bool = false
+    visible: bool = true
+    bounce: f32 = 0.5
+    on_ground: bool = false
+    /// Free for game code.
+    hp: f32 = 1.0
+    timer: f32 = 0.0
+    mode: i32 = 0
+    alive: bool = true
+    /// Used by `World.chase`: the side it is going round an obstacle on, times the seconds left.
+    detour: f32 = 0.0
+    prev_pos: math.Vec3 = math.Vec3.ZERO
+    prev_rot: math.Quat = math.Quat.IDENTITY
+}
+
+/// The player's body and camera settings.
+@derive(Copy)
+pub struct Player {
+    control: Control = .First
+    /// Position of the feet.
+    pos: math.Vec3 = math.Vec3.ZERO
+    prev_pos: math.Vec3 = math.Vec3.ZERO
+    vel: math.Vec3 = math.Vec3.ZERO
+    /// Degrees. Yaw 0 looks along -Z; positive yaw turns left.
+    yaw: f32 = 0.0
+    pitch: f32 = 0.0
+    prev_yaw: f32 = 0.0
+    prev_pitch: f32 = 0.0
+    height: f32 = 1.75
+    radius: f32 = 0.35
+    speed: f32 = 6.0
+    sprint: f32 = 1.6
+    jump: f32 = 7.5
+    fov: f32 = 75.0
+    /// Third-person camera distance.
+    distance: f32 = 5.0
+    on_ground: bool = false
+    ground_uid: u32 = 0
+    since_ground: f32 = 1.0
+    jump_wait: f32 = 1.0
+    /// Distance walked, used for view bob and footsteps.
+    walked: f32 = 0.0
+    /// Camera height left over from the last step up; it fades to 0 so stairs look smooth.
+    lift: f32 = 0.0
+    prev_lift: f32 = 0.0
+    frozen: bool = false
+}
+
+/// Sky, sun and fog.
+@derive(Copy)
+pub struct Sky {
+    top: math.Vec3 = math.Vec3 { x: 0.09, y: 0.30, z: 0.75 }
+    horizon: math.Vec3 = math.Vec3 { x: 0.62, y: 0.80, z: 0.95 }
+    ground: math.Vec3 = math.Vec3 { x: 0.16, y: 0.15, z: 0.17 }
+    sun_dir: math.Vec3 = math.Vec3 { x: 0.45, y: 0.72, z: 0.53 }
+    sun_color: math.Vec3 = math.Vec3 { x: 1.0, y: 0.93, z: 0.80 }
+    sun_strength: f32 = 3.0
+    shadows: bool = true
+    fog: f32 = 0.008
+    exposure: f32 = 1.0
+}
+
+/// Text or a bar drawn over the picture. `x` and `y` go from 0 (left, top) to 1 (right, bottom).
+/// Sizes are in pixels for a 1080-pixel-high screen.
+@derive(std.Json)
+pub struct HudItem {
+    kind: str
+    x: f32
+    y: f32
+    size: f32
+    text: str
+    color: str
+    align: str
+    /// For bars: filled part from 0 to 1, and length in pixels.
+    fill: f32
+    width: f32
+}
+
+/// A named number that game code reports so tests and AI tools can read it.
+@derive(std.Json)
+pub struct Watch { name: str, value: f32 }
+
+/// Everything in the running game.
+pub struct World {
+    name: str = "Untitled"
+    look: Look = .Stylized
+    flat: bool = false
+    entities: Vec<Entity> = []
+    player: Player = Player {}
+    input: Input = Input {}
+    sky: Sky = Sky {}
+    gravity: f32 = 20.0
+    /// 2D camera: visible height in world units.
+    view_height: f32 = 12.0
+    camera2d: math.Vec3 = math.Vec3.ZERO
+    prev_camera2d: math.Vec3 = math.Vec3.ZERO
+    images: Vec<str> = []
+    models: Vec<str> = []
+    /// Entity templates from the scene. Each one's `id` is its prefab name.
+    prefabs: Vec<Entity> = []
+    /// Numbers from the scene's `data` block, for tuning a game without recompiling.
+    data: Vec<Watch> = []
+    time: f32 = 0.0
+    ticks: u64 = 0
+    rng: std.rand.Rng = std.rand.Rng { state: 1 }
+    next_uid: u32 = 1
+    hud: Vec<HudItem> = []
+    watches: Vec<Watch> = []
+    /// Sounds asked for since the host last collected them.
+    sounds: Vec<str> = []
+    /// Uids of ghost and solid entities the player touched this step.
+    touched: Vec<u32> = []
+    shake: f32 = 0.0
+    restart_wanted: bool = false
+}

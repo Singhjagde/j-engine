@@ -1,0 +1,16 @@
+namespace speaker
+
+/// Opens the real speakers with a silent tone and checks that the sound card asks for samples.
+pub fn main() needs { std.sys.Clock, std.sys.Stdio } fails { std.sys.IoError } {
+    provide { audio.MiniAudio } {
+        let .Some(tone) = audio.play_tone(440.0, 0.0, true) else {
+            std.sys.Stdio.write_out("no sound device\n")?
+            return
+        }
+        std.sys.Clock.sleep(std.time.millis(500))
+        let frames = audio.MiniAudio.time(tone.engine)
+        let rate = audio.MiniAudio.sample_rate(tone.engine)
+        std.sys.Stdio.write_out("speakers open at $rate Hz, $frames frames played in 0.5 s\n")?
+        tone.end()
+    }
+}

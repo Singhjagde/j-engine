@@ -1,0 +1,236 @@
+/// Changes scene.json from the command line and writes it back in a tidy, fixed layout.
+namespace bengine
+
+/// Splits `PATH=VALUE`. The value is JSON when it reads as JSON, and plain text otherwise.
+pub fn assignment(text: str) -> (str, std.json.Value) fails { Stop } {
+    let a = std.text.split_once(text, "=") catch {
+        _ => fail stopped("\"$text\" is not PATH=VALUE.", "Example: entity:crate.pos=[0,1,0]")
+    }
+    (std.text.trim(a.before), std.json.Value.parse(a.after) catch { _ => std.json.Value.Str { value: a.after.clone() } })
+}
+
+/// PowerShell splits unquoted text at commas, so `pos=[1`, `2`, `3]` is joined again here.
+pub fn rejoin(args: Vec<str>) -> Vec<str> {
+    let out: Vec<str> = []
+    let open = false
+    for a in args {
+        if open { out.push("${out.pop() ?? ""},$a") } else { out.push(a.clone()) }
+        let last = out.get_cloned(out.len() - 1) ?? ""
+        open = std.text.split(last, "[").len() > std.text.split(last, "]").len()
+    }
+    out
+}
+
+/// Turns a path such as `entity:crate.pos` or `player.speed` into steps through the JSON tree.
+pub fn locate(scene: std.json.Value, path: str) -> Vec<str> fails { Stop } {
+    if after(path, "entity:") is .Some(rest) {
+        let ids: Vec<str> = []
+        if scene.get_view("entities") is .Some(list) {
+            for i in 0..list.len() { ids.push(id_of(list, i)) }
+        }
+        let .Some(n) = longest(rest, ids) else { fail stopped("There is no entity with the id \"$rest\".", engine.suggest(first_part(rest), ids)) }
+        let steps: Vec<str> = ["entities", "$n"]
+        steps.append_move(tail_of(rest, ids[n]))
+        return steps
+    }
+    if after(path, "prefab:") is .Some(rest) {
+        let names: Vec<str> = []
+        if scene.get_view("prefabs") is .Some(.Object { keys, .. }) { for i in 0..keys.len() { names.push(keys[i].clone()) } }
+        let steps: Vec<str> = ["prefabs"]
+        if longest(rest, names) is .Some(n) {
+            steps.push(names[n].clone())
+            steps.append_move(tail_of(rest, names[n]))
+        } else {
+            // Setting a key of a prefab that does not exist yet creates it.
+            steps.append_move(std.text.split(rest, "."))
+        }
+        return steps
+    }
+    let steps = std.text.split(path, ".")
+    let known: Vec<str> = [f.name.clone() for f in engine.scene_fields()]
+    if !known.contains(steps[0]) {
+        fail stopped("\"$path\" is not a place in the scene.", "Use entity:ID.key, prefab:NAME.key, player.key, sky.key, data.name or a top-level key. ${engine.suggest(steps[0], known)}")
+    }
+    steps
+}
+
+fn id_of(list: std.json.Value, i: u64) -> str {
+    let .Some(e) = list.at_view(i) else { return "" }
+    let .Some(id) = e.get_view("id") else { return "" }
+    id.as_str() ?? ""
+}
+
+fn first_part(s: str) -> str { std.text.split(s, ".")[0].clone() }
+
+/// The longest name that is all of `rest` or its start up to a dot.
+fn longest(rest: str, names: Vec<str>) -> Option<u64> {
+    let best: Option<u64> = .None
+    let size: u64 = 0
+    for i in 0..names.len() {
+        let n = names[i]
+        if n.is_empty() || n.len() < size { continue }
+        if rest == n || std.text.starts_with(rest, "$n.") {
+            best = .Some(i)
+            size = n.len()
+        }
+    }
+    best
+}
+
+fn tail_of(rest: str, name: str) -> Vec<str> {
+    let .Ok(more) = try std.text.strip_prefix(rest, "$name.") else { return [] }
+    std.text.split(more, ".")
+}
+
+/// Sets what `steps` leads to, creating objects on the way.
+pub fn put(mut v: std.json.Value, steps: Vec<str>, move value: std.json.Value) fails { Stop } {
+    v = changed(v, steps, 0, .Some(value))?
+}
+
+/// Removes what `steps` leads to.
+pub fn cut(mut v: std.json.Value, steps: Vec<str>) fails { Stop } { v = changed(v, steps, 0, .None)? }
+
+/// Follows `steps` and returns what is there.
+pub fn look_up(v: std.json.Value, steps: Vec<str>) -> std.json.Value fails { Stop } {
+    let at = v.clone()
+    for s in steps {
+        let next = if at.is_array() { at.at_view(std.num.parse_u64(s) ?? 999999) } else { at.get_view(s) }
+        let .Some(found) = next else { fail stopped("\"$s\" is not set there.", "bengine describe scene lists every key and its default.") }
+        at = found.to_owned()
+    }
+    at
+}
+
+fn empty_object() -> std.json.Value {
+    .Object { keys: std.buf.new<str>(), values: std.buf.new<std.json.Value>() }
+}
+
+fn changed(v: std.json.Value, steps: Vec<str>, n: u64, value: Option<std.json.Value>) -> std.json.Value fails { Stop } {
+    if n == steps.len() { return value.clone() ?? .Null }
+    let last = n + 1 == steps.len()
+    if v.is_array() {
+        let want = std.num.parse_u64(steps[n]) ?? 999999
+        if want >= v.len() { fail stopped("The list has no item ${steps[n]}.", "Lists start at 0.") }
+        let items = std.buf.new<std.json.Value>()
+        for i in 0..v.len() {
+            let .Some(item) = v.at_view(i) else { continue }
+            if i != want { items.push(item.to_owned()) }
+            else if !(last && value is .None) { items.push(changed(item, steps, n + 1, value)?) }
+        }
+        return .List { items }
+    }
+    if !v.is_object() { fail stopped("\"${steps[n]}\" cannot be set inside a plain value.", "Set the whole value instead.") }
+    let out = std.json.ObjectBuilder { keys: std.buf.new<str>(), values: std.buf.new<std.json.Value>() }
+    let found = false
+    if v is .Object { keys, values } {
+        for i in 0..keys.len() {
+            if keys[i] != steps[n] {
+                out.push(keys[i], values[i].clone())
+                continue
+            }
+            found = true
+            if !(last && value is .None) { out.push(keys[i], changed(values[i], steps, n + 1, value)?) }
+        }
+    }
+    if !found {
+        if value is .None { fail stopped("\"${steps[n]}\" is not set, so there is nothing to remove.") }
+        out.push(steps[n], changed(empty_object(), steps, n + 1, value)?)
+    }
+    out.finish()
+}
+
+/// One top-level key per line, and one entity or prefab per line.
+pub fn tidy(scene: std.json.Value) -> str {
+    let .Object { keys, values } = scene else { return inline(scene) }
+    let out = "{\n"
+    for i in 0..keys.len() {
+        out.push("  ${std.json.encode(keys[i])}: ")
+        let v = values[i]
+        if v is .List { items } && keys[i] == "entities" && items.len() > 0 {
+            out.push("[\n")
+            for n in 0..items.len() { out.push("    ${inline(items[n])}${if n + 1 < items.len() { "," } else { "" }}\n") }
+            out.push("  ]")
+        } else if v is .Object { keys: names, values: parts } && keys[i] == "prefabs" && names.len() > 0 {
+            out.push("{\n")
+            for n in 0..names.len() {
+                out.push("    ${std.json.encode(names[n])}: ${inline(parts[n])}${if n + 1 < names.len() { "," } else { "" }}\n")
+            }
+            out.push("  }")
+        } else {
+            out.push(inline(v))
+        }
+        out.push(if i + 1 < keys.len() { ",\n" } else { "\n" })
+    }
+    out.push("}\n")
+    out
+}
+
+fn inline(v: std.json.Value) -> str {
+    match v {
+        .Object { keys, values } => {
+            if keys.len() == 0 { return "{}" }
+            let out = "{ "
+            for i in 0..keys.len() {
+                if i > 0 { out.push(", ") }
+                out.push("${std.json.encode(keys[i])}: ${inline(values[i])}")
+            }
+            out.push(" }")
+            out
+        }
+        .List { items } => {
+            let out = "["
+            for i in 0..items.len() {
+                if i > 0 { out.push(", ") }
+                out.push(inline(items[i]))
+            }
+            out.push("]")
+            out
+        }
+        _ => v.encode()
+    }
+}
+
+/// Saves the scene if it has no mistakes that were not there before.
+pub fn save_scene(p: Place, before: str, scene: std.json.Value) -> str needs { std.sys.Fs } fails { Stop, std.sys.IoError } {
+    let text = tidy(scene)
+    let old = scene_problems(p, before)
+    let fresh: Vec<engine.Problem> = []
+    for x in scene_problems(p, text) { if !old.contains(x) { fresh.push(x.clone()) } }
+    if !fresh.is_empty() { fail stopped("Nothing was changed, because the result would have mistakes:\n${list_problems(fresh)}") }
+    std.sys.Fs.write_atomic("${p.game}/scene.json", text)?
+    text
+}
+
+/// A table of the scene's entities as they are written in the file.
+pub fn entity_table(scene: std.json.Value) -> str {
+    let .Some(list) = scene.get_view("entities") else { return "The scene has no entities." }
+    let out = "${pad("ID", 18)}${pad("KIND", 18)}${pad("POS", 22)}${pad("SIZE", 18)}BODY\n"
+    for i in 0..list.len() {
+        let .Some(e) = list.at_view(i) else { continue }
+        let kind = if part(e, "prefab") != "" { "prefab ${part(e, "prefab")}" } else if part(e, "model") != "" { part(e, "model") } else if part(e, "shape") != "" { part(e, "shape") } else { "box" }
+        out.push("${pad(part(e, "id"), 18)}${pad(kind, 18)}${pad(part(e, "pos"), 22)}${pad(part(e, "size"), 18)}${part(e, "body")}${if part(e, "repeat") != "" { " repeated" } else { "" }}\n")
+    }
+    out
+}
+
+fn part(e: std.json.Value, key: str) -> str {
+    let .Some(v) = e.get_view(key) else { return "" }
+    v.as_str() ?? v.encode()
+}
+
+fn pad(s: str, n: u64) -> str {
+    let out = s.clone()
+    out.push(" ")
+    while out.len() < n { out.push(" ") }
+    out
+}
+
+/// Puts an entity at the end of the scene's list.
+pub fn add_entity(mut scene: std.json.Value, move e: std.json.Value) fails { Stop } {
+    let items = std.buf.new<std.json.Value>()
+    if scene.get_view("entities") is .Some(list) {
+        for i in 0..list.len() { if list.at_view(i) is .Some(x) { items.push(x.to_owned()) } }
+    }
+    items.push(move e)
+    put(mut scene, ["entities"], .List { items })?
+}

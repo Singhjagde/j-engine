@@ -1,0 +1,483 @@
+/// Reads scene files. Every mistake is collected with its place and a suggested fix.
+namespace engine
+
+/// One mistake in a scene file.
+@derive(std.Json, Eq, Show)
+pub struct Problem { path: str, message: str, hint: str }
+
+/// A world read from a scene file, plus everything wrong with the file.
+pub struct Loaded { world: World, problems: Vec<Problem> }
+
+const MAX_ENTITIES: u64 = 8000
+
+fn complain(mut ps: Vec<Problem>, path: str, message: str, hint: str = "") {
+    if ps.len() < 100 {
+        ps.push(Problem { path: path.clone(), message: message.clone(), hint: hint.clone() })
+    }
+}
+
+/// Number of single-letter edits between two words.
+fn edits(a: str, b: str) -> u64 {
+    let row: Vec<u64> = [j for j in 0..(b.len() + 1)]
+    for i in 0..a.len() {
+        let corner = row[0]
+        row[0] = i + 1
+        for j in 0..b.len() {
+            let cost: u64 = if a.byte(i) == b.byte(j) { 0 } else { 1 }
+            let next = std.num.min(std.num.min(row[j] + 1, row[j + 1] + 1), corner + cost)
+            corner = row[j + 1]
+            row[j + 1] = next
+        }
+    }
+    row[b.len()]
+}
+
+/// "Did you mean" text for a wrong word, or the full list when nothing is close.
+pub fn suggest(word: str, options: Vec<str>) -> str {
+    let best: u64 = 3
+    let found = ""
+    for o in options {
+        let d = edits(word, o)
+        if d < best {
+            best = d
+            found = o.clone()
+        }
+    }
+    if !found.is_empty() { return "Did you mean \"$found\"?" }
+    if options.is_empty() { return "" }
+    let shown: Vec<str> = []
+    for o in options { if shown.len() < 20 { shown.push(o.clone()) } }
+    let more = if options.len() > shown.len() { " and ${options.len() - shown.len()} more" } else { "" }
+    "Use one of: ${std.text.join(shown, ", ")}$more."
+}
+
+fn check_keys(v: std.json.Value, path: str, fields: Vec<Field>, mut ps: Vec<Problem>) {
+    match v {
+        .Object { keys, .. } => {
+            for i in 0..keys.len() {
+                let known = false
+                for f in fields { if f.name == keys[i] { known = true } }
+                if !known {
+                    complain(mut ps, "$path.${keys[i]}", "unknown key", suggest(keys[i], [f.name.clone() for f in fields]))
+                }
+            }
+        }
+        _ => complain(mut ps, path, "must be an object in { }")
+    }
+}
+
+fn read_num(v: std.json.Value, path: str, key: str, now: f32, lo: f32, hi: f32, mut ps: Vec<Problem>) -> f32 {
+    let .Some(x) = v.get_view(key) else { return now }
+    let .Some(n) = x.as_f64() else {
+        complain(mut ps, "$path.$key", "must be a number")
+        return now
+    }
+    let f = n.to_f32()
+    if !(f >= lo && f <= hi) {
+        complain(mut ps, "$path.$key", "must be from ${std.text.fmt_f32_fixed(lo, 2)} to ${std.text.fmt_f32_fixed(hi, 2)}")
+        return now
+    }
+    f
+}
+
+fn read_flag(v: std.json.Value, path: str, key: str, now: bool, mut ps: Vec<Problem>) -> bool {
+    let .Some(x) = v.get_view(key) else { return now }
+    let .Some(b) = x.as_bool() else {
+        complain(mut ps, "$path.$key", "must be true or false")
+        return now
+    }
+    b
+}
+
+fn read_text(v: std.json.Value, path: str, key: str, now: str, mut ps: Vec<Problem>) -> str {
+    let .Some(x) = v.get_view(key) else { return now.clone() }
+    let .Some(s) = x.as_str() else {
+        complain(mut ps, "$path.$key", "must be text in quotes")
+        return now.clone()
+    }
+    s
+}
+
+/// Position of a word in `options`, or `now` when the key is missing or wrong.
+fn read_word(v: std.json.Value, path: str, key: str, options: Vec<str>, now: u64, mut ps: Vec<Problem>) -> u64 {
+    let .Some(x) = v.get_view(key) else { return now }
+    let .Some(s) = x.as_str() else {
+        complain(mut ps, "$path.$key", "must be text in quotes", "Use one of: ${std.text.join(options, ", ")}.")
+        return now
+    }
+    for i in 0..options.len() { if options[i] == s { return i } }
+    complain(mut ps, "$path.$key", "\"$s\" is not a known value", suggest(s, options))
+    now
+}
+
+fn read_vec3(v: std.json.Value, path: str, key: str, now: math.Vec3, mut ps: Vec<Problem>) -> math.Vec3 {
+    let .Some(x) = v.get_view(key) else { return now }
+    if x.is_array() && x.len() == 3 {
+        let n: Vec<f32> = []
+        for i in 0..3u64 {
+            let .Some(e) = x.at_view(i) else { continue }
+            let .Some(f) = e.as_f64() else { continue }
+            if f.abs() <= 100000.0 { n.push(f.to_f32()) }
+        }
+        if n.len() == 3 { return math.Vec3.new(n[0], n[1], n[2]) }
+    }
+    complain(mut ps, "$path.$key", "must be a list of 3 numbers", "Example: [0, 1, 0]")
+    now
+}
+
+fn hex_digit(b: u8) -> Option<u32> {
+    if b >= '0' && b <= '9' { return .Some((b - '0').to_u32()) }
+    if b >= 'a' && b <= 'f' { return .Some((b - 'a').to_u32() + 10) }
+    if b >= 'A' && b <= 'F' { return .Some((b - 'A').to_u32() + 10) }
+    .None
+}
+
+/// Screen colour (0 to 1) to linear light.
+fn to_linear(c: f32) -> f32 { if c <= 0.04045 { c / 12.92 } else { ((c + 0.055) / 1.055).pow(2.4) } }
+
+/// Reads "#rrggbb" or "#rrggbbaa" into linear RGB plus opacity.
+pub fn color(s: str) -> Option<math.Vec4> {
+    if (s.len() != 7 && s.len() != 9) || s.byte(0) != '#' { return .None }
+    let out: Vec<f32> = []
+    let i: u64 = 1
+    while i < s.len() {
+        let .Some(a) = hex_digit(s.byte(i)) else { return .None }
+        let .Some(b) = hex_digit(s.byte(i + 1)) else { return .None }
+        out.push((a * 16 + b).to_f32() / 255.0)
+        i += 2
+    }
+    let alpha: f32 = if out.len() == 4 { out[3] } else { 1.0 }
+    .Some(math.Vec4 { x: to_linear(out[0]), y: to_linear(out[1]), z: to_linear(out[2]), w: alpha })
+}
+
+/// A colour that is known to be written correctly, for use in game code. Wrong text gives magenta.
+pub fn rgb(s: str) -> math.Vec4 { color(s) ?? math.Vec4 { x: 1.0, y: 0.0, z: 1.0, w: 1.0 } }
+
+fn read_color(v: std.json.Value, path: str, key: str, now: math.Vec4, mut ps: Vec<Problem>) -> math.Vec4 {
+    let .Some(x) = v.get_view(key) else { return now }
+    if x.as_str() is .Some(s) {
+        if color(s) is .Some(c) { return c }
+    }
+    complain(mut ps, "$path.$key", "must be a colour", "Example: \"#ff8800\" or \"#ff880080\" for half see-through.")
+    now
+}
+
+fn read_color3(v: std.json.Value, path: str, key: str, now: math.Vec3, mut ps: Vec<Problem>) -> math.Vec3 {
+    let c = read_color(v, path, key, math.Vec4 { x: now.x, y: now.y, z: now.z, w: 1.0 }, mut ps)
+    math.Vec3.new(c.x, c.y, c.z)
+}
+
+fn read_list(v: std.json.Value, key: str, mut ps: Vec<Problem>) -> Vec<str> {
+    let out: Vec<str> = []
+    let .Some(x) = v.get_view(key) else { return out }
+    if !x.is_array() {
+        complain(mut ps, key, "must be a list of file names")
+        return out
+    }
+    for i in 0..x.len() {
+        let .Some(e) = x.at_view(i) else { continue }
+        match e.as_str() {
+            .Some(s) => {
+                if s.contains("..") || s.contains("\\") || s.starts_with("/") || s.contains(":") {
+                    complain(mut ps, "$key[$i]", "must be a file inside the assets folder", "Example: \"crate.png\"")
+                } else {
+                    out.push(s)
+                }
+            }
+            .None => complain(mut ps, "$key[$i]", "must be text in quotes")
+        }
+    }
+    out
+}
+
+fn shape_at(i: u64) -> Shape {
+    match i { 0 => .Box, 1 => .Sphere, 2 => .Cylinder, 3 => .Cone, 4 => .Capsule, 5 => .Quad, _ => .Model }
+}
+
+/// The number the renderer uses for a shape.
+pub fn shape_index(s: Shape) -> u64 {
+    match s { .Box => 0, .Sphere => 1, .Cylinder => 2, .Cone => 3, .Capsule => 4, .Quad => 5, .Model => 6 }
+}
+
+fn surface_at(i: u64) -> Surface {
+    match i {
+        0 => .Plain, 1 => .Checker, 2 => .Grid, 3 => .Brick, 4 => .Planks
+        5 => .Stone, 6 => .Metal, 7 => .Grass, 8 => .Tiles, _ => .Stripes
+    }
+}
+
+/// The number the renderer uses for a surface.
+pub fn surface_index(s: Surface) -> u64 {
+    match s {
+        .Plain => 0, .Checker => 1, .Grid => 2, .Brick => 3, .Planks => 4
+        .Stone => 5, .Metal => 6, .Grass => 7, .Tiles => 8, .Stripes => 9
+    }
+}
+
+fn body_at(i: u64) -> Body { match i { 0 => .Ghost, 1 => .Solid, 2 => .Ball, _ => .Walker } }
+
+fn body_index(b: Body) -> u64 { match b { .Ghost => 0, .Solid => 1, .Ball => 2, .Walker => 3 } }
+
+fn file_index(v: std.json.Value, path: str, key: str, files: Vec<str>, mut ps: Vec<Problem>) -> Option<u32> {
+    if v.get_view(key) is .None { return .None }
+    let name = read_text(v, path, key, "", mut ps)
+    for i in 0..files.len() { if files[i] == name { return .Some(i.to_u32()) } }
+    let hint = if files.is_empty() { "Add the file name to \"${key}s\" at the top of the scene." } else { suggest(name, files) }
+    complain(mut ps, "$path.$key", "\"$name\" is not in the \"${key}s\" list", hint)
+    .None
+}
+
+/// Applies an entity's keys on top of `e`.
+fn read_entity(v: std.json.Value, path: str, w: World, move e: Entity, mut ps: Vec<Problem>) -> Entity {
+    check_keys(v, path, entity_fields(), mut ps)
+    if !v.is_object() { return e }
+    e.id = read_text(v, path, "id", e.id, mut ps)
+    e.tag = read_text(v, path, "tag", e.tag, mut ps)
+    let shape = read_word(v, path, "shape", shape_words(), shape_index(e.shape), mut ps)
+    e.shape = shape_at(shape)
+    if file_index(v, path, "model", w.models, mut ps) is .Some(m) {
+        e.shape = .Model
+        e.model = m
+    } else if e.shape == .Model && v.get_view("shape") is .Some(_) {
+        complain(mut ps, "$path.shape", "a model needs a file", "Use \"model\": \"file.glb\" instead of \"shape\".")
+    }
+    if file_index(v, path, "image", w.images, mut ps) is .Some(m) { e.image = m + 1 }
+    e.flip = read_flag(v, path, "flip", e.flip, mut ps)
+    e.tile = read_flag(v, path, "tile", e.tile, mut ps)
+    e.frames = read_num(v, path, "frames", e.frames.to_f32(), 1.0, 512.0, mut ps).to_u32()
+    e.fps = read_num(v, path, "fps", e.fps, 0.0, 120.0, mut ps)
+    move_to(mut e, read_vec3(v, path, "pos", e.pos, mut ps))
+    if v.get_view("rot") is .Some(_) {
+        let r = read_vec3(v, path, "rot", math.Vec3.ZERO, mut ps).scale(DEG)
+        e.rot = math.Quat.from_rotation_y(r.y).mul(math.Quat.from_rotation_x(r.x)).mul(math.Quat.from_rotation_z(r.z))
+    }
+    if v.get_view("size") is .Some(s) {
+        e.size = match s.as_f64() {
+            .Some(n) => math.Vec3.splat(n.to_f32())
+            .None => read_vec3(v, path, "size", e.size, mut ps)
+        }
+        if !(e.size.x > 0.0 && e.size.y > 0.0 && e.size.z > 0.0) {
+            complain(mut ps, "$path.size", "every side must be larger than 0")
+            e.size = math.Vec3.ONE
+        }
+    }
+    e.color = read_color(v, path, "color", e.color, mut ps)
+    e.surface = surface_at(read_word(v, path, "surface", surface_words(), surface_index(e.surface), mut ps))
+    e.metal = read_num(v, path, "metal", e.metal, 0.0, 1.0, mut ps)
+    e.rough = read_num(v, path, "rough", e.rough, 0.0, 1.0, mut ps)
+    e.glow = read_num(v, path, "glow", e.glow, 0.0, 100.0, mut ps)
+    e.body = body_at(read_word(v, path, "body", body_words(), body_index(e.body), mut ps))
+    e.bounce = read_num(v, path, "bounce", e.bounce, 0.0, 1.0, mut ps)
+    if v.get_view("spin") is .Some(_) { e.spin = read_vec3(v, path, "spin", math.Vec3.ZERO, mut ps).scale(DEG) }
+    if v.get_view("move") is .Some(m) {
+        let at = "$path.move"
+        check_keys(m, at, [field("to", "", ""), field("seconds", "", "")], mut ps)
+        e.mover = .Some(Mover {
+            from: e.pos
+            to: read_vec3(m, at, "to", e.pos, mut ps)
+            seconds: read_num(m, at, "seconds", 2.0, 0.05, 3600.0, mut ps)
+        })
+    }
+    if v.get_view("light") is .Some(l) {
+        let at = "$path.light"
+        check_keys(l, at, [field("color", "", ""), field("range", "", ""), field("strength", "", "")], mut ps)
+        e.lamp = .Some(Lamp {
+            color: read_color3(l, at, "color", math.Vec3.ONE, mut ps)
+            range: read_num(l, at, "range", 8.0, 0.1, 200.0, mut ps)
+            strength: read_num(l, at, "strength", 3.0, 0.0, 1000.0, mut ps)
+        })
+    }
+    e.held = read_flag(v, path, "held", e.held, mut ps)
+    e.visible = read_flag(v, path, "visible", e.visible, mut ps)
+    e.life = read_num(v, path, "life", e.life, -1.0, 100000.0, mut ps)
+    e.hp = read_num(v, path, "hp", e.hp, -1000000.0, 1000000.0, mut ps)
+    e
+}
+
+fn read_sky(v: std.json.Value, mut w: World, mut ps: Vec<Problem>) {
+    let path = "sky"
+    check_keys(v, path, sky_fields(), mut ps)
+    let s = w.sky
+    s.top = read_color3(v, path, "top", s.top, mut ps)
+    s.horizon = read_color3(v, path, "horizon", s.horizon, mut ps)
+    s.ground = read_color3(v, path, "ground", s.ground, mut ps)
+    s.sun_color = read_color3(v, path, "sun", s.sun_color, mut ps)
+    let yaw = read_num(v, path, "sun_yaw", 40.0, -360.0, 360.0, mut ps) * DEG
+    let pitch = read_num(v, path, "sun_pitch", 48.0, -90.0, 90.0, mut ps) * DEG
+    s.sun_dir = math.Vec3.new(yaw.sin() * pitch.cos(), pitch.sin(), yaw.cos() * pitch.cos())
+    s.sun_strength = read_num(v, path, "sun_strength", s.sun_strength, 0.0, 50.0, mut ps)
+    s.shadows = read_flag(v, path, "shadows", s.shadows, mut ps)
+    s.fog = read_num(v, path, "fog", s.fog, 0.0, 1.0, mut ps)
+    s.exposure = read_num(v, path, "exposure", s.exposure, 0.05, 10.0, mut ps)
+    w.sky = s
+}
+
+fn read_player(v: std.json.Value, mut w: World, mut ps: Vec<Problem>) {
+    let path = "player"
+    check_keys(v, path, player_fields(), mut ps)
+    let p = w.player
+    let c = match p.control { .First => 0u64, .Third => 1, .Platformer => 2, .Topdown => 3, .Still => 4 }
+    p.control = match read_word(v, path, "control", control_words(), c, mut ps) {
+        0 => .First, 1 => .Third, 2 => .Platformer, 3 => .Topdown, _ => .Still
+    }
+    if w.flat && (p.control == .First || p.control == .Third) {
+        complain(mut ps, "player.control", "a 2d game needs platformer, topdown or still")
+    }
+    if !w.flat && (p.control == .Platformer || p.control == .Topdown) {
+        complain(mut ps, "player.control", "platformer and topdown need \"mode\": \"2d\"")
+    }
+    p.pos = read_vec3(v, path, "pos", p.pos, mut ps)
+    p.prev_pos = p.pos
+    p.yaw = read_num(v, path, "yaw", p.yaw, -360.0, 360.0, mut ps)
+    p.pitch = read_num(v, path, "pitch", p.pitch, -89.0, 89.0, mut ps)
+    p.prev_yaw = p.yaw
+    p.prev_pitch = p.pitch
+    p.speed = read_num(v, path, "speed", p.speed, 0.0, 100.0, mut ps)
+    p.sprint = read_num(v, path, "sprint", p.sprint, 1.0, 10.0, mut ps)
+    p.jump = read_num(v, path, "jump", p.jump, 0.0, 100.0, mut ps)
+    p.height = read_num(v, path, "height", p.height, 0.1, 20.0, mut ps)
+    p.radius = read_num(v, path, "radius", p.radius, 0.05, 10.0, mut ps)
+    if p.height < p.radius * 2.0 { complain(mut ps, "player.height", "must be at least twice the radius") }
+    p.fov = read_num(v, path, "fov", p.fov, 20.0, 130.0, mut ps)
+    p.distance = read_num(v, path, "distance", p.distance, 0.5, 100.0, mut ps)
+    w.player = p
+}
+
+/// Places one entity, or a grid of them when it has `repeat`.
+fn place(v: std.json.Value, path: str, mut w: World, move e: Entity, mut ps: Vec<Problem>) {
+    if v.get_view("repeat") is .None {
+        let _ = w.spawn(move e)
+        return
+    }
+    let nx: u64 = 1
+    let ny: u64 = 1
+    let nz: u64 = 1
+    let step = math.Vec3.ZERO
+    if v.get_view("repeat") is .Some(r) {
+        let at = "$path.repeat"
+        check_keys(r, at, [field("count", "", ""), field("step", "", "")], mut ps)
+        let c = read_vec3(r, at, "count", math.Vec3.ONE, mut ps)
+        if c.x < 1.0 || c.y < 1.0 || c.z < 1.0 || c.x * c.y * c.z > 4096.0 {
+            complain(mut ps, "$at.count", "each count must be 1 or more, and at most 4096 copies in total")
+        } else {
+            nx = c.x.to_u64()
+            ny = c.y.to_u64()
+            nz = c.z.to_u64()
+        }
+        step = read_vec3(r, at, "step", math.Vec3.ONE, mut ps)
+    }
+    let base = e.id.clone()
+    let n: u64 = 0
+    for x in 0..nx {
+        for y in 0..ny {
+            for z in 0..nz {
+                let c = e.clone()
+                let off = step.mul(math.Vec3.new(x.to_f32(), y.to_f32(), z.to_f32()))
+                move_to(mut c, c.pos.add(off))
+                if !base.is_empty() { c.id = "$base-$n" }
+                n += 1
+                let _ = w.spawn(move c)
+            }
+        }
+    }
+}
+
+/// Reads a scene. The world is usable even when there are problems; wrong parts keep defaults.
+pub fn load(text: str) -> Loaded {
+    let w = World {}
+    let ps: Vec<Problem> = []
+    let parsed: Result<std.json.Value, str> = try {
+        Result.Ok(std.json.Value.parse(text)?)
+    } catch {
+        std.json.Bad { .. } => Result.Err("not valid JSON"),
+    }
+    let v = match move parsed {
+        .Ok(v) => v
+        .Err(m) => {
+            let hint = json_hint(text)
+            complain(mut ps, "scene", m, hint)
+            return Loaded { world: w, problems: ps }
+        }
+    }
+    check_keys(v, "scene", scene_fields(), mut ps)
+    if !v.is_object() { return Loaded { world: w, problems: ps } }
+    w.name = read_text(v, "scene", "name", w.name, mut ps)
+    w.look = look_at(read_word(v, "scene", "look", look_words(), 0, mut ps))
+    w.flat = read_word(v, "scene", "mode", mode_words(), 0, mut ps) == 1
+    if w.flat {
+        w.player.control = .Platformer
+        w.sky.fog = 0.0
+    }
+    w.gravity = read_num(v, "scene", "gravity", w.gravity, -200.0, 200.0, mut ps)
+    w.view_height = read_num(v, "scene", "view_height", w.view_height, 0.5, 1000.0, mut ps)
+    w.rng = std.rand.seeded(read_num(v, "scene", "seed", 1.0, 0.0, 16000000.0, mut ps).to_u64())
+    w.images = read_list(v, "images", mut ps)
+    w.models = read_list(v, "models", mut ps)
+    if v.get_view("sky") is .Some(s) { read_sky(s, mut w, mut ps) }
+    if v.get_view("player") is .Some(p) { read_player(p, mut w, mut ps) }
+    if v.get_view("data") is .Some(d) {
+        match d {
+            .Object { keys, .. } => for i in 0..keys.len() {
+                let n = read_num(d, "data", keys[i], 0.0, -1000000000.0, 1000000000.0, mut ps)
+                w.data.push(Watch { name: keys[i].clone(), value: n })
+            }
+            _ => complain(mut ps, "data", "must be an object in { }")
+        }
+    }
+    if v.get_view("prefabs") is .Some(d) {
+        match d {
+            .Object { keys, values } => for i in 0..keys.len() {
+                let e = read_entity(values[i], "prefabs.${keys[i]}", w, Entity {}, mut ps)
+                e.id = keys[i].clone()
+                w.prefabs.push(move e)
+            }
+            _ => complain(mut ps, "prefabs", "must be an object in { }")
+        }
+    }
+    if v.get_view("entities") is .Some(list) {
+        if !list.is_array() { complain(mut ps, "entities", "must be a list in [ ]") }
+        let ids: Set<str> = Set.new()
+        for i in 0..list.len() {
+            let .Some(ev) = list.at_view(i) else { break }
+            let named = read_text(ev, "entities[$i]", "id", "", mut [])
+            let path = if named.is_empty() { "entities[$i]" } else { "entities[$i:$named]" }
+            let base = Entity {}
+            if ev.get_view("prefab") is .Some(_) {
+                let name = read_text(ev, path, "prefab", "", mut ps)
+                let found = false
+                for p in w.prefabs {
+                    if p.id == name {
+                        base = p.clone()
+                        base.id = ""
+                        found = true
+                    }
+                }
+                if !found { complain(mut ps, "$path.prefab", "no prefab called \"$name\"", suggest(name, [p.id.clone() for p in w.prefabs])) }
+            }
+            let e = read_entity(ev, path, w, move base, mut ps)
+            if !e.id.is_empty() && !ids.insert(e.id.clone()) {
+                complain(mut ps, "$path.id", "this id is already used", "Every id must be different. Use \"tag\" for groups.")
+            }
+            place(ev, path, mut w, move e, mut ps)
+            if w.entities.len() > MAX_ENTITIES {
+                complain(mut ps, "entities", "more than $MAX_ENTITIES entities")
+                break
+            }
+        }
+    }
+    w.camera2d = w.player_center()
+    w.prev_camera2d = w.camera2d
+    Loaded { world: w, problems: ps }
+}
+
+fn look_at(i: u64) -> Look { match i { 0 => .Stylized, 1 => .Realistic, _ => .Retro } }
+
+/// Line number and reason for broken JSON.
+fn json_hint(text: str) -> str {
+    try {
+        let _ = std.json.Value.parse(text)?
+        ""
+    } catch {
+        b => b.format_in(std.bytes.of_str(text)),
+    }
+}

@@ -1,0 +1,82 @@
+/// The live preview: serves the game to a browser and rebuilds it when its code changes.
+namespace bengine
+
+@derive(std.Json)
+struct Version { code: str, scene: str, host: str, error: str }
+
+/// Serves one game to this computer only.
+pub layer Preview(move p: Place): http.App needs { std.sys.Fs, std.sys.Process } {
+    fn routes(mut b: http.RouterBuilder) fails { http.RouteConflict } {
+        b.add(.Get, "/", 1)?
+        b.add(.Get, "/*path", 2)?
+    }
+
+    fn handle(mut req: http.Request) -> http.Response {
+        let path = std.text.from_utf8_slice(req.path()) ?? "/"
+        let res = try { answer(p, path)? } catch {
+            Stop { message, .. } => http.Response.text(500, message)
+            _ => http.Response.text(404, "not found")
+        }
+        (move res).with_header("cache-control", "no-store")
+    }
+}
+
+fn answer(p: Place, path: str) -> http.Response needs { std.sys.Fs, std.sys.Process } fails { Stop, std.sys.IoError } {
+    if path == "/" || path == "/index.html" {
+        // Builds first, so the page never starts with older code than it says.
+        let now = version(p)
+        return http.Response.text(200, page_with_files(p, read_scene(p) ?? "{}", .Some(now))?).with_content_type(mime("index.html"))
+    }
+    if path == "/__version" { return http.Response.json(200, version(p)) }
+    if path == "/scene.json" { return http.Response.text(200, read_scene(p)?).with_content_type(mime(path)) }
+    if path == "/engine.js" || path == "/render.js" {
+        return http.Response.text(200, host_file(p, std.path.file_name(path) ?? "")?).with_content_type(mime(path))
+    }
+    if path == "/game.wasm" { return file("${p.game}/build/game.wasm")? }
+    if after(path, "/assets/") is .Some(raw) {
+        let name = ""
+        std.enc.push_percent_decode_lossy(mut name, raw)
+        if safe_name(name) { return file("${p.game}/assets/$name")? }
+    }
+    http.Response.text(404, "not found")
+}
+
+/// Refuses names that could reach outside the assets folder.
+fn safe_name(name: str) -> bool {
+    if name.is_empty() || name.contains("\\") || name.contains(":") || name.contains("\0") { return false }
+    for part in std.text.split(name, "/") { if part.is_empty() || part == "." || part == ".." { return false } }
+    true
+}
+
+fn file(path: str) -> http.Response needs { std.sys.Fs } fails { std.sys.IoError } {
+    http.Response.bytes(200, std.sys.Fs.read(path)?).with_content_type(mime(path))
+}
+
+/// Rebuilds if needed and says which parts are new. The page asks for this again and again.
+fn version(p: Place) -> Version needs { std.sys.Fs, std.sys.Process } {
+    let code = code_stamp(p.game)
+    let bad = "${p.game}/build/preview.failed"
+    let known = std.sys.Fs.read_text(bad) ?? ""
+    let error = if std.text.starts_with(known, "$code\n") {
+        // The same code already failed, so there is no reason to compile it again.
+        std.text.strip_prefix(known, "$code\n") ?? known
+    } else {
+        try {
+            let _ = build(p, .Web)?
+            ""
+        } catch {
+            Stop { message, .. } => {
+                let _ = try std.sys.write_text(bad, "$code\n$message")
+                message
+            }
+            _ => "The build folder could not be written."
+        }
+    }
+    let files = files_under("${p.game}/assets")
+    Version {
+        code
+        scene: "${stamp_of(p.game, ["scene.json"])}-${stamp_of("${p.game}/assets", files)}"
+        host: stamp_of("${p.home}/host/web", files_under("${p.home}/host/web"))
+        error
+    }
+}

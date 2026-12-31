@@ -1,0 +1,63 @@
+/// The parts of GLFW and Vulkan the probe needs.
+namespace window
+
+@repr(C) @derive(Copy)
+pub struct AppInfo { kind: i32, next: u64, app_name: u64, app_version: u32, engine_name: u64, engine_version: u32, api: u32 }
+
+@repr(C) @derive(Copy)
+pub struct InstanceInfo {
+    kind: i32
+    next: u64
+    flags: u32
+    app: u64
+    layer_count: u32
+    layers: u64
+    extension_count: u32
+    extensions: u64
+}
+
+@repr(C) @derive(Copy)
+pub struct QueueInfo { kind: i32, next: u64, flags: u32, family: u32, count: u32, priorities: u64 }
+
+@repr(C)
+pub struct DeviceInfo {
+    kind: i32
+    next: u64
+    flags: u32
+    queue_count: u32
+    queues: u64
+    layer_count: u32
+    layers: u64
+    extension_count: u32
+    extensions: u64
+    features: u64
+}
+
+pub extern service Glfw {
+    fn init() -> i32 = "glfwInit"
+    fn terminate() = "glfwTerminate"
+    fn hint(name: i32, value: i32) = "glfwWindowHint"
+    fn create(width: i32, height: i32, title: std.ffi.CStr, monitor: u64, share: u64) -> u64 = "glfwCreateWindow"
+    fn destroy(window: u64) = "glfwDestroyWindow"
+    fn poll() = "glfwPollEvents"
+    fn vulkan_supported() -> i32 = "glfwVulkanSupported"
+    fn needed_extensions(mut count: u32) -> u64 = "glfwGetRequiredInstanceExtensions"
+    fn proc_address(instance: u64, name: std.ffi.CStr) -> u64 = "glfwGetInstanceProcAddress"
+    fn surface(instance: u64, window: u64, allocator: u64, mut surface: u64) -> i32 = "glfwCreateWindowSurface"
+}
+
+pub extern service Memory {
+    fn alloc(size: std.ffi.CSize) -> u64 = "malloc"
+    fn free(p: u64) = "free"
+}
+
+/// Vulkan functions, called through the addresses the driver hands out.
+pub extern service Vulkan {
+    @indirect fn create_instance(call: u64, info: InstanceInfo, allocator: u64, mut instance: u64) -> i32
+    @indirect fn destroy(call: u64, handle: u64, allocator: u64)
+    @indirect fn list_devices(call: u64, instance: u64, mut count: u32, devices: u64) -> i32
+    @indirect fn properties(call: u64, device: u64, out: u64)
+    @indirect fn surface_support(call: u64, device: u64, family: u32, surface: u64, mut supported: u32) -> i32
+    @indirect fn create_device(call: u64, physical: u64, info: DeviceInfo, allocator: u64, mut device: u64) -> i32
+    @indirect fn destroy_surface(call: u64, instance: u64, surface: u64, allocator: u64)
+}

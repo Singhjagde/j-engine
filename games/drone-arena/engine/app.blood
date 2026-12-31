@@ -1,0 +1,132 @@
+/// Runs a game: scene, game state, fixed steps, restarts, scripted input and reports.
+namespace engine
+
+/// A running game. `S` is the game's own state.
+pub struct App<S> { world: World, state: S, scene: str, script: Vec<Cue>, restarts: u32 = 0 }
+
+/// Part of an input script: hold these buttons and turn this much per step, for `steps` steps.
+@derive(Copy, Eq, Show)
+pub struct Cue { held: u32, look_x: f32, look_y: f32, steps: u32 }
+
+/// Starts a game from scene text.
+pub fn App.open<S>(scene: str, start: (mut World) -> S) -> App<S> {
+    let w = load(scene).world
+    let state = start(mut w)
+    App { world: move w, state: move state, scene: scene.clone(), script: [] }
+}
+
+/// Runs one step. Input comes from the script while one is loaded, otherwise from the arguments.
+pub fn App.tick<S>(
+    mut a: App<S>, held: u32, look_x: f32, look_y: f32, start: (mut World) -> S, update: (mut World, mut S) -> (),
+) {
+    let before = a.world.input.held
+    let input = Input { held, before, look_x, look_y }
+    if a.script.len() > 0 {
+        let c = a.script[0]
+        input = Input { held: c.held, before, look_x: c.look_x, look_y: c.look_y }
+        if c.steps <= 1 { let _ = a.script.remove(0) ?? c } else { a.script[0].steps = c.steps - 1 }
+    }
+    a.world.step(input)
+    update(mut a.world, mut a.state)
+    a.world.finish_step()
+    if a.world.restart_wanted {
+        let w = load(a.scene).world
+        w.input = Input { held: input.held, before: input.held }
+        a.state = start(mut w)
+        a.world = move w
+        a.restarts += 1
+    }
+}
+
+/// Reads an input script such as `forward:60 look:90,0:30 fire wait:20 forward+sprint:40`.
+/// Each part is `buttons:steps` or `look:right,up:steps`; steps default to 1. There are 60 steps a second.
+pub fn read_script(text: str) -> Result<Vec<Cue>, str> {
+    let names: Vec<str> = ["forward", "back", "left", "right", "jump", "fire", "aim", "use", "sprint", "reload", "restart"]
+    let out: Vec<Cue> = []
+    for part in text.split_whitespace() {
+        let bits = part.split(":")
+        let look = bits[0] == "look"
+        let steps: u32 = 1
+        let steps_at: u64 = if look { 2 } else { 1 }
+        if bits.len() > steps_at {
+            steps = std.num.parse_u32(bits[steps_at]) ?? 0
+            if steps == 0 || steps > 36000 { return .Err("\"$part\": steps must be a whole number from 1 to 36000") }
+        }
+        if look {
+            if bits.len() < 2 { return .Err("\"$part\": write look:right,up such as look:90,0:30") }
+            let xy = bits[1].split(",")
+            if xy.len() != 2 { return .Err("\"$part\": write look:right,up such as look:90,0:30") }
+            let x = std.num.parse_f32(xy[0]) ?? return .Err("\"$part\": ${xy[0]} is not a number")
+            let y = std.num.parse_f32(xy[1]) ?? return .Err("\"$part\": ${xy[1]} is not a number")
+            let n = steps.to_f32()
+            out.push(Cue { held: 0, look_x: x / n, look_y: y / n, steps })
+            continue
+        }
+        let held: u32 = 0
+        for name in bits[0].split("+") {
+            if name == "wait" { continue }
+            let found = false
+            for i in 0..names.len() {
+                if names[i] == name {
+                    held |= 1u32 << i.to_u32()
+                    found = true
+                }
+            }
+            if !found { return .Err("\"$name\" is not a button. ${suggest(name, names)}") }
+        }
+        out.push(Cue { held, look_x: 0.0, look_y: 0.0, steps })
+    }
+    .Ok(move out)
+}
+
+@derive(std.Json)
+struct EntityReport { id: str, tag: str, uid: u32, pos: Vec<f32>, vel: Vec<f32>, hp: f32, body: str }
+
+@derive(std.Json)
+struct PlayerReport { pos: Vec<f32>, vel: Vec<f32>, yaw: f32, pitch: f32, on_ground: bool }
+
+@derive(std.Json)
+struct Report {
+    name: str, step: u64, seconds: f32, restarts: u32, player: PlayerReport, watches: Vec<Watch>, hud: Vec<str>
+    sounds: Vec<str>, entity_count: u64, entities: Vec<EntityReport>
+}
+
+fn tidy(x: f32) -> f32 { (x * 1000.0).round() / 1000.0 }
+
+fn list3(v: math.Vec3) -> Vec<f32> { [tidy(v.x), tidy(v.y), tidy(v.z)] }
+
+/// The state of the game as JSON. Without `all`, only entities with an id or tag are listed.
+pub fn World.report(w: World, restarts: u32, all: bool) -> str {
+    let es: Vec<EntityReport> = []
+    for e in w.entities {
+        if !e.alive || e.tag == "spark" { continue }
+        if !all && (e.body == .Solid || (e.id.is_empty() && e.tag.is_empty())) { continue }
+        es.push(EntityReport {
+            id: e.id.clone(), tag: e.tag.clone(), uid: e.uid, pos: list3(e.pos), vel: list3(e.vel), hp: tidy(e.hp)
+            body: body_words()[body_index(e.body)].clone()
+        })
+    }
+    let texts: Vec<str> = []
+    for h in w.hud { if h.kind == "text" { texts.push(h.text.clone()) } }
+    let p = w.player
+    std.json.encode(Report {
+        name: w.name.clone(), step: w.ticks, seconds: tidy(w.time), restarts
+        player: PlayerReport { pos: list3(p.pos), vel: list3(p.vel), yaw: tidy(p.yaw), pitch: tidy(p.pitch), on_ground: p.on_ground }
+        watches: w.watches.clone(), hud: move texts, sounds: w.sounds.clone(), entity_count: w.entities.len(), entities: move es,
+    })
+}
+
+@derive(std.Json)
+struct Overlay { hud: Vec<HudItem>, sounds: Vec<str>, name: str }
+
+/// Text overlay and new sounds as JSON. Clears the sound list.
+pub fn World.take_overlay(mut w: World) -> str {
+    std.json.encode(Overlay { hud: w.hud.clone(), sounds: std.mem.take(mut w.sounds), name: w.name.clone() })
+}
+
+/// Copies text into the host's buffer. Returns the full length, which may be more than fits.
+pub fn copy_out(text: str, mut out: [u8]) -> u32 {
+    let n = std.num.min(text.len(), out.len())
+    for i in 0..n { out[i] = text.byte(i) }
+    text.len().to_u32()
+}

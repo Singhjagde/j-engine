@@ -1,0 +1,79 @@
+/// Tests for scene editing and argument handling.
+namespace bengine
+
+fn sample() -> std.json.Value {
+    std.json.Value.parse("{\"name\":\"T\",\"player\":{\"speed\":6},\"prefabs\":{\"box\":{\"hp\":1}},\"entities\":[{\"id\":\"a\",\"pos\":[1,2,3]},{\"id\":\"a.b\",\"pos\":[0,0,0]}]}") ?? .Null
+}
+
+fn after_set(change: str) -> str fails { Stop } {
+    let v = sample()
+    let a = assignment(change)?
+    put(mut v, locate(v, a.0)?, a.1.clone())?
+    v.encode()
+}
+
+test "values are JSON when they can be, and text otherwise" {
+    assert assignment("a=5")?.1 == std.json.Value.from_i64(5)
+    assert assignment("a=#ff0000")?.1 == (.Str { value: "#ff0000" })
+    assert assignment("a=x=y")?.1 == (.Str { value: "x=y" })
+    assert (try assignment("nothing")) is .Err(_)
+}
+
+test "arguments split by PowerShell are joined again" {
+    assert rejoin(["set", "a=[1", "2", "3]", "b=4"]) == ["set", "a=[1,2,3]", "b=4"]
+    assert rejoin(["x", "y"]) == ["x", "y"]
+    assert rejoin([]).is_empty()
+}
+
+test "setting reaches players, prefabs, entities and new keys" {
+    assert after_set("player.speed=9")?.contains("\"speed\":9")
+    assert after_set("prefab:box.hp=4")?.contains("\"box\":{\"hp\":4}")
+    assert after_set("prefab:new.hp=4")?.contains("\"new\":{\"hp\":4}")
+    assert after_set("sky.fog=0")?.contains("\"sky\":{\"fog\":0}")
+    assert after_set("entity:a.move.seconds=2")?.contains("\"move\":{\"seconds\":2}")
+    assert after_set("entity:a.pos.1=7")?.contains("[1,7,3]")
+}
+
+test "an id with a dot is not mistaken for a key" {
+    assert after_set("entity:a.b.pos=9")?.contains("{\"id\":\"a.b\",\"pos\":9}")
+}
+
+test "wrong places are refused" {
+    assert (try after_set("entity:zz.pos=1")) is .Err(_)
+    assert (try after_set("nowhere.x=1")) is .Err(_)
+    assert (try after_set("name.x=1")) is .Err(_)
+    assert (try after_set("entity:a.pos.9=1")) is .Err(_)
+}
+
+test "removing takes out entities, prefabs and keys" {
+    let v = sample()
+    cut(mut v, locate(v, "entity:a")?)?
+    cut(mut v, locate(v, "prefab:box")?)?
+    cut(mut v, ["player", "speed"])?
+    assert v.encode() == "{\"name\":\"T\",\"player\":{},\"prefabs\":{},\"entities\":[{\"id\":\"a.b\",\"pos\":[0,0,0]}]}"
+    assert (try cut(mut v, ["player", "speed"])) is .Err(_)
+}
+
+test "the tidy layout reads back as the same scene" {
+    let v = sample()
+    add_entity(mut v, std.json.Value.parse("{\"id\":\"q\",\"color\":\"#fff\\\"<\"}")?)?
+    assert (std.json.Value.parse(tidy(v))?) == v
+    assert std.text.lines(tidy(v)).len() == 12
+}
+
+test "asset names cannot leave the assets folder" {
+    assert safe_name("a.png") && safe_name("sub/a b.png")
+    for bad in ["", "../x", "a/../../x", "/etc", "a//b", "C:/x", "a\\b", "."] { assert !safe_name(bad) }
+}
+
+test "folder names become titles" {
+    assert nice_title("drone-arena") == "Drone Arena"
+    assert nice_title("my_2nd-Game") == "My 2nd Game"
+}
+
+test "full paths are kept and others start at the folder" {
+    assert from_folder("C:/g", "build/a.png") == "C:/g/build/a.png"
+    assert from_folder("C:/g", "../a.png") == "C:/a.png"
+    assert from_folder("C:/g", "D:\\pics\\a.png") == "D:/pics/a.png"
+    assert from_folder("/g", "/tmp/a.png") == "/tmp/a.png"
+}

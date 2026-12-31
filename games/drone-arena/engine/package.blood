@@ -1,0 +1,7 @@
+/// J Engine core: world, physics, scenes and frame building. Pure Blood with no host access,
+/// so the same code runs in the browser, in native tests and in headless simulations.
+Package {
+    name: "engine"
+    deps: [Dep { name: "math", source: .Blood, caps: [] }]
+    caps: []
+}

@@ -1,0 +1,126 @@
+name: CI
+on:
+  push:
+  pull_request:
+permissions:
+  contents: read
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+defaults:
+  run:
+    shell: bash
+
+jobs:
+  engine:
+    name: engine (${{ matrix.os }})
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [windows-latest, ubuntu-24.04, ubuntu-24.04-arm, macos-15]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+      - name: Install Blood
+        run: tools/install_blood.sh "$RUNNER_TEMP/blood" | tail -1 >> "$GITHUB_PATH"
+      - run: blood --version
+      - run: blood check
+      - run: blood test
+      - run: blood build bengine.main -o bin/bengine --release
+
+  desktop:
+    name: probes (${{ matrix.os }})
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [windows-latest, ubuntu-24.04, ubuntu-24.04-arm, macos-15]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+      - name: Install Blood
+        run: tools/install_blood.sh "$RUNNER_TEMP/blood" | tail -1 >> "$GITHUB_PATH"
+      - name: Install window and Vulkan packages
+        if: runner.os == 'Linux'
+        run: sudo apt-get update -q && sudo apt-get install -yq xvfb libx11-dev libxcursor-dev libxrandr-dev libxinerama-dev libxi-dev libxext-dev mesa-vulkan-drivers libvulkan1
+      - name: Install Vulkan for macOS
+        if: runner.os == 'macOS'
+        run: brew install --quiet vulkan-loader molten-vk
+      - run: blood check
+        working-directory: feasibility
+      - name: Physics and sound tests
+        if: always()
+        run: blood test physics audio
+        working-directory: feasibility
+      - name: Swap game code while it runs
+        if: always()
+        run: node tools/hot_test.mjs
+        working-directory: feasibility
+      - name: Window and Vulkan
+        if: always()
+        run: |
+          blood build window.main -o out/window_probe
+          if [ "$RUNNER_OS" = Linux ]; then xvfb-run -a ./out/window_probe; else ./out/window_probe; fi | tee out/window.txt
+          grep -q "window: ok" out/window.txt
+        working-directory: feasibility
+
+  web:
+    name: web build in Chrome
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+      - name: Install Blood
+        run: tools/install_blood.sh "$RUNNER_TEMP/blood" | tail -1 >> "$GITHUB_PATH"
+      - name: Build Box3D for the browser
+        run: |
+          base=https://github.com/WebAssembly/wasi-sdk/releases/download/wasi-sdk-35
+          mkdir -p "$RUNNER_TEMP/wasi" && cd "$RUNNER_TEMP/wasi"
+          curl -fsSL "$base/wasi-sysroot-35.0+m.tar.gz" | tar xz
+          curl -fsSL "$base/libclang_rt-35.0+m.tar.gz" | tar xz
+          cd "$GITHUB_WORKSPACE/feasibility"
+          PATH="$(ls -d /usr/lib/llvm-*/bin | sort -V | tail -1):$PATH"
+          tools/web_libs.sh "$RUNNER_TEMP/wasi/wasi-sysroot-35.0+m" "$RUNNER_TEMP/wasi/libclang_rt-35.0+m/wasm32-unknown-wasip1/libclang_rt.builtins.a"
+      - name: Build the page
+        run: |
+          PATH="$(ls -d /usr/lib/llvm-*/bin | sort -V | tail -1):$PATH"
+          mkdir -p out/web && cp web/page/* out/web/
+          blood build web --emit cdylib --target wasm32-wasip1 -o out/web/web.wasm
+        working-directory: feasibility
+      - run: node tools/browser_test.mjs --software
+        working-directory: feasibility
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: web
+          path: feasibility/out
+
+  android:
+    name: Android library (build only)
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+      - name: Install Blood
+        run: tools/install_blood.sh "$RUNNER_TEMP/blood" | tail -1 >> "$GITHUB_PATH"
+      - run: |
+          mkdir -p out
+          blood build mobile --emit cdylib --target android-arm64 -o out/libmobile.so
+          file out/libmobile.so
+          nm -D --defined-only out/libmobile.so | grep mobile_drop_box
+        working-directory: feasibility
+
+  ios:
+    name: iPhone library (build only)
+    runs-on: macos-15
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+      - name: Install Blood
+        run: tools/install_blood.sh "$RUNNER_TEMP/blood" | tail -1 >> "$GITHUB_PATH"
+      - run: |
+          mkdir -p out
+          blood build mobile --emit staticlib --target ios-arm64 -o out/libmobile.a
+          lipo -info out/libmobile.a
+        working-directory: feasibility

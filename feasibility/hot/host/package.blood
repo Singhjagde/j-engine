@@ -1,0 +1,9 @@
+/// Runs game code from a shared library and swaps in newer builds without stopping.
+Package {
+    name: "hot_host"
+    entry: "hot_host.main"
+    caps: [.Clock, .Stdio, .Fs, .Env]
+    deps: [Dep { name: "audio", caps: [], allow_ffi: true }]
+    // miniaudio already opens shared libraries the same way on every system.
+    ffi: Ffi { symbols: ["ma_dlopen", "ma_dlsym", "@indirect"] }
+}

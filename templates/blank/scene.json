@@ -1,0 +1,11 @@
+{
+  "name": "Blank",
+  "look": "stylized",
+  "player": { "control": "first", "pos": [0, 0, 6] },
+  "data": {},
+  "prefabs": {},
+  "entities": [
+    { "id": "floor", "size": [40, 1, 40], "pos": [0, -0.5, 0], "color": "#8fa06a", "surface": "grass", "rough": 0.9, "body": "solid" },
+    { "id": "box", "size": 1.5, "pos": [0, 0.75, 0], "color": "#d9823b", "surface": "planks", "body": "solid" }
+  ]
+}

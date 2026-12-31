@@ -1,0 +1,85 @@
+/// The part of Box3D the probe needs. Layouts match include/box3d/types.h at v0.1.0.
+namespace physics
+
+@repr(C) @derive(Copy, Show) pub struct Vec3 { x: f32, y: f32, z: f32 }
+@repr(C) @derive(Copy) pub struct Quat { x: f32, y: f32, z: f32, w: f32 }
+@repr(C) @derive(Copy) pub struct WorldId { index: u16, generation: u16 }
+@repr(C) @derive(Copy) pub struct BodyId { index: i32, world: u16, generation: u16 }
+@repr(C) @derive(Copy) pub struct ShapeId { index: i32, world: u16, generation: u16 }
+@repr(C) @derive(Copy) pub struct Sphere { center: Vec3, radius: f32 }
+
+@repr(C)
+pub struct WorldDef {
+    gravity: Vec3
+    restitution_threshold: f32
+    hit_event_threshold: f32
+    contact_hertz: f32
+    contact_damping_ratio: f32
+    contact_speed: f32
+    maximum_linear_speed: f32
+    pad: u32
+    /// Everything after the speeds, which the probe leaves at Box3D's defaults.
+    rest: [u64; 13]
+}
+
+@repr(C)
+pub struct BodyDef {
+    kind: i32
+    position: Vec3
+    rotation: Quat
+    linear_velocity: Vec3
+    angular_velocity: Vec3
+    linear_damping: f32
+    angular_damping: f32
+    gravity_scale: f32
+    sleep_threshold: f32
+    /// Name, user data, locks and flags, left at Box3D's defaults.
+    rest: [u64; 4]
+}
+
+/// The probe changes no shape setting, so this stays opaque.
+@repr(C) pub struct ShapeDef { words: [u64; 14] }
+@repr(C) pub struct BoxHull { words: [u64; 55] }
+
+pub extern service Box3d {
+    fn default_world() -> WorldDef = "b3DefaultWorldDef"
+    fn default_body() -> BodyDef = "b3DefaultBodyDef"
+    fn default_shape() -> ShapeDef = "b3DefaultShapeDef"
+    fn create_world(def: WorldDef) -> WorldId = "b3CreateWorld"
+    fn destroy_world(move world: WorldId) = "b3DestroyWorld"
+    fn create_body(move world: WorldId, def: BodyDef) -> BodyId = "b3CreateBody"
+    fn box_hull(hx: f32, hy: f32, hz: f32) -> BoxHull = "b3MakeBoxHull"
+    fn add_box(move body: BodyId, def: ShapeDef, hull: BoxHull) -> ShapeId = "b3CreateHullShape"
+    fn add_ball(move body: BodyId, def: ShapeDef, ball: Sphere) -> ShapeId = "b3CreateSphereShape"
+    fn step(move world: WorldId, seconds: f32, substeps: i32) = "b3World_Step"
+    fn position(move body: BodyId) -> Vec3 = "b3Body_GetPosition"
+}
+
+@derive(Copy) pub struct Landing { box_y: f32, ball_y: f32 }
+
+/// Drops a 1 m box and a 0.5 m ball from 5 m onto a floor whose top is at y = 0.
+pub fn drop_test(steps: u64) -> Landing needs { Box3d } {
+    let def = Box3d.default_world()
+    def.gravity = Vec3 { x: 0.0, y: -10.0, z: 0.0 }
+    let world = Box3d.create_world(def)
+    let shape = Box3d.default_shape()
+
+    let floor = Box3d.default_body()
+    floor.position = Vec3 { x: 0.0, y: -1.0, z: 0.0 }
+    let floor_id = Box3d.create_body(world, floor)
+    let _ = Box3d.add_box(floor_id, shape, Box3d.box_hull(20.0, 1.0, 20.0))
+
+    let falling = Box3d.default_body()
+    falling.kind = 2
+    falling.position = Vec3 { x: -2.0, y: 5.0, z: 0.0 }
+    let box_id = Box3d.create_body(world, falling)
+    let _ = Box3d.add_box(box_id, shape, Box3d.box_hull(0.5, 0.5, 0.5))
+    falling.position = Vec3 { x: 2.0, y: 5.0, z: 0.0 }
+    let ball_id = Box3d.create_body(world, falling)
+    let _ = Box3d.add_ball(ball_id, shape, Sphere { center: Vec3 { x: 0.0, y: 0.0, z: 0.0 }, radius: 0.5 })
+
+    for _ in 0..steps { Box3d.step(world, 1.0 / 60.0, 4) }
+    let result = Landing { box_y: Box3d.position(box_id).y, ball_y: Box3d.position(ball_id).y }
+    Box3d.destroy_world(world)
+    result
+}

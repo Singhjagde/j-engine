@@ -1,0 +1,130 @@
+/// A small 2D platformer: collect the coins, jump on the slimes, reach the flag.
+///
+/// `start` runs once, and `update` runs 60 times a second after physics. The level is scene.json;
+/// numbers under "data" are read with `w.number`.
+namespace game
+
+/// What the game remembers between steps.
+pub struct State {
+    coins: u32 = 0
+    total: u32 = 0
+    lives: u32 = 3
+    /// Seconds during which slimes cannot hurt the player again.
+    safe: f32 = 0.0
+    home: math.Vec3 = math.Vec3.ZERO
+    /// Seconds since the game ended.
+    ended: f32 = 0.0
+    done: bool = false
+    lost: bool = false
+}
+
+pub fn start(mut w: engine.World) -> State {
+    State {
+        total: w.count("coin").to_u32()
+        lives: w.number("lives", 3.0).to_u32()
+        home: w.player.pos
+    }
+}
+
+pub fn update(mut w: engine.World, mut s: State) {
+    if s.done || s.lost {
+        let title = if s.done { "Level complete" } else { "Out of lives" }
+        w.text(0.5, 0.42, 92.0, title, if s.done { "#fbf236" } else { "#ff6b6b" }, "center")
+        w.text(0.5, 0.53, 42.0, "Coins ${s.coins} of ${s.total}", "#ffffff", "center")
+        w.text(0.5, 0.61, 30.0, "Jump or press Enter to play again", "#ffffff", "center")
+        s.ended += engine.TICK
+        if s.ended > 1.0 && (w.input.pressed(.Restart) || w.input.pressed(.Jump)) { w.restart() }
+        return
+    }
+    s.safe = std.f32.max(s.safe - engine.TICK, 0.0)
+    animate_hero(mut w, s)
+    collect(mut w, mut s)
+    slimes(mut w, mut s)
+    if w.player.pos.y < w.number("fall_line", -8.0) { hurt(mut w, mut s, true) }
+    if w.find("flag") is .Some(i) {
+        if w.touching(i) {
+            s.done = true
+            w.player.frozen = true
+            w.sound("win")
+        }
+    }
+    w.text(0.03, 0.06, 40.0, "Coins ${s.coins}/${s.total}", "#fbf236")
+    w.text(0.97, 0.06, 40.0, "Lives ${s.lives}", "#ffffff", "right")
+    w.watch("coins", s.coins.to_f32())
+    w.watch("lives", s.lives.to_f32())
+}
+
+/// The entity with id "player" follows the player's body by itself; this picks its picture.
+fn animate_hero(mut w: engine.World, s: State) {
+    let .Some(i) = w.find("player") else { return }
+    let v = w.player.vel
+    if v.x > 0.3 { w.entities[i].flip = false }
+    if v.x < -0.3 { w.entities[i].flip = true }
+    w.entities[i].frame = if !w.player.on_ground {
+        4.0
+    } else if v.x.abs() > 0.5 {
+        1.0 + (w.player.walked * 1.6).floor() % 3.0
+    } else {
+        0.0
+    }
+    w.entities[i].visible = s.safe <= 0.0 || (s.safe * 12.0).floor() % 2.0 == 0.0
+}
+
+fn collect(mut w: engine.World, mut s: State) {
+    for i in 0..w.entities.len() {
+        if !w.is(i, "coin") || !w.touching(i) { continue }
+        let at = w.entities[i].pos
+        w.remove(i)
+        w.burst(at, engine.rgb("#fbf236"), 8, 3.0)
+        w.sound("pickup")
+        s.coins += 1
+    }
+}
+
+/// Slimes walk along their platform and turn at walls and edges.
+fn slimes(mut w: engine.World, mut s: State) {
+    let speed = w.number("slime_speed", 1.6)
+    for i in 0..w.entities.len() {
+        if !w.is(i, "slime") { continue }
+        let dir: f32 = if w.entities[i].mode == 0 { -1.0 } else { 1.0 }
+        let at = w.entities[i].pos
+        let ahead = math.Vec3.new(at.x + dir * 0.6, at.y, 0.0)
+        let floor = w.raycast(ahead, math.Vec3.NEG_Y, 1.0, "", true) is .Some(_)
+        let wall = w.raycast(at, math.Vec3.new(dir, 0.0, 0.0), 0.6, "", true) is .Some(_)
+        if w.entities[i].on_ground && (wall || !floor) {
+            w.entities[i].mode = 1 - w.entities[i].mode
+            dir = -dir
+        }
+        w.entities[i].vel.x = dir * speed
+        w.entities[i].flip = dir > 0.0
+
+        let gap = w.player_center().sub(at)
+        if gap.x.abs() > 0.75 || gap.y.abs() > 1.1 { continue }
+        if w.player.vel.y < -1.0 && w.player.pos.y > at.y {
+            w.remove(i)
+            w.burst(at, engine.rgb("#6abe30"), 14, 5.0)
+            w.sound("hit")
+            w.player.vel.y = w.number("bounce", 9.0)
+        } else if s.safe <= 0.0 {
+            hurt(mut w, mut s, false)
+        }
+    }
+}
+
+fn hurt(mut w: engine.World, mut s: State, back: bool) {
+    s.lives -= std.num.min(s.lives, 1u32)
+    s.safe = 1.5
+    w.kick(0.6)
+    if s.lives == 0 {
+        s.lost = true
+        w.player.frozen = true
+        w.sound("lose")
+        return
+    }
+    w.sound("hurt")
+    if back {
+        w.player.pos = s.home
+        w.player.prev_pos = s.home
+        w.player.vel = math.Vec3.ZERO
+    }
+}

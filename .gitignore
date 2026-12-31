@@ -1,0 +1,15 @@
+# Built files
+bin/
+**/build/
+**/dist/
+feasibility/out/
+feasibility/web/vendor/
+*.pdb
+
+# Made by `bengine new` and `bengine upgrade`; they hold the path of this folder on one computer
+games/*/bengine.cmd
+games/*/bengine.sh
+
+# Local settings and secrets
+.claude/
+.env*

@@ -1,0 +1,16 @@
+namespace hot_game
+
+/// What survives a swap. The host owns it, so new code picks up where the old code stopped.
+@repr(C) @derive(Copy)
+pub struct State { ticks: u64, distance: f64, speed: f64 }
+
+priv const SPEED: f64 = 1.0
+
+@export("game_tick")
+pub fn tick(mut state: State) {
+    let trail: Vec<f64> = []
+    trail.push(SPEED)
+    state.ticks += 1
+    state.speed = trail[0]
+    state.distance += SPEED / 60.0
+}

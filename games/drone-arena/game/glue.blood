@@ -1,0 +1,69 @@
+/// Connects your game to its hosts. `bengine upgrade` replaces this file, so write game code in
+/// game.blood, which must define `State`, `start` and `update`.
+namespace game.web
+
+/// The scene's mistakes as JSON.
+@export("be_problems")
+pub fn be_problems(scene: [u8], mut out: [u8]) -> u32 {
+    let text = std.text.from_utf8_slice(scene) ?? ""
+    let l = out.len()
+    engine.copy_out(std.json.encode(engine.load(text).problems), mut out[0..l])
+}
+
+@export("be_open")
+pub fn be_open(scene: [u8]) -> u64 {
+    std.hot.box_new(engine.App.open<game.State>(std.text.from_utf8_slice(scene) ?? "", game.start))
+}
+
+@export("be_close")
+pub fn be_close(h: u64) { let _ = std.hot.try_box_drop<engine.App<game.State>>(h) }
+
+@export("be_tick")
+pub fn be_tick(h: u64, held: u32, look_x: f32, look_y: f32) {
+    std.hot.with_box_mut<engine.App<game.State>, ()>(h) { mut a =>
+        a.tick(held, look_x, look_y, game.start, game.update)
+    }
+}
+
+@export("be_frame")
+pub fn be_frame(h: u64, alpha: f32, aspect: f32, mut out: [f32]) -> u32 {
+    let .Some(a) = std.hot.try_box_take<engine.App<game.State>>(h) else { return 0 }
+    let l = out.len()
+    let n = a.world.write_frame(alpha, aspect, mut out[0..l])
+    std.hot.box_put(h, move a)
+    n
+}
+
+@export("be_overlay")
+pub fn be_overlay(h: u64, mut out: [u8]) -> u32 {
+    let .Some(a) = std.hot.try_box_take<engine.App<game.State>>(h) else { return 0 }
+    let l = out.len()
+    let n = engine.copy_out(a.world.take_overlay(), mut out[0..l])
+    std.hot.box_put(h, move a)
+    n
+}
+
+@export("be_report")
+pub fn be_report(h: u64, all: u32, mut out: [u8]) -> u32 {
+    let .Some(a) = std.hot.try_box_take<engine.App<game.State>>(h) else { return 0 }
+    let l = out.len()
+    let n = engine.copy_out(a.world.report(a.restarts, all != 0), mut out[0..l])
+    std.hot.box_put(h, move a)
+    n
+}
+
+/// Loads an input script. Returns the length of the error text, or 0 when it is fine.
+@export("be_script")
+pub fn be_script(h: u64, text: [u8], mut out: [u8]) -> u32 {
+    let l = out.len()
+    match engine.read_script(std.text.from_utf8_slice(text) ?? "") {
+        .Ok(cues) => {
+            std.hot.with_box_mut<engine.App<game.State>, ()>(h) { mut a => a.script = cues.clone() }
+            0
+        }
+        .Err(e) => engine.copy_out(e, mut out[0..l])
+    }
+}
+
+/// Entry for the browser build. The exports above do the work.
+pub fn main() {}

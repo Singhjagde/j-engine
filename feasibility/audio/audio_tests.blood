@@ -1,0 +1,22 @@
+namespace audio
+
+test "a 440 Hz tone is mixed at the right pitch and loudness" {
+    provide { MiniAudio } {
+        let .Some(tone) = play_tone(440.0, 1.0, false) else { assert false; return }
+        let out: Vec<f32> = []
+        for _ in 0..19200 { out.push(0.0) }
+        assert MiniAudio.read(tone.engine, mut out, 9600, 0) == 0
+        let peak: f32 = 0.0
+        let crossings: u64 = 0
+        for i in 1u64..9600u64 {
+            let now = out[i * 2]
+            let before = out[(i - 1) * 2]
+            if now > peak { peak = now }
+            if before < 0.0 && now >= 0.0 { crossings += 1 }
+        }
+        // 0.2 s of 440 Hz is 88 waves.
+        assert crossings >= 86 && crossings <= 89
+        assert peak > 0.45 && peak < 0.55
+        tone.end()
+    }
+}
