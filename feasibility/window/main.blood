@@ -24,7 +24,16 @@ pub fn main() needs { std.sys.Stdio } fails { std.sys.IoError } {
         if Glfw.vulkan_supported() == 0 { say("vulkan: not on this computer")?; return }
 
         let count: u32 = 0
-        let names = Glfw.needed_extensions(mut count)
+        let needed = std.ffi.Ptr.from_raw<u64>(Glfw.needed_extensions(mut count))
+        let names = std.ffi.MutPtr.from_raw<u64>(Memory.alloc(std.ffi.CSize.from_u64(8 * (count.to_u64() + 1))))
+        defer { Memory.free(names.raw()) }
+        for i in 0..count.to_u64() { names.write_at(i, needed.read_at(i)) }
+        // macOS has Vulkan only through MoltenVK, which Vulkan hides unless a program asks for it.
+        let mac = std.os.target() is .MacOs
+        if mac {
+            names.write_at(count.to_u64(), c"VK_KHR_portability_enumeration".as_ptr())
+            count += 1
+        }
         let app = std.ffi.MutPtr.from_raw<AppInfo>(Memory.alloc(std.ffi.CSize.from_u64(48)))
         defer { Memory.free(app.raw()) }
         app.write(AppInfo {
@@ -32,8 +41,8 @@ pub fn main() needs { std.sys.Stdio } fails { std.sys.IoError } {
             engine_name: c"J Engine".as_ptr(), engine_version: 1, api: 0x0040_1000,
         })
         let info = InstanceInfo {
-            kind: 1, next: 0, flags: 0, app: app.raw(),
-            layer_count: 0, layers: 0, extension_count: count, extensions: names,
+            kind: 1, next: 0, flags: if mac { 1 } else { 0 }, app: app.raw(),
+            layer_count: 0, layers: 0, extension_count: count, extensions: names.raw(),
         }
         let instance: u64 = 0
         let made = Vulkan.create_instance(Glfw.proc_address(0, c"vkCreateInstance"), info, 0, mut instance)

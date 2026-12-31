@@ -58,8 +58,14 @@ jobs:
         if: always()
         run: |
           blood build window.main -o out/window_probe
-          if [ "$RUNNER_OS" = Linux ]; then xvfb-run -a ./out/window_probe; else ./out/window_probe; fi | tee out/window.txt
+          case "$RUNNER_OS" in
+            Linux) xvfb-run -a ./out/window_probe ;;
+            macOS) DYLD_FALLBACK_LIBRARY_PATH="$(brew --prefix)/lib" ./out/window_probe ;;
+            *) ./out/window_probe ;;
+          esac | tee out/window.txt
           grep -q "window: ok" out/window.txt
+          # The Windows machine has no graphics driver, so Vulkan is only required on the others.
+          [ "$RUNNER_OS" = Windows ] || grep -q "opens: true" out/window.txt
         working-directory: feasibility
 
   web:
