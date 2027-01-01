@@ -105,7 +105,7 @@ pub fn all_acts() -> Vec<ActInfo> {
 
     row(mut a, .NewFolder, "create_folder", "Assets", "Folder", "folder", 0, .None)
     row(mut a, .NewSceneFile, "create_scene", "Assets", "Scene", "c-scene", 0, .None)
-    row(mut a, .NewScript, "create_script", "Assets", "Blood Script", "c-script", 3, .None)
+    row(mut a, .NewScript, "create_script", "Assets", "Blood Script", "c-script", 0, .None)
     row(mut a, .NewPrefab, "create_prefab", "Assets", "Prefab", "prefab", 0, .None)
     row(mut a, .NewMaterial, "create_material", "Assets", "Material", "material", 0, .None)
     row(mut a, .NewPhysics, "create_physics_material", "Assets", "Physics Material", "c-physic", 0, .None)
@@ -154,7 +154,7 @@ pub fn all_acts() -> Vec<ActInfo> {
 
     row(mut a, .About, "about", "Help", "About J Engine", "info", 0, .None)
     row(mut a, .Manual, "manual", "Help", "J Engine Manual", "help", 0, .None)
-    row(mut a, .Scripting, "scripting_reference", "Help", "Scripting Reference", "", 3, .None)
+    row(mut a, .Scripting, "scripting_reference", "Help", "Scripting Reference", "", 0, .None)
     row(mut a, .ReportBug, "report_bug", "Help", "Report a Bug…", "bug", 0, .None)
     row(mut a, .Suggest, "suggest", "Help", "Suggest a Feature…", "", 0, .None)
     row(mut a, .CopyInfo, "copy_system_info", "Help", "Copy System Info", "copy", 0, .None)

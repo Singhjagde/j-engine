@@ -103,6 +103,9 @@ z_axis | color | #3a7af8
 selected_axis | color | #f6f232 | The part of a handle that the mouse is on.
 collider | color | #91f48b | The shapes that things bump into.
 
+# External Tools | | c-gear | The programs that J Engine works with.
+external_script_editor | text | | The program that opens scripts, such as "C:/Program Files/Microsoft VS Code/Code.exe". While it is empty, Visual Studio Code opens them when it is installed, or else the text editor of your system.
+
 # Scene View | | scene-view | How the camera of the Scene view moves.
 field_of_view | range 4 120 | 60 | How wide it sees up and down, in degrees.
 camera_easing | on | true | It starts and stops gently while you fly.

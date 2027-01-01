@@ -1,0 +1,7 @@
+{
+  "engine": "0.4.0",
+  "objects": [
+    {"id": 1, "name": "Main Camera", "tag": "MainCamera", "position": [0, 1, -10], "components": [{"component": "Camera"}]},
+    {"id": 2, "name": "End", "components": [{"component": "Ending"}]}
+  ]
+}

@@ -482,11 +482,11 @@ priv fn App.drop_on_view(mut a: App, n: u64, r: gui.Rect, f: Frame) needs { Desk
     let (x, y) = (wx - r.x, wy - r.y)
     let path = a.carry.files[0].clone()
     let kind = asset_kind(path)
-    if kind != "prefab" && kind != "material" && kind != "texture" { return }
+    if kind != "prefab" && kind != "material" && kind != "texture" && kind != "script" { return }
     let hit = a.objects_at(n, f, x, y)
     let on = if hit.is_empty() { 0 } else { hit[0] }
     if on != 0 && a.takes_file(on, path) { a.carry.fits = true; if a.carry.dropped { a.give_file(on, path) }; return }
-    if kind == "material" { return }
+    if kind == "material" || kind == "script" { return }
     a.carry.fits = true
     if !a.carry.dropped { return }
     a.last_view = n

@@ -90,7 +90,7 @@ priv fn Files.add_tree(mut f: Files, root: str, folder: str, depth: u64, files: 
 }
 
 /// Looks at the disk again.
-priv fn Files.look(mut f: Files, root: str) needs { Desk } {
+fn Files.look(mut f: Files, root: str) needs { Desk } {
     while !f.folder.is_empty() && f.folder != ASSETS && !Desk.exists(join(root, f.folder)) { f.folder = parent(f.folder) }
     if f.folder.is_empty() { f.folder = ASSETS }
     f.tree = [FileRow { path: ASSETS, name: ASSETS, folder: true, kids: true }]
@@ -123,6 +123,7 @@ fn App.look_at_files(mut a: App) needs { Desk } {
     let root = a.work.path.clone()
     a.work.files.look(root)
     a.look_at_prefabs()
+    a.look_at_scripts()
     a.work.files.next_look = a.time + 3.0
     a.ui.wake_in(3.0)
 }
@@ -565,6 +566,13 @@ fn App.asset_items(a: App) -> Vec<gui.Item<Act>> {
 fn App.new_file(mut a: App, kind: str) needs { Desk } {
     let root = a.work.path.clone()
     let folder = a.folder_here()
+    if kind == "script" {
+        // The name is a word of the language, so it holds no space.
+        let (name, n) = ("NewScript", 1u64)
+        while a.work.files.all.any({ x => stem(base_name(x)) == name }) || Desk.exists(join(root, join(folder, "$name.blood"))) { name = "NewScript$n"; n += 1 }
+        if a.write_script(folder, name) is .Some(path) { a.show_file(path); a.start_file_name(path) }
+        return
+    }
     let (name, end) = match kind { "folder" => ("New Folder", ""), "scene" => ("New Scene", SCENE_END), "physics" => ("New Physics Material", ".physics"), "prefab" => ("New Prefab", PREFAB_END), _ => ("New Material", ".mat") }
     let path = a.free_path(folder, name, end)
     let done = try {
@@ -604,11 +612,13 @@ priv fn App.end_file_name(mut a: App) needs { Desk } {
     a.ui.again = true
     if from.is_empty() || name.is_empty() || name == stem(base_name(from)) { return }
     let end = ending(from)
-    let full = if end.is_empty() { name } else { "$name.$end" }
-    let problem = name_problem(full)
+    let script = asset_kind(from) == "script"
+    if script { name = script_name(name) }
+    let full = if end.is_empty() { name.clone() } else { "$name.$end" }
+    let problem = if script { script_name_problem(name) } else { name_problem(full) }
     if !problem.is_empty() { a.say(.Warning, problem); return }
     let to = join(parent(from), full)
-    if a.move_file(from, to) { a.choose_files([to]) }
+    if a.move_file(from, to) { a.choose_files([to.clone()]); if script { a.script_renamed(from, to) } }
     a.work.files.next_look = 0.0
 }
 
@@ -617,7 +627,7 @@ fn App.open_file(mut a: App, path: str) needs { Desk } {
     match asset_kind(path) {
         "scene" => a.leave_scene(.OpenScene(path.clone()))
         "prefab" => a.open_prefab(path)
-        "script" | "shader" => a.tell(.Message, "The script editor is not built yet: it comes in stage 3 (${stage_name(3)}).")
+        "script" | "shader" | "text" => a.edit_script(path, 1)
         "other" => { if (try Desk.list(join(a.work.path, path))) is .Ok(_) { a.go_to_folder(path) } else if !a.web { Desk.show(join(a.work.path, path)) } }
         _ => { a.choose_files([path.clone()]); a.open_win(.Inspector) }
     }

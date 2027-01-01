@@ -1,0 +1,13 @@
+namespace game
+
+/// Something to collect.
+pub struct Coin {
+    worth: u64 = 1
+}
+
+pub fn Coin.on_trigger_enter(mut me: Coin, mut g: play.Game, other: play.GameObject) {
+    g.send_message("collect", .Number(me.worth.to_f64()), other)
+    g.destroy()
+}
+
+pub fn Coin.on_destroy(mut me: Coin, mut g: play.Game) { g.log("The coin is gone") }

@@ -101,6 +101,11 @@ pub layer Files(): editor.Desk needs { std.sys.Fs, std.sys.Env, std.sys.Process,
             fail editor.Trouble { why: "$path could not be moved to the recycle bin.$hint" }
         }
     }
+    fn erase(path: str) fails { editor.Trouble } {
+        let why = editor.erase_problem(path)
+        if !why.is_empty() { fail editor.Trouble { why } }
+        std.sys.Fs.remove(path) catch { e => fail trouble(e, path, "deleted") }
+    }
     fn places() -> Vec<(str, str)> {
         let out: Vec<(str, str)> = []
         if std.os.target() is .Windows {

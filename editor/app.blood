@@ -73,6 +73,7 @@ pub struct App {
     game: GameView = GameView {}
     /// The game that runs in play mode.
     run: play.Game
+    runner: Runner = Runner {}
     /// The area of the Game view, for its shape.
     game_id: u64 = 0
     tree: Tree = Tree {}
@@ -86,6 +87,9 @@ pub struct App {
     pick: Pick = Pick {}
     pages: Pages = Pages {}
 
+    /// The scripts of the project, and the engine's own code that their program needs: names and texts.
+    scripts: Scripts = Scripts {}
+    sources: Vec<(str, str)> = []
     log: Log = Log {}
     front: Front = .Nothing
     /// The front dialog opened in this frame, so its first field takes the keyboard.
@@ -151,6 +155,7 @@ pub fn App.open(p: pack.Pack, host: Host) -> App needs { Desk } fails { gui.Miss
         ui: move ui, home: host.home.clone(), renderer: host.renderer.clone(), card: host.card.clone(), system: host.system.clone(), web: host.web
         prefs: Book.read(PREFERENCES), acts: all_acts(), kinds: kinds.clone(), layout: Layout.named("Default"), layout_else: Layout.named("Small")
         work: Work { project: Book.read(PROJECT_SETTINGS) }, doc: move doc, run: play.Game.new(kinds, play.Rules {}), draw: move draw, views: [View {} for _ in 0..4], ui_shader: shader.to_vec(), licenses: Licenses.read(p)
+        sources: [(name[4..name.len()].clone(), std.text.from_utf8_lossy(p.get(name) ?? [])) for name in p.names("src/")]
     }
     let (now, ahead) = Desk.now()
     a.now = now
@@ -219,6 +224,8 @@ pub fn App.frame(mut a: App, mut g: gfx.Gpu, events: [gui.Event], time: f64, wid
     a.log.now = now + ahead
     for e in events { if e == gui.Event.Focus(true) { a.look_again = true } }
     a.pace.take(step)
+    a.make_scripts()
+    a.game_input(events)
     a.play_on(step)
     for v in mut a.views { v.shown = false }
     let used = 0u64
@@ -438,6 +445,12 @@ priv fn App.save_soon(mut a: App) needs { Desk } {
 
 /// Writes the open project, and the editor's settings, shortcuts and layouts. One of them still
 /// gets saved when the other cannot. Scenes are saved by people themselves.
+/// The last thing before the program ends.
+pub fn App.close(mut a: App) needs { Desk } {
+    a.save_all()
+    if a.scripts.compiler != 0 { Desk.stop(a.scripts.compiler); a.scripts.compiler = 0 }
+    if a.runner.id != 0 { Desk.stop(a.runner.id); a.runner.id = 0 }
+}
 pub fn App.save_all(mut a: App) needs { Desk } {
     a.save_at = 0.0
     if !a.work.path.is_empty() {

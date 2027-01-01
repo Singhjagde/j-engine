@@ -51,9 +51,10 @@ test "a script is read as a component with fields and functions" {
 }
 
 test "what is wrong with a script is said before the compiler sees it" {
-    let text = "namespace player\npub struct A {\n    x: f64\n    y: play.GameObject\n}\npriv fn A.update(mut me: A, mut g: play.Game) {}\npub fn A.start(mut me: A, n: f64) -> bool { true }\n"
+    let text = "namespace player\npub struct A {\n    x: f64\n    y: play.GameObject\n    z: Map<str, f64>\n}\npriv fn A.update(mut me: A, mut g: play.Game) {}\npub fn A.start(mut me: A, n: f64) -> bool { true }\n"
     let .Some(s) = Script.read("A", text) else { assert false; return }
-    assert std.text.join(["${p.line} ${p.text}" for p in s.problems], "\n") == "1 A script starts with `namespace game`.\n3 The field x needs a start value: x: f64 = 0.0\n4 The field y needs a start value: y: play.GameObject = play.NONE\n6 A.update is `priv`, so the engine cannot call it. Write `pub fn`.\n7 A.start wants a f64, which the engine does not give it. It gives play.Game, Scripts, and after a collision play.Collision or play.GameObject.\n7 A.start is called by the engine, so it cannot return or fail with anything."
+    assert std.text.join(["${p.line} ${p.text}" for p in s.problems], "\n") == "1 A script starts with `namespace game`.\n5 The field z needs a start value: z: Map<str, f64> = ...\n7 A.update is `priv`, so the engine cannot call it. Write `pub fn`.\n8 A.start wants a f64, which the engine does not give it. It gives play.Game, Scripts, and after a collision play.Collision or play.GameObject.\n8 A.start is called by the engine, so it cannot return or fail with anything."
+    assert glue([s]).contains(".Make => { let x = A { x: 0.0, y: play.NONE };")
     assert Script.read("B", text).is_none()
     assert Script.read("New", new_script("New")).is_some()
 }

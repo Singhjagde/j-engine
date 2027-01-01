@@ -101,7 +101,7 @@ fn App.redo(mut a: App) {
     a.doc.chosen = a.doc.history.redo(mut a.doc.scene)
     a.after_undo()
 }
-fn App.after_undo(mut a: App) { a.restore_files(); a.doc.mend(); for id in a.doc.chosen.clone() { a.doc.reveal(id) }; if !a.doc.chosen.is_empty() { a.work.files.chosen = [] }; a.ui.again = true }
+fn App.after_undo(mut a: App) { a.renew_scripts(); a.restore_files(); a.doc.mend(); for id in a.doc.chosen.clone() { a.doc.reveal(id) }; if !a.doc.chosen.is_empty() { a.work.files.chosen = [] }; a.ui.again = true }
 
 /// Puts materials back that an undo or redo changed.
 priv fn App.restore_files(mut a: App) {

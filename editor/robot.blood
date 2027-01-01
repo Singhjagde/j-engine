@@ -14,12 +14,14 @@ hold KEYS SECONDS  keep a key down
 wait SECONDS
 see WORDS          wait until the words are on the screen
 gone WORDS         wait until the words are no longer on the screen
+ready              wait until the scripts of the project are compiled
 size WIDTH HEIGHT  make the window this big, in points
 shot FILE          save a picture of the window as a .png file
+log                print what stands in the Console
 PLACE is words on the screen in quotes, such as "New Project" (add 2 for the second from the front),
 a button's hint, or two numbers: points from the left and from the top.
 A step waits up to 5 seconds for its words to show with nothing in front of them, then the work stops
-with an error."#
+with an error. The time that scripts take to compile does not count."#
 
 /// How long a step waits for its words, in seconds.
 priv const PATIENCE: f64 = 5.0
@@ -41,6 +43,8 @@ pub struct Robot {
     picture_file: str = ""
     /// The size the window should get, in points.
     size: Option<(f32, f32)> = .None
+    /// What the robot wants to tell the one who wrote the steps.
+    words: str = ""
     /// Why the robot stopped early.
     trouble: str = ""
 }
@@ -60,7 +64,7 @@ pub fn Robot.act(mut r: Robot, mut a: App, time: f64) -> Vec<gui.Event> {
     let why = try { r.start(mut a, step, time)?; "" } catch {
         Trouble { why } => why
         Missing { why } => {
-            if r.give_up == 0.0 { r.give_up = time + PATIENCE }
+            if r.give_up == 0.0 || a.is_compiling() { r.give_up = time + PATIENCE }
             if time < r.give_up { return [] }
             why
         }
@@ -125,6 +129,7 @@ priv fn Robot.start(mut r: Robot, mut a: App, step: str, time: f64) fails { Trou
         "wait" => { let (seconds, _) = number(rest)?; r.until = time + seconds }
         "see" => { let (text, _) = quoted(rest); if !a.ui.shows(text) { fail Missing { why: "these words are not on the screen" } } }
         "gone" => { let (text, _) = quoted(rest); if a.ui.shows(text) { fail Missing { why: "these words are still on the screen" } } }
+        "ready" => { if a.is_compiling() { fail Missing { why: "the scripts are not compiled yet" } } }
         "size" => {
             if a.web { fail stop("a page cannot change the size of its window") }
             let (w, more) = number(rest)?
@@ -132,6 +137,7 @@ priv fn Robot.start(mut r: Robot, mut a: App, step: str, time: f64) fails { Trou
             r.size = .Some((w.to_f32(), h.to_f32()))
         }
         "shot" => { let (file, _) = quoted(rest); r.picture_file = file; a.shot = true }
+        "log" => { for l in a.log.lines { r.words.push("${match l.kind { .Message => "", .Warning => "Warning: ", .Error => "Error: " }}${l.text}${if l.count > 1 { " (${l.count} times)" } else { "" }}\n") } }
         _ => fail stop("there is no such step. The steps are:\n$STEPS")
     }
 }

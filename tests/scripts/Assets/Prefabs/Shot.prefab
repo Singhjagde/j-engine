@@ -1,0 +1,6 @@
+{
+  "engine": "0.4.0",
+  "objects": [
+    {"id": 1, "name": "Shot", "scale": [0.3, 0.3, 0.3], "components": [{"component": "MeshFilter", "mesh": "Sphere"}, {"component": "MeshRenderer"}, {"component": "SphereCollider"}, {"component": "Rigidbody"}]}
+  ]
+}

@@ -300,7 +300,7 @@ priv fn App.drop_on_tree(mut a: App, s: Spot, objects: Vec<u64>) needs { Desk } 
         for path in a.carry.files.clone() { let _ = a.place_prefab(path, s.parent, if s.parent == 0 { .Some(a.place_for_new()) } else { .None }) }
         return
     }
-    // A material on an object paints it.
+    // A material on an object paints it, and a script becomes a component of it.
     if a.carry.files.len() == 1 && s.onto {
         let path = a.carry.files[0].clone()
         if a.takes_file(s.parent, path) { a.carry.fits = true; if a.carry.dropped { a.give_file(s.parent, path) } }
@@ -312,9 +312,10 @@ fn App.carries_prefabs(a: App) -> bool { !a.carry.files.is_empty() && !a.carry.f
 /// Whether a file of the project can be dropped on an object, such as a material.
 fn App.takes_file(a: App, id: u64, path: str) -> bool {
     let o = a.doc.scene.copy_of(id)
-    match asset_kind(path) { "material" => o.part(a.kinds.find("MeshRenderer") ?? 0).is_some(), "texture" => o.part(a.kinds.find("SpriteRenderer") ?? 0).is_some(), _ => false }
+    match asset_kind(path) { "script" => true, "material" => o.part(a.kinds.find("MeshRenderer") ?? 0).is_some(), "texture" => o.part(a.kinds.find("SpriteRenderer") ?? 0).is_some(), _ => false }
 }
 fn App.give_file(mut a: App, id: u64, path: str) {
+    if asset_kind(path) == "script" { a.add_script([id], path); return }
     let material = asset_kind(path) == "material"
     let kind = a.kinds.find(if material { "MeshRenderer" } else { "SpriteRenderer" }) ?? 0
     let o = a.doc.scene.copy_of(id)

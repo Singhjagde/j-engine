@@ -58,6 +58,12 @@ pub layer Files(files: u64): editor.Desk needs { Page } {
         std.hot.with_box_mut<editor.Memory, Result<(), editor.Trouble>>(files) { mut m => try m.remove(path) }?
         for p in old { Page.forget(p) }
     }
+    fn erase(path: str) fails { editor.Trouble } {
+        let why = editor.erase_problem(path)
+        if !why.is_empty() { fail editor.Trouble { why } }
+        std.hot.with_box_mut<editor.Memory, Result<(), editor.Trouble>>(files) { mut m => try m.remove(path) }?
+        Page.forget(path)
+    }
     fn places() -> Vec<(str, str)> { [("Home", "/home")] }
     fn show(path: str) {}
     fn open_page(url: str) { if url.starts_with("https://") { Page.open_page(url) } }

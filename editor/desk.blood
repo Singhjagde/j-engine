@@ -24,6 +24,8 @@ pub service Desk {
     fn rename(from: str, to: str) fails { Trouble }
     /// Moves a file or folder to the recycle bin where there is one.
     fn trash(path: str) fails { Trouble }
+    /// Deletes a file for good. Only files that the editor made for itself, in a `.jengine` folder.
+    fn erase(path: str) fails { Trouble }
     /// Folders where people keep things, with their names: home, documents and drives.
     fn places() -> Vec<(str, str)>
     /// Shows a file or folder in the system's file manager.
@@ -155,6 +157,11 @@ pub fn desk_problem(folder: str) -> str needs { Desk } {
         if read_text(small)? == "small" && ((try Desk.rename(small, big)) is .Ok(_) || read_text(big)? != "big") { return "Renaming replaces a file whose name has other capital letters." }
         Desk.rename(join(folder, "a"), join(folder, "z"))?
         if Desk.exists(deep) || read_text(join(folder, "z/b/TWO.txt"))? != "twenty" { return "A renamed folder loses what is in it." }
+        let (own, kept) = (join(folder, ".jengine/own.txt"), join(folder, "z/b/TWO.txt"))
+        Desk.make_folder(folder_of(own))?
+        write_text(own, "1")?
+        Desk.erase(own)?
+        if Desk.exists(own) || (try Desk.erase(own)) is .Ok(_) || (try Desk.erase(folder_of(own))) is .Ok(_) || (try Desk.erase(kept)) is .Ok(_) || !Desk.exists(kept) { return "Erasing takes something else than the editor's own files." }
         // Windows needs special care for paths of more than 260 letters.
         let far = join(folder, "z")
         for i in 0u64..6u64 { far = join(far, "a folder with quite a long name, number $i, and more") }
@@ -164,6 +171,9 @@ pub fn desk_problem(folder: str) -> str needs { Desk } {
         ""
     } catch { Trouble { why } => why }
 }
+
+/// Why a file is not one that the editor may delete for good, or nothing.
+pub fn erase_problem(path: str) -> str { if path.contains("/.jengine/") && !path.contains("/../") { "" } else { "$path does not belong to the editor, so it is not deleted." } }
 
 /// Files that live only in memory: for tests, and for the browser, whose page keeps a copy.
 pub struct Memory { files: Map<str, Vec<u8>> = Map.new(), folders: Map<str, bool> = Map.new(), times: Map<str, i64> = Map.new() }
@@ -238,6 +248,7 @@ pub layer Desk.InMemory(): Desk {
     fn make_folder(path: str) fails { Trouble } { let _ = m.with_mutex({ mut x => x.make_folder(path)? }) }
     fn rename(from: str, to: str) fails { Trouble } { m.with_mutex({ mut x => x.rename(from, to)? }) }
     fn trash(path: str) fails { Trouble } { m.with_mutex({ mut x => x.remove(path)? }) }
+    fn erase(path: str) fails { Trouble } { let why = erase_problem(path); if !why.is_empty() { fail Trouble { why } }; m.with_mutex({ mut x => x.remove(path)? }) }
     fn places() -> Vec<(str, str)> { [("Home", "/home")] }
     fn show(path: str) {}
     fn open_page(url: str) {}

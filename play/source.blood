@@ -21,6 +21,8 @@ pub struct Script {
     abilities: Vec<Ability> = []
     /// Kinds of values that the file itself declares, for fields that are one of a few words.
     picks: Vec<(str, Vec<str>)> = []
+    /// The fields without a start value, each with an empty one.
+    unset: Vec<str> = []
     problems: Vec<Problem> = []
 }
 
@@ -191,7 +193,11 @@ priv fn Script.read_fields(mut s: Script, text: str, code: Vec<u8>, from: u64, e
         }
         i = stop + 1
         let type = text[type_from..if equals > 0 { equals } else { stop }].trim().clone()
-        if equals == 0 && !type.is_empty() { s.problems.push(Problem { line: line_of(text, start), text: "The field $key needs a start value: $key: $type = ${sample_of(type)}" }) }
+        if equals == 0 && !type.is_empty() {
+            // The engine gives simple fields an empty value. It cannot know one for types of the script.
+            let empty = if s.picks.find_index({ p => p.0 == type }) is .Some(i) { ".${s.picks[i].1[0]}" } else { sample_of(type) }
+            if empty == "..." { s.problems.push(Problem { line: line_of(text, start), text: "The field $key needs a start value: $key: $type = ..." }) } else { s.unset.push("$key: $empty") }
+        }
         let last = stop
         if equals > 0 { for k in equals..stop { if code[k] == 1 { last = k; break } } }
         let value = if equals > 0 { text[equals + 1..last].clone() } else { "" }
@@ -305,8 +311,11 @@ fn snake(name: str) -> str {
     out
 }
 
+/// The code that makes a script with the start values of its fields.
+priv fn Script.blank(s: Script) -> str { if s.unset.is_empty() { "${s.name} {}" } else { "${s.name} { ${std.text.join(s.unset, ", ")} }" } }
+
 /// The code that calls one function of a script. `None` when the engine cannot give what it wants.
-priv fn Ability.code(a: Ability, script: str, all: str, call: Option<What>) -> Option<str> {
+priv fn Ability.code(a: Ability, blank: str, all: str, call: Option<What>) -> Option<str> {
     let (before, args, apart) = ("", Vec<str>.new(), false)
     for i in 0..a.args.len() {
         let free = if a.args[i].free { "mut " } else { "" }
@@ -325,7 +334,7 @@ priv fn Ability.code(a: Ability, script: str, all: str, call: Option<What>) -> O
     }
     let list = std.text.join(args, ", ")
     // A script that can reach all the others stands beside them while it runs.
-    .Some(if apart { "{ ${before}let me = std.mem.replace(mut s.$all[c.slot], $script {}); me.${a.name}($list); s.$all[c.slot] = me }" } else if before.is_empty() { "s.$all[c.slot].${a.name}($list)" } else { "{ ${before}s.$all[c.slot].${a.name}($list) }" })
+    .Some(if apart { "{ ${before}let me = std.mem.replace(mut s.$all[c.slot], $blank); me.${a.name}($list); s.$all[c.slot] = me }" } else if before.is_empty() { "s.$all[c.slot].${a.name}($list)" } else { "{ ${before}s.$all[c.slot].${a.name}($list) }" })
 }
 
 /// Writes the code that holds every script of a project and passes on the calls of the engine.
@@ -343,15 +352,15 @@ pub fn glue(list: Vec<Script>) -> str {
     out.push("    ]\n}\n\npub fn Scripts.answer(mut s: Scripts, mut g: play.Game, c: play.Call) {\n    match c.type {\n")
     for n in 0..list.len() {
         let s = list[n]
-        let all = "all_${snake(s.name)}"
+        let (all, blank) = ("all_${snake(s.name)}", s.blank())
         out.push("        $n => match c.what {\n")
-        out.push("            .Make => { let x = ${s.name} {}; take_$all(mut x, g, c); if c.slot < s.$all.len() { s.$all[c.slot] = x } else { s.$all.push(x) } }\n")
+        out.push("            .Make => { let x = $blank; take_$all(mut x, g, c); if c.slot < s.$all.len() { s.$all[c.slot] = x } else { s.$all.push(x) } }\n")
         out.push("            .Take => take_$all(mut s.$all[c.slot], g, c)\n            .Show => show_$all(s.$all[c.slot], mut g, c)\n")
         let named = ""
         for a in s.abilities {
             if call_of(a.name) is .Some(w) {
-                if a.code(s.name, all, .Some(w)) is .Some(code) { for x in call_list() { if x.2 == w { out.push("            .${x.1} => $code\n") } } }
-            } else if !a.answers { if a.code(s.name, all, .None) is .Some(code) { named.push("                \"${a.name}\" => $code\n") } }
+                if a.code(blank, all, .Some(w)) is .Some(code) { for x in call_list() { if x.2 == w { out.push("            .${x.1} => $code\n") } } }
+            } else if !a.answers { if a.code(blank, all, .None) is .Some(code) { named.push("                \"${a.name}\" => $code\n") } }
         }
         if !named.is_empty() { out.push("            .Invoke => match g.name_called() {\n${named}                _ => {}\n            }\n") }
         out.push("            _ => {}\n        }\n")

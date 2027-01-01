@@ -1,0 +1,13 @@
+{
+  "engine": "0.4.0",
+  "objects": [
+    {"id": 1, "name": "Main Camera", "tag": "MainCamera", "position": [0, 4, -12], "rotation": [12, 0, 0], "components": [{"component": "Camera"}, {"component": "AudioListener"}]},
+    {"id": 2, "name": "Directional Light", "rotation": [50, -30, 0], "components": [{"component": "Light", "type": "Directional"}]},
+    {"id": 3, "name": "Ground", "scale": [4, 1, 4], "components": [{"component": "MeshFilter", "mesh": "Plane"}, {"component": "MeshRenderer"}, {"component": "MeshCollider"}]},
+    {"id": 4, "name": "Player", "position": [0, 0.5, 0], "components": [
+      {"component": "MeshFilter", "mesh": "Cube"}, {"component": "MeshRenderer"}, {"component": "BoxCollider"}, {"component": "Rigidbody"}
+      , {"component": "Player", "speed": 4, "shot": "Assets/Prefabs/Shot.prefab"}
+    ]},
+    {"id": 5, "name": "Coin", "tag": "Finish", "position": [3, 0.5, 0], "components": [{"component": "MeshFilter", "mesh": "Sphere"}, {"component": "MeshRenderer"}, {"component": "SphereCollider", "is_trigger": true}, {"component": "Coin", "worth": 5}]}
+  ]
+}

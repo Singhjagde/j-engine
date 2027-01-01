@@ -199,18 +199,23 @@ needs { editor.Desk, glfw.Glfw, gfx.vulkan.Vk, std.Unsafe, std.sys.Fs, std.sys.C
         let time = n.to_f64() / 60.0
         let (w, h) = d.hidden_size
         let _ = d.frame(events, time, (w * d.hidden_scale).to_u32(), (h * d.hidden_scale).to_u32(), d.hidden_scale)
-        n += 1
+        // A compiler takes real time, which the clock of the steps does not count.
+        if d.app.is_compiling() { std.sys.Clock.sleep(std.time.millis(5)) } else { n += 1 }
         if !d.stopped.is_empty() || d.app.quit || d.robot.is_done(time) { break }
         events = d.robot.act(mut d.app, time)
+        d.pass_words()
         if d.robot.size is .Some(s) { d.hidden_size = s }
     }
-    d.app.save_all()
+    d.app.close()
     if !d.robot.trouble.is_empty() { std.sys.Stdio.eprintln(d.robot.trouble); d.code = 1 }
     d.card.close()
     glfw.Glfw.terminate()
     if !d.stopped.is_empty() { fail Stop { why: d.stopped.clone() } }
     d.code
 }
+
+/// Prints what the robot has to tell.
+priv fn Desktop.pass_words(mut d: Desktop) needs { std.sys.Stdio } { if !d.robot.words.is_empty() { let _ = try std.sys.Stdio.write_out(d.robot.words); d.robot.words = "" } }
 
 /// One turn of the window's work: takes what happened, draws, and does what the editor asks for.
 /// Returns how long the window may sleep, or a negative number when it is time to close.
@@ -228,6 +233,7 @@ needs { editor.Desk, glfw.Glfw, gfx.vulkan.Vk, std.Unsafe, std.sys.Fs, std.sys.C
     if pw <= 0 || ph <= 0 { return 0.2 }
     if !resizing && !d.robot.is_done(time) {
         for e in move d.robot.act(mut d.app, time) { events.push(move e) }
+        d.pass_words()
         if d.robot.size is .Some(s) { glfw.Glfw.set_size(w, s.0.to_i32(), s.1.to_i32()) }
         if d.robot.is_done(time) && !d.robot.trouble.is_empty() { d.app.say(.Error, d.robot.trouble); std.sys.Stdio.eprintln(d.robot.trouble) }
     }
@@ -326,7 +332,7 @@ needs { editor.Desk, glfw.Glfw, gfx.vulkan.Vk, std.Unsafe, Callbacks, std.sys.Fs
 }
 
 priv fn Desktop.finish(mut d: Desktop) needs { editor.Desk, glfw.Glfw, gfx.vulkan.Vk, std.Unsafe } {
-    d.app.save_all()
+    d.app.close()
     let _ = try editor.write_text(editor.join(d.home, "window.json"), std.json.encode(d.place))
     d.card.close()
     if !d.robot.trouble.is_empty() { d.code = 1 }

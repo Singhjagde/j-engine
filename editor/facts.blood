@@ -33,6 +33,7 @@ fn App.show_asset(mut a: App, path: str) needs { Desk } {
         if a.stage.assets.contains_str(path) { a.asset_fields(path) } else { a.ui.group(w: gui.GROW, pad: gui.edges(8.0)); a.ui.help_box("This file cannot be read. The Console says what is wrong with it.", .Error); a.ui.close() }
     }
     if kind == "texture" { a.show_texture(full) }
+    if kind == "script" { a.script_facts(path) }
     if kind == "text" || kind == "scene" || kind == "script" || kind == "shader" || kind == "other" && !folder { a.show_start_of(full) }
     a.ui.group(dir: .Column, w: gui.GROW, pad: gui.Edges { l: 18.0, t: 6.0, r: 6.0 }, gap: 2.0)
     let (size, changed) = Desk.info(full)

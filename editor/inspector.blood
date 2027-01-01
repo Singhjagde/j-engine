@@ -17,6 +17,9 @@ struct Inspect {
     group: str = ""
     at: u64 = 0
     fresh: bool = false
+    /// The name of a new script.
+    script: str = ""
+    fresh_name: bool = false
     /// A copied component: its kind and its values.
     copied: Option<scene.Part> = .None
     /// The object whose menu is open, and which of its components: 1000 stands for the Transform.
@@ -199,15 +202,15 @@ fn App.around(a: App, off: bool) -> Around {
     Around { layers: layers_of(a.work.project), files: a.carry.files.clone(), objects: a.carry.objects.clone(), dropped: a.carry.dropped, off }
 }
 
-priv fn App.show_part(mut a: App, objects: Vec<u64>, active: u64, i: u64) {
+priv fn App.show_part(mut a: App, objects: Vec<u64>, active: u64, i: u64) needs { Desk } {
     let o = a.doc.scene.copy_of(active)
     if i >= o.parts.len() { return }
     let p = o.parts[i].clone()
     if p.kind == 0 {
         // Written by a newer engine, or by a script that is gone.
-        let e = a.part_head("part $i", "${p.name} (unknown)", "warning", .None, "This version of the engine does not know this component. It stays in the file as it is.")
+        let e = a.part_head("part $i", "${scene.name_words(p.name)} (missing)", "warning", .None, "Neither the engine nor a script of this project has this component. It stays in the file as it is.")
         if e.menu { a.look.menu_of = active; a.look.menu_part = i; let (x, y) = a.ui.mouse(); let m = a.ui.key("part menu"); a.ui.show_popup(m, x, y) }
-        if e.open { a.ui.group(w: gui.GROW, pad: gui.edges(6.0)); a.ui.help_box("This version of J Engine does not know \"${p.name}\". It is kept in the scene file.", .Warning); a.ui.close() }
+        if e.open { a.ui.group(w: gui.GROW, pad: gui.edges(6.0)); a.ui.help_box("The script \"${p.name}\" cannot be found. Make sure that there is a file ${p.name}.blood with `pub struct ${p.name}` in it, and that the Console shows no errors. What the component holds is kept.", .Warning); a.ui.close() }
         return
     }
     let n = rank_of(o, i)
@@ -223,6 +226,7 @@ priv fn App.show_part(mut a: App, objects: Vec<u64>, active: u64, i: u64) {
     if !e.open { return }
     if kind.stage > 0 { a.ui.group(w: gui.GROW, pad: gui.edges(6.0)); a.ui.help_box("This works from stage ${kind.stage} on (${stage_name(kind.stage)}). Until then it is kept with the scene.", .Info); a.ui.close() }
     a.ui.open(a.ui.key("fields $i"), dir: .Column, w: gui.GROW, gap: 2.0, pad: gui.Edges { l: 18.0, t: 4.0, r: 6.0, b: 7.0 })
+    if kind.script { a.script_line(kind.name) }
     let now = p.clone()
     let from: Option<scene.Part> = if a.doc.scene.source(active, a.shelf) is .Some(x) { o.source_part(x, i) } else { .None }
     let around = Around { from, ..a.around(false) }
@@ -453,7 +457,7 @@ fn App.change_asset(mut a: App, path: str, part: scene.Part, name: str) {
 }
 
 /// The button that opens the list of components.
-priv fn App.add_button(mut a: App, objects: Vec<u64>, area: u64) {
+priv fn App.add_button(mut a: App, objects: Vec<u64>, area: u64) needs { Desk } {
     let t = a.ui.theme
     a.ui.group(w: gui.GROW, h: .Px(1.0), fill: t.heading_line)
     a.ui.close()
@@ -471,8 +475,47 @@ priv fn App.add_button(mut a: App, objects: Vec<u64>, area: u64) {
     a.add_list(menu, wide, objects)
 }
 
+priv const NEW_SCRIPT: str = "New Script"
+
+/// Asks for the name of a new script, and makes it.
+priv fn App.new_script_page(mut a: App, objects: Vec<u64>) needs { Desk } {
+    let t = a.ui.theme
+    a.ui.group(dir: .Column, w: gui.GROW, pad: gui.edges(8.0), gap: 6.0)
+    a.ui.text("Name")
+    if a.look.fresh_name { a.look.fresh_name = false; let f = a.ui.key("script name"); a.ui.focus_on(f) }
+    let e = a.ui.field("script name", mut a.look.script)
+    let name = script_name(a.look.script)
+    let why = if a.work.files.all.any({ x => asset_kind(x) == "script" && stem(base_name(x)) == name }) { "There is a script with this name already." } else { script_name_problem(name) }
+    if !why.is_empty() { a.ui.text(why, color: .Some(t.warning), wrap: true, w: gui.GROW) } else { a.ui.text("It goes into the folder $ASSETS.", color: .Some(t.text_dim), wrap: true, w: gui.GROW) }
+    a.ui.group(w: gui.GROW, x: .Middle)
+    let yes = a.ui.button("Create and Add", off: !why.is_empty())
+    a.ui.close()
+    a.ui.close()
+    if !(yes || e.entered) || !why.is_empty() { return }
+    a.ui.hide_popups()
+    a.ui.focus_off()
+    if a.write_script(ASSETS, name) is .Some(path) { a.add_script(objects, path) }
+}
+
+/// The first line of a component that is a script: the file, which a double click opens.
+priv fn App.script_line(mut a: App, name: str) needs { Desk } {
+    let t = a.ui.theme
+    let _ = a.ui.prop("Script")
+    let id = a.ui.key("script file")
+    let m = a.ui.touch(id)
+    a.ui.open(id, w: gui.GROW, h: .Px(a.ui.line_height()), gap: 4.0, y: .Middle, solid: true, pad: gui.sides(4.0, 0.0), radius: gui.corners(t.radius), border: t.field_line, fill: gui.fade(t.field, 0.5), clip: true)
+    a.ui.icon("c-script", gui.WHITE, 13.0)
+    a.ui.text(name, color: .Some(t.text_dim), w: gui.GROW)
+    a.ui.close()
+    a.ui.tip(id, "Click to find the file, double-click to open it")
+    a.ui.close()
+    let path = a.script_path(name)
+    if path.is_empty() { return }
+    if m.double { a.edit_script(path, 1) } else if m.clicked { a.ping_file(path) }
+}
+
 /// The list of components: groups first, and everything that fits while people type.
-priv fn App.add_list(mut a: App, menu: u64, wide: f32, objects: Vec<u64>) {
+priv fn App.add_list(mut a: App, menu: u64, wide: f32, objects: Vec<u64>) needs { Desk } {
     if !a.ui.popup(menu, dir: .Column, w: .Px(wide), h: .Px(320.0 * a.text_part())) { return }
     let t = a.ui.theme
     a.ui.group(w: gui.GROW, pad: gui.edges(5.0))
@@ -483,7 +526,7 @@ priv fn App.add_list(mut a: App, menu: u64, wide: f32, objects: Vec<u64>) {
     let into = a.look.search.is_empty() && a.ui.input.take_key(gui.RIGHT).is_some()
     let typed = a.ui.field("find", mut a.look.search, hint: "Search", icon: "search", clear: true)
     a.ui.close()
-    if typed.changed { a.look.at = 0 }
+    if typed.changed { a.look.at = 0; if a.look.group == NEW_SCRIPT { a.look.group = "" } }
     let groups = a.part_groups()
     let find = std.text.lower(a.look.search.trim())
     let lines: Vec<(str, Option<u64>)> = []
@@ -498,6 +541,7 @@ priv fn App.add_list(mut a: App, menu: u64, wide: f32, objects: Vec<u64>) {
     a.ui.text(head, font: .Strong, w: gui.GROW, align: .Middle)
     a.ui.close()
     if (hit.pressed || back) && !a.look.group.is_empty() { a.look.group = ""; a.look.at = 0; a.ui.again = true }
+    if a.look.group == NEW_SCRIPT { a.new_script_page(objects); a.ui.close(); return }
     if lines.len() > 0 {
         if down { a.look.at = (a.look.at + 1) % lines.len() }
         if up { a.look.at = (a.look.at + lines.len() - 1) % lines.len() }
@@ -520,10 +564,20 @@ priv fn App.add_list(mut a: App, menu: u64, wide: f32, objects: Vec<u64>) {
     a.ui.end_rows(list)
     if lines.is_empty() { a.ui.group(w: gui.GROW, pad: gui.edges(8.0)); a.ui.text("No component has this name.", color: .Some(t.text_dim), wrap: true, w: gui.GROW); a.ui.close() }
     a.ui.rule()
-    let script = a.ui.row(a.ui.key("new script"), "New Script", icon: "c-script", plain: true, left: 8.0, height: row, dim: true)
+    let script = a.ui.row(a.ui.key("new script"), "New Script", icon: "c-script", plain: true, left: 8.0, height: row)
+    a.ui.icon("fold-shut", t.text_dim, 9.0)
     a.ui.close()
-    a.ui.tip(a.ui.key("new script"), later(3))
-    let _ = script
+    a.ui.tip(a.ui.key("new script"), "Make a script and put it on the object")
+    if script.clicked {
+        // What people looked for and did not find is most likely the name of the new one.
+        let wish = script_name(a.look.search)
+        a.look.script = if script_name_problem(wish).is_empty() { wish } else { "NewScript" }
+        a.look.search = ""
+        a.look.group = NEW_SCRIPT
+        a.look.fresh_name = true
+        a.ui.focus_off()
+        a.ui.again = true
+    }
     a.ui.close()
     if chosen is .Some(v) {
         let (name, kind) = lines[v].clone()
