@@ -33,7 +33,7 @@ fn App.sort_projects(mut a: App) {
     a.projects.sort_by_key({ p => if p.star { 0u8 } else { 1u8 } })
 }
 
-fn App.save_list(mut a: App) needs { Desk } { if (try save_projects(a.home, a.projects)) is .Err(e) { a.say(.Error, "The list of projects could not be saved: ${e.why}") } }
+fn App.save_list(mut a: App) needs { Desk } { if a.guest { return }; if (try save_projects(a.home, a.projects)) is .Err(e) { a.say(.Error, "The list of projects could not be saved: ${e.why}") } }
 
 fn App.add_project(mut a: App, path: str) needs { Desk } {
     let p = clean_path(path)

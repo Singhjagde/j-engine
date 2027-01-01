@@ -22,6 +22,12 @@ struct GameView {
     way: u64 = 0
     /// The Game view was made large by Play, so Stop makes it small again.
     grew: bool = false
+    /// Where the picture of the game is in the window, in points.
+    picture: gui.Rect = gui.Rect {}
+    /// People took the mouse back from a game that had locked it.
+    freed: bool = false
+    /// The name of the scene that a script changed to.
+    scene: str = ""
     /// The tab that was in front of the Game view before Play. It comes back when the game ends.
     covered: Option<Tab> = .None
     screens: Vec<render.Screen> = []
@@ -37,7 +43,7 @@ priv fn aspects() -> Vec<(str, u32, u32)> {
     [("Free Aspect", 0u32, 0u32), ("16:9 Aspect", 16, 9), ("16:10 Aspect", 16, 10), ("4:3 Aspect", 4, 3), ("9:16 Portrait", 9, 16), ("Full HD (1920x1080)", 1920, 1080), ("WXGA (1366x768)", 1366, 768), ("QHD (2560x1440)", 2560, 1440), ("4K UHD (3840x2160)", 3840, 2160), ("Phone Portrait (1080x2340)", 1080, 2340)]
 }
 
-fn App.playing(a: App) -> bool { a.game.playing }
+pub fn App.playing(a: App) -> bool { a.game.playing }
 
 /// How wide the picture of the game is for its height.
 fn App.game_wide(a: App) -> f32 {
@@ -47,14 +53,24 @@ fn App.game_wide(a: App) -> f32 {
     if r.w > 10.0 && r.h > 10.0 { r.w / r.h } else { 16.0 / 9.0 }
 }
 
+/// Somebody pressed Play. The game starts as soon as its scripts are ready.
 fn App.start_playing(mut a: App) needs { Desk } {
     if a.playing() { return }
+    // Scripts that were saved a moment ago belong to the game.
+    a.look_at_scripts()
+    a.scripts.play = true
+    a.make_scripts()
+}
+
+fn App.start_game(mut a: App) needs { Desk } {
     a.leave_prefabs()
     a.doc.commit()
     a.save_assets()
     if a.log.clear_on_play { a.log.clear() }
     a.game.before = .Some(Before { scene: a.doc.scene.clone(), chosen: a.doc.chosen.clone() })
     a.game.playing = true
+    a.game.freed = false
+    a.game.scene = ""
     a.begin_play()
     if a.game.way < 2 {
         a.game.covered = if a.layout.find_win(.Game) is .Some(at) { let n = a.layout.nodes[at.0]; if n.front != at.1 && n.front < n.tabs.len() { .Some(n.tabs[n.front]) } else { .None } } else { .None }
@@ -65,7 +81,8 @@ fn App.start_playing(mut a: App) needs { Desk } {
 }
 
 /// Ends the game. Everything that it changed in the scene is taken back.
-fn App.stop_playing(mut a: App) {
+fn App.stop_playing(mut a: App) needs { Desk } {
+    a.scripts.play = false
     if !a.playing() { return }
     a.game.playing = false
     a.game.paused = false
@@ -105,6 +122,9 @@ fn App.show_game(mut a: App, mut g: gfx.Gpu) {
         // Pixels: of the chosen size, or as many as there are on the screen.
         let (pw, ph) = if fh >= 100 { (fw, fh) } else { (std.num.max(std.f32.round(w * a.ui.scale / zoom).to_u32(), 1), std.num.max(std.f32.round(h * a.ui.scale / zoom).to_u32(), 1)) }
         let (x, y) = (std.f32.round((r.w - w) * 0.5), std.f32.round((r.h - h) * 0.5))
+        a.game.picture = gui.Rect { x: r.x + x, y: r.y + y, w, h }
+        a.run.wide = pw.to_f64()
+        a.run.high = ph.to_f64()
         let shots = show.cameras(a.doc.scene, a.kinds)
         for i in 0..shots.len() {
             let s = shots[i]
@@ -122,6 +142,7 @@ fn App.show_game(mut a: App, mut g: gfx.Gpu) {
         }
         if a.game.stats { a.game_stats(pw, ph) }
     }
+    if a.mouse_is_locked() { a.ui.cursor = .Hidden }
     a.ui.close()
 }
 

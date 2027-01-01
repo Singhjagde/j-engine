@@ -351,7 +351,7 @@ pub fn file_kind(name: str) -> str {
     while at > 0 && name.byte(at - 1) != '.' && name.byte(at - 1) != '/' { at -= 1 }
     if at < 2 || name.byte(at - 1) != '.' { return "other" }
     match std.text.ascii_lower_str(name[at..name.len()].clone()) {
-        "scene" => "scene", "prefab" => "prefab", "mat" => "material", "physics" => "physics", "blood" => "script", "wgsl" => "shader", "anim" => "animation"
+        "scene" => "scene", "prefab" => "prefab", "mat" => "material", "physics" => "physics", "blood" => "script", "wgsl" => "shader", "anim" => "animation", "asset" => "data"
         "png" | "jpg" | "jpeg" | "webp" | "gif" | "bmp" | "svg" => "texture"
         "wav" | "ogg" | "mp3" | "flac" => "sound"
         "glb" | "gltf" | "obj" | "fbx" => "mesh"
@@ -365,17 +365,32 @@ pub fn settings_kind(kind: str) -> str { match kind { "material" => "Material", 
 
 /// A file with the settings of one thing, such as a material.
 pub fn Kinds.save_part(k: Kinds, p: Part, engine: str) -> str {
-    let text = "\"engine\": ${std.json.encode(engine)}${k.write(p)}"
+    let type = if p.kind == 0 { p.name.clone() } else if k.list[p.kind].data { k.list[p.kind].name.clone() } else { "" }
+    let text = "\"engine\": ${std.json.encode(engine)}${if type.is_empty() { "" } else { ", \"$DATA_TYPE\": ${std.json.encode(type)}" }}${k.write(p)}"
     std.json.format_pretty("{$text}") ?? "{}"
 }
 
-/// Reads a file that `save_part` wrote. What it cannot use is told in `problems`.
+/// What a file of data calls its type.
+priv const DATA_TYPE: str = "data_type"
+
+/// The type of a file of data, such as `Item`, or nothing.
+pub fn data_type(text: str) -> str {
+    let bytes = std.bytes.of_str(text)
+    if (try check(bytes)) is .Err(_) { return "" }
+    let c = std.json.Cursor.new(bytes)
+    if (c.kind() ?? .Null) != .Object { return "" }
+    while (c.next_field() ?? .None) is .Some(f) { if (f.key_str() ?? "") == DATA_TYPE { return (f.value.as_str() ?? "").clone() } }
+    ""
+}
+
+/// Reads a file that `save_part` wrote. What it cannot use is told in `problems`. A name that the table
+/// does not have, such as data whose script is gone, makes a part that keeps everything as it is.
 pub fn Kinds.load_part(k: Kinds, name: str, text: str, mut problems: Vec<str>) -> Part fails { Trouble } {
     let bytes = std.bytes.of_str(text)
     check(bytes)?
     let c = std.json.Cursor.new(bytes)
     if (c.kind() ?? .Null) != .Object { fail Trouble { why: "This file holds no settings." } }
-    let p = k.make(name)
-    while (c.next_field() ?? .None) is .Some(f) { let key = (f.key_str() ?? "").clone(); if key != "engine" { k.take(mut p, key, f.value, mut problems) } }
+    let p = if k.find(name) is .Some(i) { k.make_at(i) } else { Part { kind: 0, name: name.clone() } }
+    while (c.next_field() ?? .None) is .Some(f) { let key = (f.key_str() ?? "").clone(); if key != "engine" && key != DATA_TYPE { k.take(mut p, key, f.value, mut problems) } }
     p
 }

@@ -1,7 +1,7 @@
 /// The command line. Each command returns a `Reply`, printed as text, or as JSON with --json.
 namespace bengine
 
-pub const VERSION: str = "0.3.0"
+pub const VERSION: str = "0.4.0"
 
 @derive(cli.Command)
 pub struct Cli {
@@ -33,11 +33,33 @@ pub enum Cmd {
     New {
         @cli.Command(positional: true, help: "Folder name of the game")
         name: str,
-        @cli.Command(short: "t", help: "shooter, platformer or blank", default: "shooter")
+        @cli.Command(short: "t", help: "3d, 2d or physics for the editor; shooter, platformer or blank for a web game", default: "shooter")
         template: str,
     },
-    @cli.Command(help: "Find mistakes in the code, the scene and the assets")
+    @cli.Command(help: "Find mistakes in scripts, scenes and assets")
     Check,
+    @cli.Command(help: "Play a project of the editor without a window, and print its Console")
+    Play {
+        @cli.Command(positional: true, help: "Steps while it runs, such as \"hold D 1\" or \"key Space\"; see: bengine describe steps")
+        steps: Vec<str>,
+        @cli.Command(short: "s", help: "Seconds to go on after the steps", default: "1")
+        seconds: str,
+        @cli.Command(help: "The scene to start with, such as Assets/Scenes/Main.scene", default: "")
+        scene: str,
+        @cli.Command(short: "o", help: "Save a picture of the game at the end as a .png file", default: "")
+        shot: str,
+        @cli.Command(help: "Size of the picture", default: "1280x720")
+        size: str,
+        @cli.Command(help: "Print where every object is at the end")
+        objects: bool,
+    },
+    @cli.Command(help: "Use the editor without a window, from written steps")
+    Use {
+        @cli.Command(positional: true, help: "Steps, such as \"add Cube name=Box\" save; see: bengine describe steps")
+        steps: Vec<str>,
+        @cli.Command(short: "f", help: "Read the steps from a file, one on each line", default: "")
+        file: str,
+    },
     @cli.Command(help: "Compile the game for the browser")
     Build,
     @cli.Command(help: "Play in the browser, reloading when files change")
@@ -71,8 +93,12 @@ pub enum Cmd {
         @cli.Command(help: "Include entities that have no id")
         all: bool,
     },
-    @cli.Command(help: "Read or change scene.json")
-    Scene { sub: SceneCmd },
+    @cli.Command(help: "Read or change a scene")
+    Scene {
+        @cli.Command(short: "f", help: "The scene or prefab of the project, when it is not the one that was open last", default: "")
+        file: str,
+        sub: SceneCmd,
+    },
     @cli.Command(help: "Make the finished game: web")
     Export {
         @cli.Command(positional: true, help: "web (windows and android are not ready yet)")
@@ -82,9 +108,9 @@ pub enum Cmd {
         @cli.Command(help: "Make one .html file that opens without a server")
         single: bool,
     },
-    @cli.Command(help: "Explain the scene format, the game API or input scripts")
+    @cli.Command(help: "Explain how games are made")
     Describe {
-        @cli.Command(positional: true, help: "scene, api or input")
+        @cli.Command(positional: true, help: "For the editor: components, the name of one, scripts or steps. For web games: scene, api or input")
         topic: str,
     },
     @cli.Command(help: "Give an older game this version of the engine")
@@ -95,26 +121,31 @@ pub enum Cmd {
 
 @derive(cli.Command)
 pub enum SceneCmd {
-    @cli.Command(help: "List the entities")
+    @cli.Command(help: "List the objects")
     List,
+    @cli.Command(help: "Make another scene in a project of the editor")
+    New {
+        @cli.Command(positional: true, help: "Its file, such as Assets/Scenes/Level 2.scene")
+        path: str,
+    },
     @cli.Command(help: "Print one part of the scene")
     Get {
-        @cli.Command(positional: true, help: "entity:ID, prefab:NAME, player, sky.fog, data.lives ...")
+        @cli.Command(positional: true, help: "Player, Player.Light or House/Door.position; in a web game entity:ID, player, sky.fog ...")
         path: str,
     },
     @cli.Command(help: "Change parts of the scene")
     Set {
-        @cli.Command(positional: true, help: "PATH=VALUE, such as entity:crate.pos=[0,1,0] or player.speed=8")
+        @cli.Command(positional: true, help: "PATH=VALUE, such as Player.position=[0,1,0] or Player.Rigidbody.mass=3; in a web game entity:crate.pos=[0,1,0]")
         changes: Vec<str>,
     },
-    @cli.Command(help: "Add an entity")
+    @cli.Command(help: "Add an object or a component")
     Add {
-        @cli.Command(positional: true, help: "KEY=VALUE, such as id=crate prefab=box pos=[0,1,0]")
+        @cli.Command(positional: true, help: "Cube name=Box position=[0,1,0], or Rigidbody to Box mass=3; in a web game id=crate prefab=box")
         keys: Vec<str>,
     },
-    @cli.Command(help: "Remove an entity, a prefab or a key")
+    @cli.Command(help: "Remove an object or a component")
     Rm {
-        @cli.Command(positional: true, help: "entity:ID, prefab:NAME, sky.fog ...")
+        @cli.Command(positional: true, help: "Player or Player.Light; in a web game entity:ID, prefab:NAME, sky.fog ...")
         path: str,
     },
 }
@@ -160,27 +191,42 @@ fails { Stop, std.sys.IoError, std.Malformed } {
     match c.cmd {
         .Editor { project, web, port, open, build, dev } => open_editor(Place { home: find_home()?, game: "", blood: find_blood() }, EditorAsk { project: project.clone(), web, port, open, only_build: build, dev }, c.json)?
         .New { name, template } => {
+            if template == "3d" || template == "2d" || template == "physics" { return new_project(find_home()?, find_blood(), c.dir, name, template)? }
             let to = create(find_home()?, find_blood(), c.dir, name, template)?
             say("Made $to\nNext: go to that folder and run  ${if std.os.target() is .Windows { ".\\bengine.cmd" } else { "sh bengine.sh" }} preview --open", "{\"path\":${q(to)}}")
         }
-        .Check => check(place(c.dir)?)?
+        .Check => if find_project(c.dir) is .Some(p) { check_project(find_home()?, find_blood(), p)? } else { check(place(c.dir)?)? }
+        .Play { steps, seconds, scene, shot, size, objects } => {
+            let (w, h) = picture_size(size)?
+            let .Ok(time) = try std.num.parse_f64(seconds) else { fail stopped("\"$seconds\" is not a number of seconds.") }
+            play_project(find_home()?, find_blood(), need_project(c.dir)?, PlayAsk { scene: slashes(scene), steps: steps.clone(), seconds: time, shot: shot.clone(), width: w, height: h, objects })?
+        }
+        .Use { steps, file } => {
+            let all = steps.clone()
+            if !file.is_empty() { for l in std.sys.Fs.read_text(file)?.lines() { all.push(l.clone()) } }
+            if all.is_empty() { fail stopped("There are no steps.", "See: bengine describe steps") }
+            let s = use_editor(find_home()?, find_blood(), find_project(c.dir) ?? "", all)?
+            let text = "${s.text}${s.trouble}"
+            Reply { ok: s.ok, text, data: "{\"printed\":${q(s.text)},\"problem\":${q(s.trouble)}}" }
+        }
         .Build => {
             let did = build(place(c.dir)?, .Web)?
             say(if did { "Built build/game.wasm" } else { "Nothing changed since the last build." }, "{\"built\":$did}")
         }
         .Preview { port, open } => preview(place(c.dir)?, port, open, c.json)?
         .Shot { out, steps, input, look, size } => {
+            let (w, h) = picture_size(size)?
+            if find_project(c.dir) is .Some(p) {
+                if !input.is_empty() || !look.is_empty() { fail stopped("--input and --look are for web games.", "Use steps: bengine play \"hold D 1\" --shot a.png") }
+                return play_project(find_home()?, find_blood(), p, PlayAsk { seconds: steps.to_f64() / 60.0, shot: out.clone(), width: w, height: h })?
+            }
             let p = place(c.dir)?
-            let wh = std.text.split(size, "x")
-            let w = if wh.len() == 2 { std.num.parse_u64(wh[0]) ?? 0 } else { 0 }
-            let h = if wh.len() == 2 { std.num.parse_u64(wh[1]) ?? 0 } else { 0 }
-            if w < 200 || h < 100 || w > 4096 || h > 4096 { fail stopped("\"$size\" is not a usable picture size.", "Use WIDTHxHEIGHT, from 200x100 to 4096x4096.") }
             let to = from_folder(p.game, out)
-            let state = shoot(p, ShotAsk { out: to.clone(), steps, input: input.clone(), look: look.clone(), width: w.to_u32(), height: h.to_u32() })?
+            let state = shoot(p, ShotAsk { out: to.clone(), steps, input: input.clone(), look: look.clone(), width: w, height: h })?
             say("Saved $to\n$state", "{\"path\":${q(to)},\"state\":$state}")
         }
         .Sim { steps, input, every, all } => sim(place(c.dir)?, steps, input, every, all)?
-        .Scene { sub } => scene(place(c.dir)?, sub)?
+        .Scene { file, sub } => if find_project(c.dir) is .Some(p) { project_scene(find_home()?, find_blood(), p, slashes(file), sub, c.json)? } else { scene(place(c.dir)?, sub)? }
         .Export { target, out, single } => export(place(c.dir)?, target, out, single)?
         .Describe { topic } => match topic {
             "scene" => say(scene_text(), scene_json())
@@ -189,7 +235,12 @@ fails { Stop, std.sys.IoError, std.Malformed } {
                 say(api_text(items), std.json.encode(items))
             }
             "input" => say(INPUT_HELP, q(INPUT_HELP))
-            _ => fail stopped("There is nothing called \"$topic\" to describe.", "Topics: scene, api, input.")
+            "scripts" | "script" => { let text = std.sys.Fs.read_text("${find_home()?}/docs/SCRIPTING.md")?; say(text, q(text)) }
+            "steps" => { let s = use_editor(find_home()?, find_blood(), "", ["help"])?; say(s.text, q(s.text)) }
+            _ => {
+                let .Some(text) = components_text(if topic == "components" { "" } else { topic }) else { fail stopped("There is nothing called \"$topic\" to describe.", "Topics: components, the name of a component, scripts, steps; for web games scene, api, input.") }
+                say(text, q(text))
+            }
         }
         .Upgrade => {
             let n = upgrade(place(c.dir)?)?
@@ -197,6 +248,14 @@ fails { Stop, std.sys.IoError, std.Malformed } {
         }
         .Doctor => doctor()
     }
+}
+
+fn picture_size(size: str) -> (u32, u32) fails { Stop } {
+    let wh = std.text.split(size, "x")
+    let w = if wh.len() == 2 { std.num.parse_u64(wh[0]) ?? 0 } else { 0 }
+    let h = if wh.len() == 2 { std.num.parse_u64(wh[1]) ?? 0 } else { 0 }
+    if w < 200 || h < 100 || w > 4096 || h > 4096 { fail stopped("\"$size\" is not a usable picture size.", "Use WIDTHxHEIGHT, from 200x100 to 4096x4096.") }
+    (w.to_u32(), h.to_u32())
 }
 
 fn check(p: Place) -> Reply needs { std.sys.Fs, std.sys.Process } fails { Stop } {
@@ -235,6 +294,7 @@ fn scene(p: Place, sub: SceneCmd) -> Reply needs { std.sys.Fs } fails { Stop, st
         _ => fail stopped("scene.json is not valid JSON:\n${list_problems(scene_problems(p, text))}")
     }
     match sub {
+        .New { .. } => fail stopped("A web game has one scene, scene.json.")
         .List => say(entity_table(v), (look_up(v, ["entities"]) ?? std.json.Value.parse("[]") ?? .Null).encode())
         .Get { path } => {
             let found = look_up(v, locate(v, path)?)?

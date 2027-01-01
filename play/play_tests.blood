@@ -228,5 +228,14 @@ test "axes follow the keys" {
     assert i.pressed.len() == 2 && i.released.len() == 1
     i.finish()
     assert i.pressed.is_empty()
+    // A stick moves the axis at once, and its rest is never quite the middle.
+    i.lean(1, 0.1)
+    assert i.raw("Horizontal") == -1.0
+    i.let_go()
+    i.go_on(1.0)
+    i.lean(1, 0.5)
+    i.go_on(0.001)
+    assert i.axis("Horizontal") == 0.5 && i.raw("Horizontal") == 0.5
+    assert read_axis("Turn, q, e, , , 2, joystick button 14, right x") == Axis { name: "Turn", back: [81], ahead: [69, 614], speed: 2.0, stick: 3 }
     assert key_code("left shift") == 340 && key_code("F12") == 301 && key_code("[7]") == 327 && key_code("nothing") == 0
 }

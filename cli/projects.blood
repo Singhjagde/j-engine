@@ -1,0 +1,152 @@
+/// What the tool does with projects of the editor: it starts J Engine without a window and gives it
+/// written steps, so that programs and AIs use the same editor as people do.
+namespace bengine
+
+/// The project in `dir`, or in a folder above it.
+pub fn find_project(dir: str) -> Option<str> needs { std.sys.Fs } {
+    let at = slashes(std.sys.Fs.resolve(dir) ?? dir.clone())
+    for _ in 0..12 {
+        if is_file("$at/jengine.json") { return .Some(at) }
+        let .Ok(up) = try std.path.parent(at) else { break }
+        if up == at { break }
+        at = up
+    }
+    .None
+}
+pub fn need_project(dir: str) -> str needs { std.sys.Fs } fails { Stop } {
+    find_project(dir) ?? { fail stopped("There is no project in ${slashes(std.sys.Fs.resolve(dir) ?? dir.clone())}.", "Go to a folder with a jengine.json file, pass --dir FOLDER, or make a project with: bengine new NAME --template 3d") }
+}
+
+/// The line that tells where the Console begins in what the editor prints.
+priv const CONSOLE: str = "--- Console ---"
+priv const OBJECTS: str = "--- Objects ---"
+
+/// What the editor said: what its steps printed, the objects at the end, the lines of the Console, and
+/// why it stopped early.
+struct Said { ok: bool, text: str = "", objects: str = "", console: Vec<str> = [], trouble: str = "" }
+
+/// Uses the editor in a project, or without one when `project` is empty.
+fn use_editor(home: str, blood: str, project: str, steps: Vec<str>) -> Said needs { std.sys.Fs, std.sys.Env, std.sys.Process, std.sys.Stdio } fails { Stop, std.sys.IoError } {
+    // JENGINE_EXE names another J Engine than the one in the `bin` folder, which is built when its code changed.
+    let other = std.sys.Env.var_non_empty("JENGINE_EXE")
+    if other.is_none() { let _ = build_editor(Place { home: home.clone(), game: "", blood: blood.clone() }, EditorAsk {}, false)? }
+    let c = std.sys.command(other ?? editor_program(home))
+    c.args = ["--hidden", "--guest"]
+    for s in steps { c.args.push("--step"); c.args.push(s.clone()) }
+    if !project.is_empty() { c.args.push(project.clone()) }
+    c.timeout_ns = 600_000_000_000
+    let o = std.sys.Process.run_status(c) catch { _ => fail stopped("J Engine could not be started.", "`bengine doctor` checks that everything is installed.") }
+    if o.timed_out { fail stopped("The steps took longer than ten minutes.", "Ask for a shorter time, or look for a loop that never ends.") }
+    let s = Said { ok: o.status == (.Code { code: 0 }), trouble: o.stderr.trim().clone() }
+    let part = 0u64
+    for line in o.stdout.lines() {
+        let l = std.text.trim_end(line).clone()
+        if l == CONSOLE { part = 1; continue }
+        if l == OBJECTS { part = 2; continue }
+        match part { 0 => { s.text.push(l); s.text.push("\n") }, 1 => s.console.push(l), _ => { s.objects.push(l); s.objects.push("\n") } }
+    }
+    if !s.ok && s.trouble.is_empty() { s.trouble = "J Engine stopped early." }
+    s
+}
+
+/// The answer of a command that only changes or looks: what the steps printed, as JSON when it is.
+fn told(s: Said, done: str) -> Reply fails { Stop } {
+    if !s.ok { fail stopped(plain_trouble(s.trouble)) }
+    let text = s.text.trim().clone()
+    let data = if text.is_empty() { "{}" } else if (try std.json.Value.parse(text)) is .Ok(_) { text } else { q(text) }
+    say(if text.is_empty() { done } else { text }, data)
+}
+/// Without the number and the words of the step, which the person who uses a command never wrote.
+fn plain_trouble(t: str) -> str {
+    if !t.starts_with("Step ") { return t.clone() }
+    let .Ok(at) = try t.find(": ") else { return t.clone() }
+    let why = t[at + 2..t.len()].clone()
+    if why.is_empty() { t.clone() } else { "${std.text.upper(why[0..1])}${why[1..why.len()]}" }
+}
+
+/// With the step, but without its number, which counts steps that the tool added.
+fn step_trouble(t: str) -> str {
+    let .Ok(at) = try t.find(", ") else { return t.clone() }
+    if t.starts_with("Step ") { t[at + 2..t.len()].clone() } else { t.clone() }
+}
+
+fn json_list(list: Vec<str>) -> str { std.json.encode(list) }
+
+/// `bengine new NAME --template 3d`
+fn new_project(home: str, blood: str, dir: str, name: str, template: str) -> Reply needs { std.sys.Fs, std.sys.Env, std.sys.Process, std.sys.Stdio } fails { Stop, std.sys.IoError } {
+    let to = from_folder(slashes(std.sys.Fs.resolve(dir) ?? dir.clone()), name)
+    let s = use_editor(home, blood, "", ["make ${json_list([template.clone(), to.clone()])}"])?
+    if !s.ok { fail stopped(plain_trouble(s.trouble)) }
+    say("Made $to\nNext: go to that folder, read AGENTS.md, and open the editor with  bengine editor .", "{\"path\":${q(to)}}")
+}
+
+fn check_project(home: str, blood: str, project: str) -> Reply needs { std.sys.Fs, std.sys.Env, std.sys.Process, std.sys.Stdio } fails { Stop, std.sys.IoError } {
+    let s = use_editor(home, blood, project, ["ready", "check"])?
+    let lines = if s.ok { [] } else { s.trouble.lines() }
+    let mistakes = [l.trim().clone() for l in lines.slice(std.num.min(1, lines.len()), lines.len())]
+    Reply { ok: s.ok, text: if s.ok { "No mistakes found." } else { plain_trouble(s.trouble) }, data: "{\"mistakes\":${json_list(mistakes)}}" }
+}
+
+/// How to play: the scene (empty for the one that was open last), steps while it runs, how long to go on
+/// then, where to save a picture, and its size.
+struct PlayAsk { scene: str = "", steps: Vec<str> = [], seconds: f64 = 1.0, shot: str = "", width: u32 = 1280, height: u32 = 720, objects: bool = false }
+
+fn play_project(home: str, blood: str, project: str, ask: PlayAsk) -> Reply needs { std.sys.Fs, std.sys.Env, std.sys.Process, std.sys.Stdio } fails { Stop, std.sys.IoError } {
+    let steps: Vec<str> = []
+    if !ask.scene.is_empty() { steps.push("open ${ask.scene}") }
+    steps.push("game ${ask.width} ${ask.height}")
+    steps.push("play")
+    for s in ask.steps { steps.push(s.clone()) }
+    if ask.seconds > 0.0 { steps.push("wait ${ask.seconds}") }
+    let to = if ask.shot.is_empty() { "" } else { from_folder(project, ask.shot) }
+    if !to.is_empty() { std.sys.Fs.make_dir_all(std.path.parent(to) ?? project)?; steps.push("shot ${q(to)} game") }
+    if ask.objects { steps.push("say $OBJECTS"); steps.push("objects") }
+    for s in ["say $CONSOLE", "log", "fine"] { steps.push(s.clone()) }
+    let s = use_editor(home, blood, project, steps)?
+    // When a step fails, the Console comes without its head line.
+    let console = if s.ok || !s.console.is_empty() { s.console.clone() } else { [l.clone() for l in s.text.lines()] }
+    let text = if s.ok || !s.console.is_empty() { s.text.clone() } else { "" }
+    if !s.objects.is_empty() { text.push("Objects:\n${s.objects}") }
+    text.push(if console.is_empty() { "The Console is empty.\n" } else { "Console:\n${std.text.join(console, "\n")}\n" })
+    let saved = !to.is_empty() && s.ok
+    if saved { text.push("Saved $to\n") }
+    let trouble = step_trouble(s.trouble)
+    if !s.ok { text.push("$trouble\n") }
+    Reply { ok: s.ok, text, data: "{\"console\":${json_list(console)},\"objects\":${json_list([l.clone() for l in s.objects.lines()])},\"picture\":${if saved { q(to) } else { "null" }},\"problem\":${q(trouble)}}" }
+}
+
+/// `bengine scene …` in a project of the editor.
+fn project_scene(home: str, blood: str, project: str, file: str, sub: SceneCmd, json: bool) -> Reply needs { std.sys.Fs, std.sys.Env, std.sys.Process, std.sys.Stdio } fails { Stop, std.sys.IoError } {
+    let steps: Vec<str> = if file.is_empty() { [] } else { ["open $file"] }
+    // The components of scripts are known without compiling them.
+    match sub {
+        .List => steps.push(if json { "get" } else { "objects" })
+        .Get { path } => steps.push("get $path")
+        .Set { changes } => { for c in changes { steps.push("set $c") }; steps.push("save") }
+        .Add { keys } => { steps.push("add ${json_list(keys)}"); steps.push("save") }
+        .Rm { path } => { steps.push("remove $path"); steps.push("save") }
+        .New { path } => steps.push("create $path")
+    }
+    told(use_editor(home, blood, project, steps)?, "Done.")?
+}
+
+/// The components that objects can have, or one of them with its fields.
+fn components_text(name: str) -> Option<str> {
+    let .Ok(k) = try scene.Kinds.standard() else { return .None }
+    if name.is_empty() {
+        let out = "Components of the editor's scenes. `bengine describe NAME` lists the fields of one.\n\n"
+        for x in k.list { if !x.menu.is_empty() && x.stage == 0 { out.push("  ${pad(x.name, 22)}${x.about}\n") } }
+        return .Some(out)
+    }
+    let .Some(i) = k.find(name) else { return .None }
+    let x = k.list[i]
+    let out = "${x.name}: ${x.about}\n"
+    if x.stage > 0 { out.push("It does nothing yet: it comes with stage ${x.stage} of the plan.\n") }
+    if !x.needs.is_empty() { out.push("Comes with ${std.text.join(x.needs, " and ")}.\n") }
+    out.push("\n")
+    for f in x.fields {
+        let start = f.start.write(f.type)
+        out.push("  ${pad(f.key, 24)}$start\n      ${f.type.says()}${if f.tip.is_empty() { "" } else { ". ${f.tip}" }}\n")
+    }
+    .Some(out)
+}

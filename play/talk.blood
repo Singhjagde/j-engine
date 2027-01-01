@@ -180,14 +180,19 @@ pub fn start_piece(k: scene.Kinds, s: scene.Scene, g: Game) -> Out {
     o.text(r.surface)
     o.count(r.meets.len())
     for m in r.meets { o.small(m) }
+    o.count(r.order.len())
+    for x in r.order { o.text(x.0); o.number(x.1) }
     o.count(g.layers.len())
     for l in g.layers { o.text(l) }
     o.count(g.input.axes.len())
-    for a in g.input.axes { o.text(a.name); o.number(a.speed); for keys in [a.back.clone(), a.ahead.clone()] { o.count(keys.len()); for x in keys { o.small(x) } } }
+    for a in g.input.axes { o.text(a.name); o.number(a.speed); o.big(a.stick); for keys in [a.back.clone(), a.ahead.clone()] { o.count(keys.len()); for x in keys { o.small(x) } } }
     o.count(g.prefs.len())
     for (key, v) in g.prefs.entries() { o.text(key); o.text(v) }
     o.count(g.prefabs.len())
     for (key, v) in g.prefabs.entries() { o.text(key); o.text(v) }
+    o.data(k, g, g.data.keys_view().to_vec())
+    o.count(g.texts.len())
+    for (key, v) in g.texts.entries() { o.text(key); o.text(v) }
     o.count(g.surfaces.len())
     for (key, v) in g.surfaces.entries() { o.text(key); o.number(v.sliding); o.number(v.resting); o.number(v.bounce); o.byte(mix_number(v.rub_by)); o.byte(mix_number(v.bounce_by)) }
     o.count(g.meshes.len())
@@ -202,6 +207,10 @@ pub fn start_piece(k: scene.Kinds, s: scene.Scene, g: Game) -> Out {
     for id in s.objects.keys_view() { if s.objects.get_view(id) is .Some(x) { o.object(k, x) } }
     o
 }
+priv fn Out.data(mut o: Out, k: scene.Kinds, g: Game, paths: Vec<str>) {
+    o.count(paths.len())
+    for p in paths { o.text(p); o.text(if g.data.get_view(p) is .Some(d) { k.save_part(d, "") } else { "" }) }
+}
 priv fn mix_number(m: physics.Mix) -> u8 { match m { .Average => 0, .Smallest => 1, .Product => 2, .Largest => 3 } }
 priv fn mix_at(n: u8) -> physics.Mix { match n { 1 => .Smallest, 2 => .Product, 3 => .Largest, _ => .Average } }
 
@@ -209,14 +218,18 @@ priv fn mix_at(n: u8) -> physics.Mix { match n { 1 => .Smallest, 2 => .Product, 
 pub fn frame_piece(k: scene.Kinds, s: scene.Scene, g: Game, time: f64, chosen: u64, touched: Vec<u64>, moved: Vec<u64>) -> Out {
     let o = Out {}
     o.byte(2)
+    o.flag(g.counts)
     o.number(time)
     let i = g.input
     for keys in [i.pressed.clone(), i.released.clone(), i.down.clone()] { o.count(keys.len()); for x in keys { o.small(x) } }
     for x in [i.x, i.y, i.dx, i.dy, i.wheel, g.wide, g.high] { o.number(x) }
+    o.count(i.sticks.len())
+    for x in i.sticks { o.number(x) }
     o.text(i.text)
     o.flag(i.inside)
     o.flag(i.locked)
     o.big(chosen)
+    o.data(k, g, g.stale_data)
     o.changes(k, s, touched, moved, !touched.is_empty())
     o
 }
@@ -226,9 +239,12 @@ pub fn frame_piece(k: scene.Kinds, s: scene.Scene, g: Game, time: f64, chosen: u
 /// Reads one piece, does what it says, and returns the answer.
 pub fn Game.serve(mut g: Game, move bytes: Vec<u8>, f: (mut Game, Call) -> ()) -> Vec<u8> {
     let i = In { bytes }
+    // Nobody knows what this frame costs before it ended, so the answer tells about the one before.
+    let before = std.mem.replace(mut g.costs, Costs {})
     match i.byte() {
         1 => g.read_start(mut i)
         2 => {
+            g.counts = i.flag()
             let time = i.number()
             let n = i.count()
             g.input.pressed = [i.small() for _ in 0..n]
@@ -243,17 +259,26 @@ pub fn Game.serve(mut g: Game, move bytes: Vec<u8>, f: (mut Game, Call) -> ()) -
             g.input.wheel = i.number()
             g.wide = i.number()
             g.high = i.number()
+            let n = i.count()
+            g.input.sticks = [i.number() for _ in 0..n]
             g.input.text = i.text()
             g.input.inside = i.flag()
             g.input.locked = i.flag()
             let chosen = i.big()
+            let n = i.count()
+            for _ in 0..n { let path = i.text(); let text = i.text(); g.take_data(path, text) }
             i.changes(g.kinds, mut g.scene, Map.new(), Map.new())
             g.frame(time, f)
             if chosen != 0 { g.show_scripts(chosen, f); g.hear() }
         }
         _ => {}
     }
-    g.answer().piece()
+    let o = g.answer()
+    o.number(before.whole)
+    o.number(before.physics)
+    o.count(before.scripts.len())
+    for x in before.scripts { o.text(x.name); o.big(x.calls); o.number(x.time) }
+    o.piece()
 }
 
 priv fn Game.read_start(mut g: Game, mut i: In) {
@@ -270,12 +295,14 @@ priv fn Game.read_start(mut g: Game, mut i: In) {
     r.surface = i.text()
     let n = i.count()
     r.meets = [i.small() for _ in 0..n]
+    let n = i.count()
+    for _ in 0..n { let name = i.text(); let at = i.number(); r.order.push((name, at)) }
     g.rules = r
     let n = i.count()
     g.layers = [i.text() for _ in 0..n]
     let n = i.count()
     g.input = Input { axes: [] }
-    for _ in 0..n { let name = i.text(); let speed = i.number(); let n = i.count(); let back = [i.small() for _ in 0..n]; let n = i.count(); let ahead = [i.small() for _ in 0..n]; g.input.axes.push(Axis { name, back, ahead, speed }) }
+    for _ in 0..n { let name = i.text(); let speed = i.number(); let stick = i.big(); let n = i.count(); let back = [i.small() for _ in 0..n]; let n = i.count(); let ahead = [i.small() for _ in 0..n]; g.input.axes.push(Axis { name, back, ahead, speed, stick }) }
     g.prefs.clear()
     let n = i.count()
     for _ in 0..n { let key = i.text(); let v = i.text(); g.prefs.insert(key, v) }
@@ -283,6 +310,12 @@ priv fn Game.read_start(mut g: Game, mut i: In) {
     g.models.clear()
     let n = i.count()
     for _ in 0..n { let key = i.text(); let v = i.text(); g.prefabs.insert(key, v) }
+    g.data.clear()
+    let n = i.count()
+    for _ in 0..n { let key = i.text(); let v = i.text(); g.take_data(key, v) }
+    g.texts.clear()
+    let n = i.count()
+    for _ in 0..n { let key = i.text(); let v = i.text(); g.texts.insert(key, v) }
     g.surfaces.clear()
     let n = i.count()
     for _ in 0..n { let key = i.text(); let sliding = i.number(); let resting = i.number(); let bounce = i.number(); let rub_by = mix_at(i.byte()); let bounce_by = mix_at(i.byte()); g.surfaces.insert(key, physics.Rough { sliding, resting, bounce, rub_by, bounce_by }) }
@@ -329,7 +362,7 @@ priv fn Game.answer(mut g: Game) -> Out {
 // What the editor does with the answer
 
 /// What a game says after a frame, besides the changes in the scene.
-pub struct Heard { notes: Vec<Note> = [], locked: bool = false, scene: str = "", ends: bool = false, prefs: Option<Map<str, str>> = .None, time: f64 = 0.0, pace: f64 = 1.0 }
+pub struct Heard { notes: Vec<Note> = [], locked: bool = false, scene: str = "", ends: bool = false, prefs: Option<Map<str, str>> = .None, time: f64 = 0.0, pace: f64 = 1.0, costs: Costs = Costs {} }
 
 /// Takes the changes over into the editor's copy of the scene. `touched` and `moved` are those that the
 /// editor made since it sent its last piece; they win.
@@ -350,5 +383,9 @@ pub fn read_answer(k: scene.Kinds, mut s: scene.Scene, move bytes: Vec<u8>, touc
     if i.flag() { let all: Map<str, str> = Map.new(); let n = i.count(); for _ in 0..n { let key = i.text(); let v = i.text(); all.insert(key, v) }; h.prefs = .Some(all) }
     h.time = i.number()
     h.pace = i.number()
+    h.costs.whole = i.number()
+    h.costs.physics = i.number()
+    let n = i.count()
+    for _ in 0..n { let name = i.text(); let calls = i.big(); let time = i.number(); h.costs.scripts.push(Spent { name, calls, time }) }
     h
 }

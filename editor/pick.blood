@@ -35,7 +35,7 @@ priv fn App.offers(a: App) -> Vec<Offer> {
         .Asset(kind) => {
             if !(a.pick.target is .Scene) { out.push(Offer { value: .Asset(""), name: if kind == "material" { "Default-Material" } else { "None" }, icon: if kind == "material" { "material" } else { "" }, about: if kind == "material" { "Comes with the engine" } else { "" } }) }
             if kind == "mesh" { for n in render.shape_names() { out.push(Offer { value: .Asset(n.clone()), name: n.clone(), icon: "c-mesh", about: "Comes with the engine" }) } }
-            for p in a.work.files.all { if asset_kind(p) == kind { out.push(Offer { value: .Asset(p.clone()), name: stem(base_name(p)), icon: asset_icon(kind), about: p.clone() }) } }
+            for p in a.work.files.all { if a.work.files.kind_of(p) == kind { out.push(Offer { value: .Asset(p.clone()), name: stem(base_name(p)), icon: asset_icon(kind), about: p.clone() }) } }
         }
         .Object(part) => {
             out.push(Offer { value: .Object(0), name: "None", icon: "" })

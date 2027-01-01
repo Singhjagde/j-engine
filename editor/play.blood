@@ -1,13 +1,58 @@
 /// Play mode: the scene that is open runs as a game, and everybody else in the window still sees it.
+///
+/// Without scripts the game runs right here. With scripts it is a program of its own, made by
+/// `scripts.blood`, so that a mistake in a script never takes the editor with it. Then the editor sends a
+/// piece for every frame, and the game answers with what it changed.
 namespace editor
+
+/// A game that runs as a program of its own.
+struct Runner {
+    /// The number of the program, or 0 while games run inside the editor.
+    id: u64 = 0
+    pipe: play.Pieces = play.Pieces {}
+    said: str = ""
+    /// A piece was sent, and its answer is not here yet. When that was, and how long people have waited since.
+    waits: bool = false
+    since: f64 = 0.0
+    told: bool = false
+    late: f64 = 0.0
+    /// What people changed in the editor since the last piece.
+    touched: Vec<u64> = []
+    moved: Vec<u64> = []
+}
+/// New objects of the editor get numbers from here on, so that they never meet those that the game makes.
+priv const OWN_NUMBERS: u64 = 1 << 40
+/// Numbers and texts that scripts keep on this computer after the game ends.
+priv const PREFS_FILE: str = ".jengine/player-prefs.json"
 
 /// What the project's settings say to a running game.
 fn App.rules(a: App) -> play.Rules {
     let b = a.work.project
     play.Rules {
+        meets: meets_of(b), order: order_of(b)
         every: b.number("Time", "fixed_timestep"), most: b.number("Time", "maximum_allowed_timestep"), pace: b.number("Time", "time_scale"), pull: b.vector("Physics", "gravity").vec3()
         bounce_from: b.number("Physics", "bounce_threshold"), calm_below: b.number("Physics", "sleep_threshold"), rounds: b.number("Physics", "default_solver_iterations").to_u64(), surface: b.text("Physics", "default_material")
     }
+}
+
+/// For each layer, one bit for each layer that it bumps into.
+pub fn meets_of(b: Book) -> Vec<u32> {
+    let out: Vec<u32> = [0xffff_ffff for _ in 0..32]
+    let names = layers_of(b)
+    for pair in b.list("Physics", "layers_apart") {
+        let p = [x.trim().clone() for x in pair.split("/")]
+        if p.len() != 2 { continue }
+        // Numbers stay right when a layer gets another name. People may write names too.
+        let (x, y) = (std.num.parse_u64(p[0]) ?? names.find_index({ n => n == p[0] }) ?? 32, std.num.parse_u64(p[1]) ?? names.find_index({ n => n == p[1] }) ?? 32)
+        if x < 32 && y < 32 && !p[0].is_empty() && !p[1].is_empty() { out[x] = out[x] & ~(1u32 << y.to_u32()); out[y] = out[y] & ~(1u32 << x.to_u32()) }
+    }
+    out
+}
+/// Which scripts run before or after the others: their names with a number, such as `Spawner -100`.
+pub fn order_of(b: Book) -> Vec<(str, f64)> {
+    let out: Vec<(str, f64)> = []
+    for x in b.list("Script Execution Order", "order") { let (name, at) = (x.trim().split(" ")[0].clone(), x.trim().split(" ")); if at.len() > 1 { out.push((name, std.num.parse_f64(at[at.len() - 1]) ?? 0.0)) } }
+    out
 }
 
 /// How rough and bouncy a physics material is.
@@ -16,6 +61,9 @@ fn rough_of(k: scene.Kinds, p: scene.Part) -> physics.Rough {
     physics.Rough { sliding: k.number(p, "dynamic_friction"), resting: k.number(p, "static_friction"), bounce: k.number(p, "bounciness"), rub_by: mix_of(k.picked(p, "friction_combine")), bounce_by: mix_of(k.picked(p, "bounce_combine")) }
 }
 
+/// Texts that are larger than this do not go to scripts.
+priv const TEXT_MOST: u64 = 1 << 20
+
 fn App.begin_play(mut a: App) needs { Desk } {
     a.run = play.Game.new(a.kinds, a.rules())
     for name in a.stage.shapes.keys_view() { a.run.meshes.insert(name.clone(), a.draw.shape(a.stage.shape(name)).to_owned()) }
@@ -23,18 +71,65 @@ fn App.begin_play(mut a: App) needs { Desk } {
         let problems: Vec<str> = []
         match try { let text = read_text(join(a.work.path, path))?; a.kinds.load_part("PhysicsMaterial", text, mut problems) catch { e => fail Trouble { why: e.why } } } { .Ok(p) => a.run.surfaces.insert(path.clone(), rough_of(a.kinds, p)), .Err(e) => a.log.add(.Warning, "$path: ${e.why}") }
     }
-    let s = std.mem.replace(mut a.doc.scene, scene.Scene {})
-    a.run.begin(s)
-    a.take_back()
+    a.run.layers = layers_of(a.work.project)
+    a.run.input.axes = [play.read_axis(x) for x in a.work.project.list("Input Manager", "axes")]
+    // A guest tries the game, which always begins the same way then.
+    if !a.guest { a.run.prefs = std.json.decode<Map<str, str>>(read_text(join(a.work.path, PREFS_FILE)) ?? "{}") ?? Map.new() }
+    a.runner = Runner {}
+    if a.scripts.good {
+        for path in a.work.files.all.clone() {
+            let full = join(a.work.path, path)
+            match asset_kind(path) {
+                // What was changed a moment ago may not be in the file yet.
+                "data" => { let text = if a.stage.assets.get_view(path) is .Some(x) { write_asset(a.kinds, x.part) } else { read_text(full) ?? "" }; a.run.take_data(path, text) }
+                "text" => { if Desk.info(full).0 <= TEXT_MOST { a.run.texts.insert(path.clone(), read_text(full) ?? "") } else { a.log.add(.Warning, "$path is larger than 1 MB, so scripts cannot read it.") } }
+                _ => {}
+            }
+        }
+        for path in [x.clone() for x in a.work.files.all if asset_kind(x) == "prefab"] { a.read_prefab(path); if a.shelf.at.get_view(path) is .Some(p) { a.run.prefabs.insert(path.clone(), p.save_some(a.kinds, p.roots)) } }
+        match try Desk.start(a.scripts.program, [], a.script_work()) {
+            .Ok(id) => a.runner.id = id
+            .Err(e) => a.say(.Error, "The game with the scripts of this project did not start, so it plays without them. ${e.why}")
+        }
+    } else if !a.scripts.files.is_empty() {
+        a.say(.Warning, if a.web { "Scripts do not run in the browser yet, so the scene plays without them. They run in J Engine for computers." } else { "The scene plays without its scripts, because Blood is not installed on this computer. Get it at $BLOOD_PAGE" })
+    }
+    a.begin_scene()
 }
-fn App.end_play(mut a: App) { a.run = play.Game.new(a.kinds, play.Rules {}) }
+
+/// Starts the scene that is open now, at the beginning of a game or when a script wants another one.
+priv fn App.begin_scene(mut a: App) needs { Desk } {
+    a.stage.dirty = true
+    if a.runner.id == 0 {
+        let s = std.mem.replace(mut a.doc.scene, scene.Scene {})
+        a.run.begin(s)
+        a.take_back()
+        return
+    }
+    a.doc.scene.live = true
+    a.doc.scene.forget()
+    let _ = a.doc.scene.take_news()
+    let first = play.start_piece(a.kinds, a.doc.scene, a.run)
+    a.run.stale_data.clear()
+    a.doc.scene.next = OWN_NUMBERS
+    a.runner.touched = []
+    a.runner.moved = []
+    a.send_piece(first)
+}
+
+fn App.end_play(mut a: App) needs { Desk } {
+    if a.runner.id != 0 { Desk.stop(a.runner.id) }
+    a.runner = Runner {}
+    a.run = play.Game.new(a.kinds, play.Rules {})
+}
 
 /// The scene belongs to the game only while it works, so that all others find it in the document.
 priv fn App.take_back(mut a: App) { a.doc.scene = std.mem.replace(mut a.run.scene, scene.Scene {}) }
 
 /// Lets the game go on for the time that passed.
-fn App.play_on(mut a: App, time: f64) {
+fn App.play_on(mut a: App, time: f64) needs { Desk } {
     if !a.playing() { return }
+    if a.runner.id != 0 { let from = Desk.ticks(); a.run.counts = a.measures(); a.play_apart(time); a.profiler.waiting = Desk.ticks() - from; return }
     let step = time
     if a.game.paused {
         if !a.game.step { return }
@@ -42,7 +137,162 @@ fn App.play_on(mut a: App, time: f64) {
         step = a.run.rules.every / std.f64.max(a.run.rules.pace, 0.000_001)
     } else { a.ui.wake_in(0.0) }
     a.run.scene = std.mem.replace(mut a.doc.scene, scene.Scene {})
-    a.run.frame(step) { _, _ => () }
+    a.run.counts = a.measures()
+    a.run.costs = play.Costs {}
+    let from = Desk.ticks()
+    a.run.frame(step) { mut g, c => if g.counts { let t = Desk.ticks(); g.took(c, t, t) } }
     a.take_back()
-    for n in std.mem.take(mut a.run.notes) { a.log.add(match n.tone { .Message => .Message, .Warning => .Warning, .Error => .Error }, n.text) }
+    if a.run.counts { let whole = Desk.ticks() - from; a.profiler.waiting = whole; a.profiler.game = .Some(play.Costs { whole, physics: a.run.costs.physics }) }
+    let notes = std.mem.take(mut a.run.notes)
+    a.take_notes(notes)
 }
+
+priv fn App.take_notes(mut a: App, notes: Vec<play.Note>) {
+    for n in notes {
+        a.log.add(match n.tone { .Message => .Message, .Warning => .Warning, .Error => .Error }, n.text, from: if n.object != 0 { a.doc.scene.name(n.object) } else { "" }, object: n.object)
+        if n.tone == .Error && a.log.error_pause { a.game.paused = true }
+    }
+}
+
+// The game as a program of its own
+
+priv fn App.send_piece(mut a: App, o: play.Out) needs { Desk } {
+    a.runner.waits = true
+    a.runner.told = false
+    a.runner.since = a.time
+    // One that has ended says so when it is listened to.
+    let _ = try Desk.send(a.runner.id, o.piece())
+}
+
+/// Sends the next piece when the last one was answered, and waits a moment for the answer.
+priv fn App.play_apart(mut a: App, time: f64) needs { Desk } {
+    let (touched, moved) = a.doc.scene.take_news()
+    a.runner.touched.append_cloned(touched)
+    a.runner.moved.append_cloned(moved)
+    if !a.game.paused { a.runner.late += time }
+    if !a.runner.waits && (!a.game.paused || a.game.step) {
+        if a.game.paused { a.game.step = false; a.runner.late = a.run.rules.every / std.f64.max(a.run.rules.pace, 0.000_001) }
+        let o = play.frame_piece(a.kinds, a.doc.scene, a.run, a.runner.late, a.doc.active(), a.runner.touched, a.runner.moved)
+        a.run.stale_data.clear()
+        a.runner.late = 0.0
+        a.runner.touched = []
+        a.runner.moved = []
+        a.run.input.finish()
+        a.send_piece(o)
+    }
+    if !a.runner.waits { return }
+    a.ui.wake_in(0.0)
+    // A game that is slower than a few frames must not hold up the window.
+    for _ in 0..50 {
+        let h = Desk.hear(a.runner.id, 0.025)
+        a.runner.pipe.take(h.out)
+        a.runner.said.push(h.err)
+        while a.runner.pipe.next() is .Some(piece) { a.runner.waits = false; a.take_answer(piece); if !a.playing() || a.runner.id == 0 { return } }
+        if h.ended.is_some() { a.game_broke(); return }
+        if !a.runner.waits || h.out.is_empty() { break }
+    }
+    if a.runner.waits && !a.runner.told && a.time - a.runner.since > 5.0 {
+        a.runner.told = true
+        a.say(.Warning, "The game has not answered for 5 seconds. A script may be in a loop that never ends. Press Play to stop it.")
+    }
+}
+
+/// Takes over what the game did in a frame.
+priv fn App.take_answer(mut a: App, move piece: Vec<u8>) needs { Desk } {
+    let heard = play.read_answer(a.kinds, mut a.doc.scene, piece, a.runner.touched, a.runner.moved)
+    // What the game changed goes to the pictures, and what people change from now on goes to the game.
+    let (touched, moved) = a.doc.scene.take_news()
+    a.run.touched.append_cloned(touched)
+    a.run.moved.append_cloned(moved)
+    a.run.time = heard.time
+    a.run.rules.pace = heard.pace
+    a.run.input.locked = heard.locked
+    if heard.prefs is .Some(p) { a.run.prefs = p.clone(); if !a.guest { let _ = try write_text(join(a.work.path, PREFS_FILE), std.json.format_pretty(std.json.encode(p)) ?? "{}") } }
+    a.take_notes(heard.notes)
+    if a.run.counts && heard.costs.whole > 0.0 { a.profiler.game = .Some(heard.costs.clone()) }
+    a.doc.mend()
+    if heard.ends { a.stop_playing(); return }
+    if !heard.scene.is_empty() { a.change_scene(heard.scene) }
+}
+
+/// A script wants another scene of the project, by its name or its path.
+priv fn App.change_scene(mut a: App, name: str) needs { Desk } {
+    let found = ""
+    for path in a.work.files.all { if asset_kind(path) == "scene" && (path == name || found.is_empty() && stem(base_name(path)) == name) { found = path.clone() } }
+    if found.is_empty() { a.log.add(.Error, "A script wants the scene \"$name\", but this project has no scene with this name."); return }
+    let problems: Vec<str> = []
+    let done = try {
+        let text = read_text(join(a.work.path, found))?
+        a.read_prefabs_of(text)
+        scene.Scene.load(a.kinds, text, mut problems, a.shelf) catch { e => fail Trouble { why: e.why } }
+    }
+    match move done {
+        .Ok(s) => {
+            s.version = a.doc.scene.version + 1
+            a.doc.scene = s
+            a.doc.chosen = []
+            a.game.scene = stem(base_name(found))
+            a.begin_scene()
+        }
+        .Err(e) => a.log.add(.Error, "${base_name(found)} cannot be opened: ${e.why}")
+    }
+}
+
+/// The program of the game ended by itself, because a script did something that is not possible.
+priv fn App.game_broke(mut a: App) needs { Desk } {
+    // Its last words may still be on their way.
+    let h = Desk.hear(a.runner.id, 0.05)
+    a.runner.said.push(h.err)
+    let m = a.read_trap(a.runner.said)
+    a.stop_playing()
+    let text = if m.path.is_empty() { m.text.clone() } else { "${m.path}(${m.line}): error: ${m.text}" }
+    a.log.add(.Error, text, file: m.path, line: m.line)
+    a.tell(.Error, m.text)
+}
+
+// Keys and the mouse
+
+/// Gives the game what people do in the Game view.
+fn App.game_input(mut a: App, events: [gui.Event]) {
+    if !a.playing() { return }
+    let front = a.has_focus(.Game) && a.ui.focus == 0 && !a.ui.is_covered()
+    let over = !a.ui.is_covered() && a.ui.path.contains(a.game_id)
+    let (r, scale) = (a.game.picture, a.ui.scale.to_f64())
+    let (wx, wy) = (a.run.input.x, a.run.input.y)
+    let moved = false
+    if !front && !a.run.input.down.is_empty() { a.run.input.let_go() }
+    for e in events {
+        match e {
+            .Key { key, place, down, again, .. } => {
+                if !down { a.run.input.press(place, false) } else if front && !again { a.run.input.press(place, true) }
+                // As in other editors, Escape gives the mouse back to people.
+                if down && key == gui.ESCAPE { a.game.freed = true }
+            }
+            .Text(c) => { if front { std.text.push_scalar(mut a.run.input.text, c) } }
+            .Button { button, down, .. } => { if !down { a.run.input.press(500 + button.index().to_u32(), false) } else if over { a.run.input.press(500 + button.index().to_u32(), true); a.game.freed = false } }
+            // A gamepad has no place on the screen, so it always belongs to the game.
+            .PadButton { button, down } => a.run.input.press(600 + button, down)
+            .PadStick { stick, to } => a.run.input.lean(stick, to.to_f64())
+            .Scroll { y, .. } => { if over { a.run.input.wheel += y.to_f64() } }
+            .Turn { x, y } => { if front { a.run.input.dx += x.to_f64() / scale; a.run.input.dy -= y.to_f64() / scale } }
+            .Move { x, y } => {
+                if r.w < 1.0 || r.h < 1.0 { continue }
+                wx = (x.to_f64() / scale - r.x.to_f64()) / r.w.to_f64()
+                wy = 1.0 - (y.to_f64() / scale - r.y.to_f64()) / r.h.to_f64()
+                moved = true
+            }
+            .Focus(on) => { if !on { a.run.input.let_go() } }
+            _ => {}
+        }
+    }
+    if moved {
+        a.run.input.dx += (wx - a.run.input.x) * r.w.to_f64()
+        a.run.input.dy += (wy - a.run.input.y) * r.h.to_f64()
+        a.run.input.x = wx
+        a.run.input.y = wy
+    }
+    a.run.input.inside = over && wx >= 0.0 && wx <= 1.0 && wy >= 0.0 && wy <= 1.0
+}
+
+/// Whether the game has the mouse for itself, as a game does in which the mouse looks around.
+fn App.mouse_is_locked(a: App) -> bool { a.playing() && !a.game.paused && a.run.input.locked && !a.game.freed && a.has_focus(.Game) && !a.ui.is_covered() }

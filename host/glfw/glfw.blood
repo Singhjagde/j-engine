@@ -16,6 +16,9 @@ pub enum Event {
     Refresh
 }
 
+/// A gamepad: 15 buttons, and then two sticks and two triggers from -1 to 1.
+@repr(C) @derive(Copy, std.Default) pub struct Gamepad { buttons: [u8; 15] = [0; 15], axes: [f32; 6] = [0.0; 6] }
+
 /// The shape of a C function that GLFW calls. GLFW checks nothing, so each `set_` function below
 /// must get the callback written for it.
 @repr(C) @derive(Copy) pub struct Callback { priv tag: u8 }
@@ -61,6 +64,8 @@ pub extern service Glfw {
     fn clipboard(window: u64) -> Option<std.ffi.Ptr<u8>> = "glfwGetClipboardString"
     fn set_clipboard(window: u64, text: std.ffi.CStr) = "glfwSetClipboardString"
     /// The letter a key types with this keyboard's layout, or nothing.
+    /// Fills in what the gamepad says. 0 when there is none.
+    fn gamepad(number: i32, mut state: Gamepad) -> i32 = "glfwGetGamepadState"
     fn key_name(key: i32, code: i32) -> Option<std.ffi.Ptr<u8>> = "glfwGetKeyName"
 
     fn vulkan_supported() -> i32 = "glfwVulkanSupported"

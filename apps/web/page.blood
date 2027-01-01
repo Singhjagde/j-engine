@@ -11,6 +11,8 @@ pub extern service Page {
     /// Seconds since 1970, and how many seconds the local clock is ahead of UTC.
     fn seconds() -> f64 = "page_seconds"
     fn zone() -> i32 = "page_zone"
+    /// Seconds on a clock that only measures.
+    fn ticks() -> f64 = "page_ticks"
     fn open_page(url: [u8]) = "page_open"
     fn title(text: [u8]) = "page_title"
     fn copy(text: [u8]) = "page_copy"
@@ -58,10 +60,17 @@ pub layer Files(files: u64): editor.Desk needs { Page } {
         std.hot.with_box_mut<editor.Memory, Result<(), editor.Trouble>>(files) { mut m => try m.remove(path) }?
         for p in old { Page.forget(p) }
     }
+    fn erase(path: str) fails { editor.Trouble } {
+        let why = editor.erase_problem(path)
+        if !why.is_empty() { fail editor.Trouble { why } }
+        std.hot.with_box_mut<editor.Memory, Result<(), editor.Trouble>>(files) { mut m => try m.remove(path) }?
+        Page.forget(path)
+    }
     fn places() -> Vec<(str, str)> { [("Home", "/home")] }
     fn show(path: str) {}
     fn open_page(url: str) { if url.starts_with("https://") { Page.open_page(url) } }
     fn now() -> (i64, i64) { (Page.seconds().to_i64(), Page.zone().to_i64()) }
+    fn ticks() -> f64 { Page.ticks() }
     fn edit(path: str, line: u64, program: str) fails { editor.Trouble } { fail editor.Trouble { why: "A browser cannot open files in other programs." } }
     fn find_program(name: str) -> str { "" }
     fn start(program: str, args: Vec<str>, folder: str) -> u64 fails { editor.Trouble } { fail editor.Trouble { why: "A browser cannot start other programs." } }

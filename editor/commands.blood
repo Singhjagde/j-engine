@@ -39,11 +39,14 @@ fn App.run(mut a: App, act: Act) needs { Desk } {
         .Frame => a.frame_chosen()
         .LockView => { let n = a.view_at(); a.frame_chosen(); a.views[n].follow = if a.views[n].follow == a.doc.active() { 0 } else { a.doc.active() } }
         .Search => a.show(.Search)
-        .Play => { if a.playing() { a.stop_playing() } else { a.start_playing() } }
+        .Play => { if a.playing() || a.scripts.play { a.stop_playing() } else { a.start_playing() } }
         .Pause => { a.game.paused = !a.game.paused; a.ui.again = true }
         .Step => { a.game.paused = true; a.game.step = true; a.ui.again = true }
 
         .NewFolder => a.new_file("folder")
+        .NewScript => a.new_file("script")
+        .NewDataType => a.new_file("type")
+        .NewData(k) => a.new_data(k)
         .NewSceneFile => a.new_file("scene")
         .NewPrefab => a.new_file("prefab")
         .NewMaterial => a.new_file("material")
@@ -83,6 +86,7 @@ fn App.run(mut a: App, act: Act) needs { Desk } {
         .Shot => a.shot = true
 
         .Manual => Desk.open_page("$HOME_PAGE#readme")
+        .Scripting => Desk.open_page("$HOME_PAGE/blob/main/docs/SCRIPTING.md")
         .ReportBug => { let info = a.system_info(); a.to_clipboard(info); Desk.open_page("$HOME_PAGE/issues/new"); a.tell(.Message, "The facts about your system are on the clipboard. Please paste them into the report.") }
         .Suggest => Desk.open_page("$HOME_PAGE/issues/new")
         .CopyInfo => { let info = a.system_info(); a.to_clipboard(info); a.tell(.Message, "The system information is on the clipboard.") }
@@ -100,7 +104,7 @@ fn App.run(mut a: App, act: Act) needs { Desk } {
         .GridReset => { a.tools.grid_size = 1.0; a.tools.grid_axis = 1; a.grid_said() }
         .Flat2D => { let n = a.view_at(); a.flip_2d(n) }
         // Later stages bring these; `can` has told people.
-        .SaveTemplate | .Build | .BuildRun | .NewScript | .Later(_) | .Scripting => {}
+        .SaveTemplate | .Build | .BuildRun | .Later(_) => {}
     }
     a.ui.again = true
 }

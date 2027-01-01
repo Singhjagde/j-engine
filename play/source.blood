@@ -5,6 +5,9 @@
 /// Inspector, and the engine calls functions such as `Player.update`. Lines of comment above a field say
 /// more about it: `/// Meters per second.` is its hint, `// range 0 10` gives it a slider, `// group
 /// Movement` starts a group, and `// hidden` keeps it out of the Inspector.
+///
+/// With `// data` above its struct, a file describes data instead, such as an `Item`: what each file of
+/// that type holds. People fill in such files in the Inspector, and scripts have fields of the type.
 namespace play
 
 pub struct Field { key: str, type: str, start: str = "", tip: str = "", group: str = "", low: f64 = 0.0, high: f64 = 0.0, slide: bool = false }
@@ -21,6 +24,14 @@ pub struct Script {
     abilities: Vec<Ability> = []
     /// Kinds of values that the file itself declares, for fields that are one of a few words.
     picks: Vec<(str, Vec<str>)> = []
+    /// The fields without a start value, each with an empty one.
+    unset: Vec<str> = []
+    /// Fields of types that this file does not know: their keys, types and lines.
+    open: Vec<(str, str, u64)> = []
+    /// It describes data, and is no component.
+    data: bool = false
+    /// The types of data of the whole project, once `know_data` told them.
+    datas: Vec<str> = []
     problems: Vec<Problem> = []
 }
 
@@ -113,7 +124,8 @@ pub fn Script.read(name: str, text: str) -> Option<Script> {
     let .Some(at) = seek(code, "pub struct $name", 0) else { return .None }
     let after = at + 11 + name.len()
     if after < code.len() && is_letter(code[after]) { return .None }
-    let s = Script { name: name.clone(), about: hint(comments(text, at)) }
+    let notes = comments(text, at)
+    let s = Script { name: name.clone(), about: hint(notes), data: notes.any({ n => !n.starts_with("///") && n[2..n.len()].trim() == "data" }) }
     let space = seek(code, "namespace", 0)
     if space is .Some(n) { if word_at(text, skip_space(text, n + 9)) != "game" { s.problems.push(Problem { line: line_of(text, n), text: "A script starts with `namespace game`." }) } } else { s.problems.push(Problem { line: 1, text: "A script starts with `namespace game`." }) }
     let from = 0u64
@@ -160,6 +172,7 @@ pub fn Script.read(name: str, text: str) -> Option<Script> {
         a.answers = body > end + 1 && !text[end + 1..body].trim().is_empty()
         let before = text[0..f].trim().clone()
         let hidden = before.ends_with("priv") && before.len() + 5 >= f
+        if s.data { if !hidden { s.abilities.push(a) }; continue }
         if call_of(word).is_some() {
             if hidden { s.problems.push(Problem { line, text: "${s.name}.$word is `priv`, so the engine cannot call it. Write `pub fn`." }) }
             for x in a.args { if x.type != "play.Game" && x.type != "Scripts" && x.type != "play.GameObject" && x.type != "play.Collision" { s.problems.push(Problem { line, text: "${s.name}.$word wants a ${x.type}, which the engine does not give it. It gives play.Game, Scripts, and after a collision play.Collision or play.GameObject." }) } }
@@ -191,7 +204,11 @@ priv fn Script.read_fields(mut s: Script, text: str, code: Vec<u8>, from: u64, e
         }
         i = stop + 1
         let type = text[type_from..if equals > 0 { equals } else { stop }].trim().clone()
-        if equals == 0 && !type.is_empty() { s.problems.push(Problem { line: line_of(text, start), text: "The field $key needs a start value: $key: $type = ${sample_of(type)}" }) }
+        if equals == 0 && !type.is_empty() {
+            // The engine gives simple fields an empty value. It cannot know one for types of the script.
+            let empty = if s.picks.find_index({ p => p.0 == type }) is .Some(i) { ".${s.picks[i].1[0]}" } else { sample_of(type) }
+            if empty == "..." { s.open.push((key.clone(), type.clone(), line_of(text, start))) } else { s.unset.push("$key: $empty") }
+        }
         let last = stop
         if equals > 0 { for k in equals..stop { if code[k] == 1 { last = k; break } } }
         let value = if equals > 0 { text[equals + 1..last].clone() } else { "" }
@@ -206,6 +223,24 @@ priv fn Script.read_fields(mut s: Script, text: str, code: Vec<u8>, from: u64, e
         f.group = group.clone()
         if !hidden { s.fields.push(f) }
     }
+}
+
+/// Lets every script know which types of data the project has, and tells what is still unknown then.
+pub fn know_data(move list: Vec<Script>) -> Vec<Script> {
+    let datas: Vec<str> = [s.name.clone() for s in list if s.data]
+    for s in mut list {
+        s.datas = datas.clone()
+        for x in std.mem.take(mut s.open) {
+            if datas.contains(x.1) && !(s.data && x.1 == s.name) { s.unset.push("${x.0}: blank_${snake(x.1)}()") } else { s.problems.push(Problem { line: x.2, text: "The field ${x.0} needs a start value: ${x.0}: ${x.1} = ..." }) }
+        }
+    }
+    list
+}
+/// The type of data that `Item`, `Option<Item>` or `Vec<Item>` stands for, or nothing.
+priv fn Script.data_in(s: Script, type: str) -> str {
+    let t = type.trim()
+    for open in ["Vec<", "Option<"] { if t.starts_with(open) && t.ends_with(">") { t = t[open.len()..t.len() - 1].trim() } }
+    if s.datas.contains(t) { t.clone() } else { "" }
 }
 
 priv fn sample_of(type: str) -> str {
@@ -232,7 +267,9 @@ priv fn Script.shown_as(s: Script, f: Field, type: str) -> str {
         "play.AudioClip" => "asset sound"
         "play.Material" => "asset material"
         "play.Mesh" => "asset mesh"
+        "play.TextAsset" => "asset text"
         _ => {
+            if !type.starts_with("Vec<") { let of = s.data_in(type); if !of.is_empty() { return "asset data $of" } }
             if type.starts_with("Vec<") && type.ends_with(">") { let of = s.shown_as(Field { key: "", type: "" }, type[4..type.len() - 1].trim()); return if of.is_empty() || of.starts_with("list") || of.starts_with("pick") { "" } else { "list $of" } }
             for p in s.picks { if p.0 == type { return "pick ${std.text.join(p.1, ", ")}" } }
             ""
@@ -268,7 +305,7 @@ priv fn cell(text: str) -> str { text.replace("|", "/").replace("\n", " ") }
 
 /// The component of a script as a table for `Kinds.add`.
 pub fn Script.table(s: Script) -> str {
-    let out = "# ${s.name} | Scripts | c-script | ${cell(if s.about.is_empty() { "A script of this project." } else { s.about })} | script\n"
+    let out = if s.data { "# ${s.name} | | c-data | ${cell(if s.about.is_empty() { "Data of this project." } else { s.about })} | script, data\n" } else { "# ${s.name} | Scripts | c-script | ${cell(if s.about.is_empty() { "A script of this project." } else { s.about })} | script\n" }
     let group = ""
     for f in s.fields {
         let type = s.shown_as(f, f.type)
@@ -279,12 +316,27 @@ pub fn Script.table(s: Script) -> str {
     out
 }
 
+/// The code that reads a whole field: a list, one of a few words, data, or something simple. `deep` says
+/// how many files of data led here, so that two that name each other cannot go on forever.
+priv fn Script.field_code(s: Script, f: Field, x: str, deep: str) -> str {
+    let type = f.type.trim()
+    if type.starts_with("Vec<") { let of = Field { key: "", type: type[4..type.len() - 1].trim().clone() }; return "[${s.field_code(of, "v", deep)} for v in play.as_list($x)]" }
+    let data = s.data_in(type)
+    if !data.is_empty() { return if type == data { "read_${snake(data)}(g, play.as_text($x), $deep)" } else { "find_${snake(data)}(g, play.as_text($x), $deep)" } }
+    if s.picks.find_index({ p => p.0 == type }) is .Some(i) {
+        let words = s.picks[i].1
+        let code = "match play.as_pick($x) { "
+        for k in 1..words.len() { code.push("$k => .${words[k]}, ") }
+        return "${code}_ => .${words[0]} }"
+    }
+    take_code(type, x)
+}
 /// The code that reads a value of the Inspector for a type of Blood, and the one that shows it there.
 priv fn take_code(type: str, x: str) -> str {
     match type {
         "f64" => "play.as_number($x)", "f32" | "i64" | "i32" | "i16" | "i8" | "u64" | "u32" | "u16" | "u8" => "play.as_number($x).to_$type()"
         "bool" => "play.as_flag($x)", "str" => "play.as_text($x)", "math.DVec3" => "play.as_vector($x)", "math.Vec3" => "play.as_vector($x).to_f32()", "play.Color" => "play.as_color($x)"
-        "play.GameObject" => "play.as_object($x)", "play.Prefab" | "play.Texture" | "play.AudioClip" | "play.Material" | "play.Mesh" => "$type { path: play.as_text($x) }"
+        "play.GameObject" => "play.as_object($x)", "play.Prefab" | "play.Texture" | "play.AudioClip" | "play.Material" | "play.Mesh" | "play.TextAsset" => "$type { path: play.as_text($x) }"
         _ => ""
     }
 }
@@ -292,7 +344,7 @@ priv fn show_code(type: str, x: str) -> str {
     match type {
         "f64" => "scene.Value.Number($x)", "f32" | "i64" | "i32" | "i16" | "i8" | "u64" | "u32" | "u16" | "u8" => "scene.Value.Number($x.to_f64())"
         "bool" => "scene.Value.On($x)", "str" => "scene.Value.Text($x.clone())", "math.DVec3" => "scene.Value.Vector(scene.four($x))", "math.Vec3" => "scene.Value.Vector(scene.four(math.DVec3.from_f32($x)))", "play.Color" => "play.color_value($x)"
-        "play.GameObject" => "scene.Value.Object($x.id)", "play.Prefab" | "play.Texture" | "play.AudioClip" | "play.Material" | "play.Mesh" => "scene.Value.Asset($x.path.clone())"
+        "play.GameObject" => "scene.Value.Object($x.id)", "play.Prefab" | "play.Texture" | "play.AudioClip" | "play.Material" | "play.Mesh" | "play.TextAsset" => "scene.Value.Asset($x.path.clone())"
         _ => ""
     }
 }
@@ -305,8 +357,11 @@ fn snake(name: str) -> str {
     out
 }
 
+/// The code that makes a script with the start values of its fields.
+priv fn Script.blank(s: Script) -> str { if s.unset.is_empty() { "${s.name} {}" } else { "${s.name} { ${std.text.join(s.unset, ", ")} }" } }
+
 /// The code that calls one function of a script. `None` when the engine cannot give what it wants.
-priv fn Ability.code(a: Ability, script: str, all: str, call: Option<What>) -> Option<str> {
+priv fn Ability.code(a: Ability, blank: str, all: str, call: Option<What>) -> Option<str> {
     let (before, args, apart) = ("", Vec<str>.new(), false)
     for i in 0..a.args.len() {
         let free = if a.args[i].free { "mut " } else { "" }
@@ -325,15 +380,16 @@ priv fn Ability.code(a: Ability, script: str, all: str, call: Option<What>) -> O
     }
     let list = std.text.join(args, ", ")
     // A script that can reach all the others stands beside them while it runs.
-    .Some(if apart { "{ ${before}let me = std.mem.replace(mut s.$all[c.slot], $script {}); me.${a.name}($list); s.$all[c.slot] = me }" } else if before.is_empty() { "s.$all[c.slot].${a.name}($list)" } else { "{ ${before}s.$all[c.slot].${a.name}($list) }" })
+    .Some(if apart { "{ ${before}let me = std.mem.replace(mut s.$all[c.slot], $blank); me.${a.name}($list); s.$all[c.slot] = me }" } else if before.is_empty() { "s.$all[c.slot].${a.name}($list)" } else { "{ ${before}s.$all[c.slot].${a.name}($list) }" })
 }
 
 /// Writes the code that holds every script of a project and passes on the calls of the engine.
-pub fn glue(list: Vec<Script>) -> str {
+pub fn glue(all: Vec<Script>) -> str {
+    let list: Vec<Script> = [s.clone() for s in all if !s.data]
     let out = "/// Made by J Engine from the scripts of this project. Changes here are lost.\nnamespace game\n\n/// Every script of the game. `all.health(mut g, other) { mut h, mut g => h.hurt(mut g, 10.0) }` calls the\n/// Health of another object.\npub struct Scripts {\n"
     for s in list { out.push("    all_${snake(s.name)}: Vec<${s.name}> = []\n") }
     out.push("}\n\n/// The scripts and their fields, as the Inspector and the files know them.\npub fn table() -> str {\n    r###\"")
-    for s in list { out.push(s.table()); out.push("\n") }
+    for s in all { out.push(s.table()); out.push("\n") }
     out.push("\"###.clone()\n}\n\n/// What the engine may call.\npub fn types() -> Vec<play.Type> {\n    [\n")
     for s in list {
         let (bits, names) = (0u32, Vec<str>.new())
@@ -343,15 +399,15 @@ pub fn glue(list: Vec<Script>) -> str {
     out.push("    ]\n}\n\npub fn Scripts.answer(mut s: Scripts, mut g: play.Game, c: play.Call) {\n    match c.type {\n")
     for n in 0..list.len() {
         let s = list[n]
-        let all = "all_${snake(s.name)}"
+        let (all, blank) = ("all_${snake(s.name)}", s.blank())
         out.push("        $n => match c.what {\n")
-        out.push("            .Make => { let x = ${s.name} {}; take_$all(mut x, g, c); if c.slot < s.$all.len() { s.$all[c.slot] = x } else { s.$all.push(x) } }\n")
+        out.push("            .Make => { let x = $blank; take_$all(mut x, g, c); if c.slot < s.$all.len() { s.$all[c.slot] = x } else { s.$all.push(x) } }\n")
         out.push("            .Take => take_$all(mut s.$all[c.slot], g, c)\n            .Show => show_$all(s.$all[c.slot], mut g, c)\n")
         let named = ""
         for a in s.abilities {
             if call_of(a.name) is .Some(w) {
-                if a.code(s.name, all, .Some(w)) is .Some(code) { for x in call_list() { if x.2 == w { out.push("            .${x.1} => $code\n") } } }
-            } else if !a.answers { if a.code(s.name, all, .None) is .Some(code) { named.push("                \"${a.name}\" => $code\n") } }
+                if a.code(blank, all, .Some(w)) is .Some(code) { for x in call_list() { if x.2 == w { out.push("            .${x.1} => $code\n") } } }
+            } else if !a.answers { if a.code(blank, all, .None) is .Some(code) { named.push("                \"${a.name}\" => $code\n") } }
         }
         if !named.is_empty() { out.push("            .Invoke => match g.name_called() {\n${named}                _ => {}\n            }\n") }
         out.push("            _ => {}\n        }\n")
@@ -364,21 +420,12 @@ pub fn glue(list: Vec<Script>) -> str {
         out.push("\nfn take_$all(mut x: ${s.name}, g: play.Game, c: play.Call) {\n    let _ = x\n")
         for f in s.fields {
             if s.shown_as(f, f.type).is_empty() { continue }
-            let get = "g.field_of(c, \"${f.key}\")"
-            let code = ""
-            if f.type.starts_with("Vec<") {
-                code = "[${take_code(f.type[4..f.type.len() - 1].trim(), "v")} for v in play.as_list($get)]"
-            } else if s.picks.find_index({ p => p.0 == f.type }) is .Some(i) {
-                let words = s.picks[i].1
-                code = "match play.as_pick($get) { "
-                for k in 1..words.len() { code.push("$k => .${words[k]}, ") }
-                code.push("_ => .${words[0]} }")
-            } else { code = take_code(f.type, get) }
-            out.push("    if g.takes(c, \"${f.key}\") { x.${f.key} = $code }\n")
+            out.push("    if g.takes(c, \"${f.key}\") { x.${f.key} = ${s.field_code(f, "g.field_of(c, \"${f.key}\")", "0")} }\n")
         }
         out.push("}\n\nfn show_$all(x: ${s.name}, mut g: play.Game, c: play.Call) {\n    let _ = x\n")
         for f in s.fields {
-            if s.shown_as(f, f.type).is_empty() { continue }
+            // A script has the values of its data, and cannot tell any more which file they came from.
+            if s.shown_as(f, f.type).is_empty() || !s.data_in(f.type).is_empty() { continue }
             let code = ""
             if f.type.starts_with("Vec<") {
                 code = "scene.Value.List([${show_code(f.type[4..f.type.len() - 1].trim(), "v")} for v in x.${f.key}])"
@@ -391,6 +438,16 @@ pub fn glue(list: Vec<Script>) -> str {
             out.push("    g.show_field(c, \"${f.key}\", $code)\n")
         }
         out.push("}\n")
+    }
+    for s in all {
+        if !s.data { continue }
+        let (name, low) = (s.name.clone(), snake(s.name))
+        out.push("\nfn blank_$low() -> $name { ${s.blank()} }\n\n/// The $name that a file holds.\nfn read_$low(g: play.Game, path: str, deep: u64) -> $name {\n    let x = blank_$low()\n    if deep > 8 || !g.has_data(path, \"$name\") { return x }\n")
+        for f in s.fields { if !s.shown_as(f, f.type).is_empty() { out.push("    if g.data_field(path, \"${f.key}\") is .Some(v0) { x.${f.key} = ${s.field_code(f, "v0", "deep + 1")} }\n") } }
+        out.push("    x\n}\nfn find_$low(g: play.Game, path: str, deep: u64) -> Option<$name> { if g.has_data(path, \"$name\") { .Some(read_$low(g, path, deep)) } else { .None } }\n")
+        // A script may have functions with these names already.
+        if !s.abilities.any({ a => a.name == "all" }) { out.push("\n/// Every $name of the project, in the order of their files.\npub fn $name.all(g: play.Game) -> Vec<$name> { [read_$low(g, p, 0) for p in g.data_paths(\"$name\")] }\n") }
+        if !s.abilities.any({ a => a.name == "named" }) { out.push("\n/// The $name in the file with this name, without its ending.\npub fn $name.named(g: play.Game, name: str) -> Option<$name> { find_$low(g, g.data_named(\"$name\", name), 0) }\n") }
     }
     out
 }
@@ -405,6 +462,11 @@ pub fn culprit(list: Vec<Script>, line: str) -> Option<(str, u64)> {
         return .Some((s.name.clone(), 1))
     }
     .None
+}
+
+/// A new type of data, as Create makes it.
+pub fn new_data_script(name: str) -> str {
+    "namespace game\n\n/// Each file of this type holds one $name. Make them with Create > Data > ${scene.name_words(name)}.\n// data\npub struct $name {\n    title: str = \"New ${scene.name_words(name)}\"\n}\n"
 }
 
 /// A new script, as Create > Scripting makes it.

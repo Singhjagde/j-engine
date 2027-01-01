@@ -48,11 +48,15 @@ pub fn App.open_project(mut a: App, path: str) needs { Desk } {
     a.under = []
     a.shelf = scene.Shelf {}
     a.prefab_times.clear()
+    a.forget_scripts()
+    a.first_scripts()
     a.set_doc(blank(a.kinds))
-    if !state.scene.is_empty() && Desk.exists(join(p, state.scene)) { a.load_scene(state.scene) }
+    // Who opens a project that somebody else made has no last scene, so the first one shows.
+    let first = if Desk.exists(join(p, ".jengine/state.json")) { state.scene.clone() } else { [x.clone() for x in a.work.files.all if asset_kind(x) == "scene"].get_cloned(0) ?? "" }
+    if !first.is_empty() && Desk.exists(join(p, first)) { a.load_scene(first) }
     for x in mut a.projects { if x.path == p { x.opened = a.now; x.missing = false } }
     a.save_list()
-    a.log.add(.Message, "Opened ${a.work.name} in $p")
+    if !a.guest { a.log.add(.Message, "Opened ${a.work.name} in $p") }
     a.front = .Nothing
     a.ui.again = true
 }
@@ -73,6 +77,7 @@ fn App.close_project(mut a: App) needs { Desk } {
     a.under = []
     a.shelf = scene.Shelf {}
     a.prefab_times.clear()
+    a.forget_scripts()
     a.set_doc(blank(a.kinds))
     a.stage.forget()
     a.front = .Nothing
@@ -199,6 +204,7 @@ priv fn App.status_line(mut a: App) {
     }
     a.ui.close()
     if m.clicked { a.open_win(.Console) }
+    if a.scripts.compiler != 0 { a.ui.icon("refresh", t.text, 12.0); a.ui.text("Compiling scripts…", color: .Some(t.text)) }
     if a.room() >= 560.0 {
         let card = a.ui.key("card")
         a.ui.tip(card, "Everything is drawn with ${a.renderer} on ${a.card}.")
@@ -246,14 +252,13 @@ priv fn App.menu_lines(a: App, name: str) -> Vec<gui.Item<Act>> {
                 for i in kinds { let k = a.kinds.list.view_of()[i]; more.push(gui.Item { text: k.label.clone(), icon: k.icon.clone(), color: gui.WHITE, act: .Some(.AddKind(i)), off: a.doc.chosen.is_empty() || k.stage > 0, tip: if k.stage > 0 { later(k.stage) } else { k.about.clone() } }) }
                 out.push(gui.Item { text: group.clone(), more: move more })
             }
-            out.push(gui.Item { text: "Scripts", off: true, tip: later(3) })
             out
         }
         "Window" => [
             a.item(.NextWin), a.item(.LastWin), line(), gui.Item { text: "Layouts", more: a.layout_items() }, a.item(.Maximize), a.item(.FullScreen), line()
             gui.Item { text: "General", more: [a.item(.Show(.Scene)), a.item(.Show(.Game)), a.item(.Show(.Inspector)), a.item(.Show(.Hierarchy)), a.item(.Show(.Project)), a.item(.Show(.Console))] }
             gui.Item { text: "Rendering", more: [a.item(.Show(.Lighting))] }
-            gui.Item { text: "Analysis", more: [a.item(.Show(.Statistics))] }
+            gui.Item { text: "Analysis", more: [a.item(.Show(.Profiler)), a.item(.Show(.Statistics))] }
             line(), a.item(.Shot)
         ]
         _ => [a.item(.About), line(), a.item(.Manual), a.item(.Scripting), line(), a.item(.ReportBug), a.item(.Suggest), line(), a.item(.CopyInfo), a.item(.SettingsFolder), a.item(.Licenses)]

@@ -61,6 +61,22 @@ jobs:
             macOS) DYLD_FALLBACK_LIBRARY_PATH="$(brew --prefix)/lib" node tools/pictures_test.mjs --desktop bin/j-engine ;;
             *) node tools/pictures_test.mjs --desktop "bin/J Engine.exe" ;;
           esac
+      - name: Scripts run in the editor
+        run: |
+          case "$RUNNER_OS" in
+            Linux) xvfb-run -a node tools/scripts_test.mjs bin/j-engine ;;
+            macOS) DYLD_FALLBACK_LIBRARY_PATH="$(brew --prefix)/lib" node tools/scripts_test.mjs bin/j-engine ;;
+            *) node tools/scripts_test.mjs "bin/J Engine.exe" ;;
+          esac
+      - name: The tool makes and plays a game
+        run: |
+          case "$RUNNER_OS" in
+            Linux) xvfb-run -a node tools/tool_test.mjs bin/bengine ;;
+            macOS) DYLD_FALLBACK_LIBRARY_PATH="$(brew --prefix)/lib" node tools/tool_test.mjs bin/bengine ;;
+            *) node tools/tool_test.mjs bin/bengine.exe ;;
+          esac
+      - name: The scripting guide is up to date
+        run: node tools/guide.mjs --check
       - uses: actions/upload-artifact@v7
         if: always()
         with:

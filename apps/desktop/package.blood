@@ -1,7 +1,7 @@
 /// J Engine as a program for computers: one window, drawn with Vulkan.
 Package {
     name: "desktop"
-    version: "0.3.0"
+    version: "0.4.0"
     entry: "desktop.main"
     windows: Windows { icon: "icon.ico", product: "J Engine", description: "J Engine", copyright: "MIT License" }
     deps: [

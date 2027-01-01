@@ -1,0 +1,496 @@
+/// The scripts of the open project: finds them, lets Blood make a program from them whenever one of them
+/// changed, and says what is wrong with them. `play.blood` runs the program.
+namespace editor
+
+/// Where the program is made, inside the project. The folder belongs to the editor.
+/// The folder where Blood works. A guest has its own, because the programs of games that run are locked.
+fn App.script_work(a: App) -> str { join(a.work.path, if a.guest { ".jengine/guest" } else { ".jengine/scripts" }) }
+/// What the start of a name in the compiler's folder keeps apart: scripts of people from our own files.
+priv const SCRIPT_COPY: str = "in_"
+const BLOOD_PAGE: str = "https://github.com/anomalyco/blood"
+
+struct ScriptFile {
+    path: str
+    text: str = ""
+    /// The size and the time of the file when it was read, and the time on the clock then.
+    size: u64 = 0
+    time: i64 = 0
+    read_at: i64 = 0
+    /// `None` when the file holds no struct with its name. Such files can still help others.
+    script: Option<play.Script> = .None
+}
+
+/// Something wrong with a script, and where. Without a path it is about all of them.
+struct Mistake { path: str = "", line: u64 = 0, column: u64 = 0, text: str, kind: LineKind = .Error }
+
+@derive(std.Default)
+struct Scripts {
+    files: Vec<ScriptFile> = []
+    /// Something changed since the last program was made.
+    due: bool = false
+    /// The compiler while it works, and what it said so far.
+    compiler: u64 = 0
+    said: str = ""
+    /// The program belongs to the scripts as they are, and where it is.
+    good: bool = false
+    program: str = ""
+    /// What the program that is made now comes from.
+    stamp: str = ""
+    joined: str = ""
+    /// Somebody pressed Play before everything was ready.
+    play: bool = false
+    /// Without the compiler there are no programs; people hear about it once.
+    missing: bool = false
+    /// An object that waits for the script that was made for it.
+    wanted: Option<(Vec<u64>, str)> = .None
+}
+
+/// Whether scripts are being read or turned into a program.
+fn Scripts.is_busy(s: Scripts) -> bool { s.compiler != 0 || s.due }
+
+/// Whether Blood works on the scripts, or is about to.
+pub fn App.is_compiling(a: App) -> bool { a.scripts.compiler != 0 || a.scripts.due && !a.playing() && !a.work.path.is_empty() }
+
+/// The scripts of the project, without those that have the name of another or of something else.
+fn App.good_scripts(a: App) -> Vec<play.Script> {
+    let out: Vec<play.Script> = []
+    for f in a.scripts.files { if f.script is .Some(s) { if a.name_taken(f) is .None { out.push(s.clone()) } } }
+    play.know_data(out)
+}
+/// Why a script cannot have its name, or nothing.
+priv fn App.name_taken(a: App, f: ScriptFile) -> Option<str> {
+    let name = stem(base_name(f.path))
+    if name == "Scripts" { return .Some("The engine needs the name Scripts for itself. Give the script another one.") }
+    if a.kinds.find(name) is .Some(k) { if !a.kinds.list[k].script { return .Some("The engine has a component with the name $name already. Give the script another one.") } }
+    for x in a.scripts.files {
+        if x.path == f.path { return .None }
+        if x.script.is_some() && stem(base_name(x.path)) == name { return .Some("There is another script with the name $name: ${x.path}. Each needs a name of its own.") }
+    }
+    .None
+}
+
+/// Reads the scripts that changed. Blood gets to work in one of the next frames.
+fn App.look_at_scripts(mut a: App) needs { Desk } {
+    let root = a.work.path.clone()
+    let old = std.mem.take(mut a.scripts.files)
+    let new: Vec<ScriptFile> = []
+    let changed = false
+    for path in a.work.files.all {
+        if asset_kind(path) != "script" { continue }
+        let full = join(root, path)
+        let (size, time) = Desk.info(full)
+        let before = old.find_index({ x => x.path == path })
+        // Files know whole seconds, so one that was just written may have changed once more since.
+        if before is .Some(i) { if old[i].size == size && old[i].time == time && old[i].read_at > time + 1 { new.push(old[i].clone()); continue } }
+        // A program that is still writing the file keeps it to itself. The next look tries again.
+        let .Ok(text) = try read_text(full) else { if before is .Some(i) { new.push(old[i].clone()) }; continue }
+        if before is .Some(i) { if old[i].text == text { new.push(ScriptFile { size, time, read_at: a.now, ..old[i].clone() }); continue } }
+        changed = true
+        let script = play.Script.read(stem(base_name(path)), text)
+        new.push(ScriptFile { path: path.clone(), text, size, time, read_at: a.now, script })
+    }
+    if old.any({ x => !new.any({ y => y.path == x.path }) }) { changed = true }
+    a.scripts.files = new
+    if changed { a.scripts.due = true; a.ui.again = true }
+}
+
+/// Reads the scripts of a project that was just opened, before its scenes.
+fn App.first_scripts(mut a: App) needs { Desk } {
+    let root = a.work.path.clone()
+    a.work.files.look(root)
+    a.look_at_scripts()
+    a.use_scripts()
+}
+
+/// Lets go of the scripts when their project closes.
+fn App.forget_scripts(mut a: App) needs { Desk } {
+    if a.scripts.compiler != 0 { Desk.stop(a.scripts.compiler) }
+    a.scripts = Scripts {}
+    a.use_scripts()
+    a.log.forgive()
+}
+
+/// Makes the scripts components like all others, with the fields that they have now.
+fn App.use_scripts(mut a: App) {
+    let table = ""
+    for s in a.good_scripts() { table.push(s.table()); table.push("\n") }
+    let changed = a.kinds.set_scripts(table) catch { e => { a.log.add(.Error, "A script cannot be a component. ${e.line}: ${e.why}"); return } }
+    if !changed { return }
+    a.stage.renew(a.kinds)
+    a.renew_scripts()
+    for d in mut a.under { let _ = d.scene.renew(a.kinds) }
+    for path in a.shelf.at.keys_view().to_vec() { if a.shelf.at.get_cloned_str(path) is .Some(s) { if s.renew(a.kinds) { a.shelf.at.insert(path.clone(), s) } } }
+    if a.look.copied is .Some(p) { if a.kinds.renew(p) is .Some(new) { a.look.copied = .Some(new) } }
+    a.stage.dirty = true
+    a.ui.again = true
+}
+/// Brings the components of the open scene up to date with their scripts.
+fn App.renew_scripts(mut a: App) { if a.doc.scene.renew(a.kinds) { a.stage.dirty = true; a.ui.again = true } }
+
+/// Lets the compiler go on, once in every frame.
+fn App.make_scripts(mut a: App) needs { Desk } {
+    if a.work.path.is_empty() { return }
+    if a.scripts.compiler != 0 { a.hear_compiler() }
+    // A game that runs keeps the program that it was started with.
+    if a.scripts.due && a.scripts.compiler == 0 && !a.playing() { a.start_compiler() }
+    if a.scripts.compiler != 0 { a.ui.wake_in(0.03) }
+    if a.scripts.play && !a.scripts.is_busy() {
+        a.scripts.play = false
+        if a.scripts.good || a.scripts.files.is_empty() || a.scripts.missing { a.start_game() } else { a.refuse_play() }
+    }
+}
+fn App.refuse_play(mut a: App) { a.tell(.Error, "All compiler errors have to be fixed before you can enter playmode!"); a.open_win(.Console) }
+
+/// The name of a script's copy in the compiler's folder. It tells the whole path, because scripts in
+/// different folders can have the same name.
+fn copy_name(path: str) -> str {
+    let out = SCRIPT_COPY.clone()
+    let odd = false
+    let from = if path.starts_with("$ASSETS/") { ASSETS.len() + 1 } else { 0 }
+    for i in from..path.len() {
+        let c = path.byte(i)
+        if c == '/' { out.push("__"); continue }
+        if c >= 'a' && c <= 'z' || c >= 'A' && c <= 'Z' || c >= '0' && c <= '9' || c == '_' || c == '.' { out.push(path[i..i + 1]) } else { odd = true; out.push("_") }
+        // Half a letter would be no text.
+        if c >= 128 { return "$SCRIPT_COPY${std.hash.fnv1a(path)}.blood" }
+    }
+    if odd { "$SCRIPT_COPY${std.hash.fnv1a(path)}_${out[SCRIPT_COPY.len()..out.len()]}" } else { out }
+}
+
+/// Writes a file of the compiler's folder when it holds something else than it should.
+priv fn put(path: str, text: str) needs { Desk } fails { Trouble } { if (try read_text(path)) is .Ok(old) { if old == text { return } }; write_text(path, text)? }
+
+/// Puts everything into the compiler's folder that the program is made from.
+priv fn App.write_work(mut a: App) needs { Desk } fails { Trouble } {
+    let work = a.script_work()
+    let game = join(work, "game")
+    let engine = ""
+    for x in a.sources { engine.push("${x.0} ${std.hash.fnv1a(x.1)}\n") }
+    Desk.make_folder(game)?
+    Desk.make_folder(join(work, "out"))?
+    if (read_text(join(work, "engine.txt")) ?? "") != engine {
+        // Another version of the engine may have fewer files, and old ones would be in the way.
+        for e in Desk.list(work)? { if e.folder && e.name != "out" { for f in Desk.list(join(work, e.name))? { if !f.folder { Desk.erase(join(work, "${e.name}/${f.name}"))? } } } }
+        for x in a.sources { let folder = parent(x.0); if !folder.is_empty() { Desk.make_folder(join(work, folder))? } }
+        for x in a.sources { write_text(join(work, x.0), x.1)? }
+        write_text(join(work, "engine.txt"), engine)?
+    }
+    let good = a.good_scripts()
+    let glue = play.glue(good)
+    let files: Vec<(str, str)> = [("package.blood", GAME_PACKAGE.clone()), ("main.blood", GAME_MAIN.clone()), ("glue.blood", glue.clone())]
+    for f in a.scripts.files { files.push((copy_name(f.path), f.text.clone())) }
+    for e in Desk.list(game)? { if !e.folder && !files.any({ x => x.0 == e.name }) { Desk.erase(join(game, e.name))? } }
+    let stamp = "$engine"
+    for f in files { put(join(game, f.0), f.1)?; stamp.push("${f.0} ${std.hash.fnv1a(f.1)}\n") }
+    a.scripts.joined = glue
+    a.scripts.stamp = stamp
+}
+
+/// Lets Blood make a program from the scripts.
+priv fn App.start_compiler(mut a: App) needs { Desk } {
+    let s = a.scripts
+    a.scripts = Scripts { files: s.files.clone(), play: s.play, wanted: s.wanted.clone(), missing: s.missing }
+    a.ui.again = true
+    a.log.forgive()
+    if a.scripts.files.is_empty() { a.use_scripts(); return }
+    let blood = if a.web { "" } else { Desk.find_program("blood") }
+    if blood.is_empty() || a.sources.is_empty() {
+        // The Inspector still shows the scripts, and scenes keep what they say about them.
+        a.use_scripts()
+        a.tell_mistakes(a.own_mistakes())
+        if !a.scripts.missing && !a.web { a.log.add(.Warning, "Blood is not installed on this computer, so scripts cannot run. J Engine turns scripts into programs with it. Get it at $BLOOD_PAGE and then choose Assets > Refresh.") }
+        a.scripts.missing = true
+        return
+    }
+    a.scripts.missing = false
+    let work = a.script_work()
+    let windows = blood.ends_with(".exe")
+    let program = if windows { "out/game.exe" } else { "out/game" }
+    a.scripts.program = join(work, program)
+    try {
+        a.write_work()?
+        // Nothing changed since the editor was open last.
+        if Desk.exists(a.scripts.program) && (read_text(join(work, "out/stamp.txt")) ?? "") == a.scripts.stamp { a.scripts_done([]); return }
+        a.scripts.compiler = Desk.start(blood, ["build", "game.main", "-o", program.clone(), "--dev", "--format=compact"], work)?
+    } catch { Trouble { why } => a.tell_mistakes([Mistake { text: "The scripts could not be compiled: $why" }]) }
+}
+
+priv fn App.hear_compiler(mut a: App) needs { Desk } {
+    let h = Desk.hear(a.scripts.compiler, 0.0)
+    a.scripts.said.push(std.text.from_utf8_lossy(h.out))
+    a.scripts.said.push(h.err)
+    let .Some(code) = h.ended else { return }
+    Desk.stop(a.scripts.compiler)
+    a.scripts.compiler = 0
+    a.ui.again = true
+    // What changed meanwhile is compiled right away, and its mistakes count.
+    if a.scripts.due { return }
+    if code == 0 {
+        let _ = try write_text(join(a.script_work(), "out/stamp.txt"), a.scripts.stamp)
+        a.scripts_done([])
+        return
+    }
+    let found = a.read_mistakes(a.scripts.said)
+    let own = a.own_mistakes()
+    if found.is_empty() && !own.any({ m => m.kind == .Error }) {
+        let said = a.scripts.said.trim().clone()
+        let hint = if said.contains("github.com") || said.contains("fetch") || said.contains("network") { "\nThe first time, Blood gets two small packages from the internet. Look at your connection, then choose Assets > Refresh." } else { "" }
+        found.push(Mistake { text: "Blood could not make a program from the scripts.$hint\n${if said.is_empty() { "It ended with the number $code." } else { said }}" })
+    }
+    for m in own { if !found.any({ x => x.path == m.path && x.line == m.line }) { found.push(m.clone()) } }
+    a.tell_mistakes(found)
+}
+
+/// The program is ready: its scripts become components.
+priv fn App.scripts_done(mut a: App, move found: Vec<Mistake>) {
+    a.scripts.good = true
+    a.use_scripts()
+    for m in a.own_mistakes() { found.push(m.clone()) }
+    a.tell_mistakes(found)
+    if std.mem.replace(mut a.scripts.wanted, .None) is .Some((objects, name)) { if a.kinds.find(name) is .Some(k) { let here = [id for id in objects if a.doc.scene.has(id)]; if !here.is_empty() { a.add_part(here, k) } } }
+}
+
+/// What we find in scripts ourselves, before or beside the compiler.
+priv fn App.own_mistakes(a: App) -> Vec<Mistake> {
+    let out: Vec<Mistake> = []
+    let good = a.good_scripts()
+    for f in a.scripts.files {
+        if f.script is .Some(s) {
+            if a.name_taken(f) is .Some(why) { out.push(Mistake { path: f.path.clone(), line: 1, text: why }); continue }
+            let problems = if good.find_index({ x => x.name == s.name }) is .Some(i) { good[i].problems.clone() } else { s.problems.clone() }
+            for p in problems { out.push(Mistake { path: f.path.clone(), line: p.line, text: p.text.clone(), kind: match p.tone { .Message => .Message, .Warning => .Warning, .Error => .Error } }) }
+        }
+    }
+    out
+}
+
+priv fn App.tell_mistakes(mut a: App, list: Vec<Mistake>) {
+    for m in list {
+        let what = match m.kind { .Error => "error", .Warning => "warning", .Message => "note" }
+        let text = if m.path.is_empty() { m.text.clone() } else { "${m.path}(${m.line}${if m.column > 0 { ",${m.column}" } else { "" }}): $what: ${m.text}" }
+        a.log.add(m.kind, text, file: m.path.clone(), line: std.num.max(m.line, 1), column: m.column, stays: true)
+    }
+}
+
+/// The script that a file of the compiler's folder is a copy of.
+fn App.script_at(a: App, file: str) -> Option<str> {
+    let name = base_name(file)
+    for f in a.scripts.files { if copy_name(f.path) == name { return .Some(f.path.clone()) } }
+    .None
+}
+
+/// Splits `game/in_Player.blood:12:5`, where the column may be missing, and more may follow.
+fn read_place(text: str) -> Option<(str, u64, u64)> {
+    let .Ok(at) = try std.text.find(text, ".blood:") else { return .None }
+    let file = text[0..at + 6].clone()
+    let (numbers, i) = ([0u64, 0u64], at + 7)
+    for n in 0..2 {
+        let from = i
+        while i < text.len() && text.byte(i) >= '0' && text.byte(i) <= '9' && i - from < 9 { i += 1 }
+        numbers[n] = std.num.parse_u64(text[from..i]) ?? 0
+        if i >= text.len() || text.byte(i) != ':' { break }
+        i += 1
+    }
+    .Some((file, numbers[0], numbers[1]))
+}
+
+/// Finds mistakes in what the compiler said. Each has a line with words and one with an arrow to the
+/// place in the file.
+fn App.read_mistakes(a: App, said: str) -> Vec<Mistake> {
+    let out: Vec<Mistake> = []
+    let (joined, more) = (Vec<Mistake>.new(), Vec<Mistake>.new())
+    let words = ""
+    for line in said.lines() {
+        if line.starts_with("[") && line.contains("] rejected ") { words = line.clone(); continue }
+        let .Ok(arrow) = try std.text.find(line, "--> ") else { if !words.is_empty() && !line.starts_with(" ") { words.push(" ${line.trim()}") }; continue }
+        if words.is_empty() { continue }
+        let all = std.mem.take(mut words)
+        let .Some((file, row, column)) = read_place(line[arrow + 4..line.len()]) else { continue }
+        let text = plain_words(all)
+        if a.script_at(file) is .Some(path) { out.push(Mistake { path, line: row, column, text }); continue }
+        let code = a.scripts.joined.lines().get_cloned(if row > 0 { row - 1 } else { 0 }) ?? ""
+        if file.ends_with("glue.blood") {
+            // The engine's call does not fit to the function that the script wrote.
+            if play.culprit(a.good_scripts(), code) is .Some((name, at)) { for f in a.scripts.files { if f.script is .Some(s) { if s.name == name { joined.push(Mistake { path: f.path.clone(), line: at, text }); break } } } }
+            continue
+        }
+        more.push(Mistake { text: "$file($row,$column): $text" })
+    }
+    // Whatever joins the scripts cannot be right while one of them is wrong.
+    if !out.is_empty() || a.own_mistakes().any({ m => m.kind == .Error }) { out } else if !joined.is_empty() { joined } else { more }
+}
+
+/// The compiler's words without its own names for stages, places and parts.
+priv fn plain_words(line: str) -> str {
+    let t = line.clone()
+    if (try std.text.find(t, "] rejected ")) is .Ok(i) { t = t[i + 11..t.len()].clone() }
+    if (try std.text.find(t, ": ")) is .Ok(i) { if !t[0..i].contains(" ") { t = t[i + 2..t.len()].clone() } }
+    if (try std.text.rfind(t, " at game/")) is .Ok(i) { t = t[0..i].clone() }
+    if t.ends_with(")") { if (try std.text.rfind(t, " (")) is .Ok(i) { let named = t[i + 2..t.len() - 1]; if named.starts_with("game") || named.ends_with(".blood") { t = t[0..i].clone() } } }
+    t.trim().clone()
+}
+
+// What a program says when a script made it stop, such as `blood trap: bounds_check in game:game.P.go at
+// game/main.blood:3: index 3 out of bounds for len 0`.
+
+/// Says in plain words why the game stopped, and where.
+fn App.read_trap(a: App, said: str) -> Mistake {
+    for line in said.lines() {
+        if line.contains("stack overflow") { return Mistake { text: "The game stopped: a function of a script calls itself again and again without an end (stack overflow)." } }
+        let .Ok(start) = try std.text.find(line, "blood trap: ") else { continue }
+        let rest = line[start + 12..line.len()].clone()
+        let who = ""
+        if (try std.text.find(rest, " in ")) is .Ok(i) { let w = rest[i + 4..rest.len()].clone(); let end = (try std.text.find(w, " at ")).ok() ?? w.len(); who = w[0..end].clone(); if (try std.text.rfind(who, "game.")) is .Ok(k) { who = who[k + 5..who.len()].clone() } }
+        let why = rest.clone()
+        let (path, row) = ("", 0u64)
+        if (try std.text.find(rest, " at ")) is .Ok(i) { if read_place(rest[i + 4..rest.len()]) is .Some((file, l, _)) {
+            path = a.script_at(file) ?? ""
+            row = l
+            let after = "$file:$l: "
+            if (try std.text.find(rest, after)) is .Ok(k) { why = rest[k + after.len()..rest.len()].clone() }
+        } }
+        return Mistake { path, line: row, text: "${if who.is_empty() { "The game" } else { who }} made the game stop: ${trap_words(rest.split(" ")[0], why)}" }
+    }
+    Mistake { text: "The game stopped by itself.${if said.trim().is_empty() { "" } else { "\n${said.trim()}" }}" }
+}
+priv fn trap_words(code: str, why: str) -> str {
+    match code.replace(":", "") {
+        "bounds_check" => "it asks a list for something that is not in it ($why)."
+        "division_by_zero" => "it divides by zero."
+        "integer_overflow" => "a whole number got too large, or went below zero ($why)."
+        "assertion_failed" => "an assert is not true ($why)."
+        _ => "$why."
+    }
+}
+
+/// The program around the scripts: it gets pieces through a pipe and answers them.
+priv const GAME_MAIN: str = r##"/// Made by J Engine. Changes here are lost.
+namespace game
+
+fn main() {
+    provide { std.sys.Host } {
+        let k = scene.Kinds.standard() catch { _ => return }
+        let _ = k.set_scripts(table()) catch { _ => return }
+        let g = play.Game.new(k, play.Rules {})
+        g.know(types())
+        let all = Scripts {}
+        let (pipe, bytes) = (play.Pieces {}, std.bytes.Bytes.new())
+        loop {
+            bytes.clear()
+            if (std.sys.Stdio.read_in_max(mut bytes, 1 << 20) ?? 0) == 0 { return }
+            pipe.take(bytes.view_of())
+            while pipe.next() is .Some(piece) {
+                let from = std.sys.Clock.now()
+                // Looking at the clock takes time too, so it happens only while the Profiler is open.
+                let answer = g.serve(piece) { mut g, c => if g.counts { let t = std.sys.Clock.now(); all.answer(mut g, c); g.took(c, t.to_f64() * 1.0e-9, std.sys.Clock.now().to_f64() * 1.0e-9) } else { all.answer(mut g, c) } }
+                g.costs.whole = (std.sys.Clock.now() - from).to_f64() * 1.0e-9
+                let _ = try std.sys.Stdio.write_out(answer)
+            }
+        }
+    }
+}
+"##
+priv const GAME_PACKAGE: str = r##"/// Made by J Engine. Changes here are lost.
+Package {
+    name: "game"
+    deps: [
+        Dep { name: "play", source: .Path { path: "../play" }, caps: [] }
+        Dep { name: "scene", source: .Path { path: "../scene" }, caps: [] }
+        Dep { name: "math", source: .Blood, caps: [] }
+    ]
+    caps: [.Clock, .Stdio]
+}
+"##
+
+// What people do with scripts
+
+/// The file of the script with this name, or nothing.
+fn App.script_path(a: App, name: str) -> str { for f in a.scripts.files { if f.script is .Some(s) { if s.name == name { return f.path.clone() } } }; "" }
+
+/// The name of a script as people mean it: `player camera` becomes `PlayerCamera`.
+fn script_name(text: str) -> str {
+    let out = ""
+    for word in text.trim().split(" ") {
+        if word.is_empty() { continue }
+        let first = word.byte(0)
+        if first >= 'a' && first <= 'z' { out.push(std.text.upper(word[0..1])); out.push(word[1..word.len()]) } else { out.push(word) }
+    }
+    out
+}
+/// Why a script cannot have this name, or nothing.
+fn script_name_problem(name: str) -> str {
+    if name.is_empty() { return "Give the script a name." }
+    for i in 0..name.len() { let c = name.byte(i); if !(c >= 'a' && c <= 'z' || c >= 'A' && c <= 'Z' || c >= '0' && c <= '9' && i > 0) { return "The name of a script is one word of plain letters and digits that starts with a letter, such as PlayerCamera." } }
+    if name == "Scripts" { return "The engine needs the name Scripts for itself." }
+    name_problem(name)
+}
+
+/// Makes a new script that does nothing yet. Returns its file.
+fn App.write_script(mut a: App, folder: str, name: str, data: bool = false) -> Option<str> needs { Desk } {
+    let path = join(folder, "$name.blood")
+    if (try write_text(join(a.work.path, path), if data { play.new_data_script(name) } else { play.new_script(name) })) is .Err(e) { a.say(.Error, "$name.blood could not be made: ${e.why}"); return .None }
+    a.scripts_moved()
+    .Some(path)
+}
+/// Takes over at once that files of scripts came, went or have another name.
+priv fn App.scripts_moved(mut a: App) needs { Desk } {
+    let root = a.work.path.clone()
+    a.work.files.look(root)
+    a.look_at_scripts()
+    a.ui.again = true
+}
+
+/// A script that nobody wrote in yet takes the new name of its file over. Others keep what people wrote.
+fn App.script_renamed(mut a: App, from: str, to: str) needs { Desk } {
+    let (old, new) = (stem(base_name(from)), stem(base_name(to)))
+    let full = join(a.work.path, to)
+    let text = read_text(full) ?? ""
+    if text == play.new_script(old) { let _ = try write_text(full, play.new_script(new)) } else if text == play.new_data_script(old) { let _ = try write_text(full, play.new_data_script(new)) } else if a.scripts.files.any({ f => f.path == from && f.script.is_some() }) {
+        a.say(.Warning, "$new.blood still holds `pub struct $old`. Please write $new there and before its functions too: a script is a component only when both names are the same.")
+    }
+    a.scripts_moved()
+}
+
+/// Puts a script on objects, as soon as it is a component.
+fn App.add_script(mut a: App, objects: Vec<u64>, path: str) {
+    let name = stem(base_name(path))
+    if a.kinds.find(name) is .Some(k) {
+        if a.kinds.list[k].data { a.say(.Warning, "Can't add the script $name: it describes data. Make files of this type with Assets > Create > Data, and give them to fields of other scripts."); return }
+        if a.kinds.list[k].script { a.add_part(objects, k); return }
+    }
+    let why = match a.scripts.files.find_index({ f => f.path == path }) {
+        .Some(i) => if a.scripts.files[i].script.is_none() { "it holds no `pub struct $name`. The names of the file and the struct must be the same" } else { a.name_taken(a.scripts.files[i]) ?? "" }
+        .None => "its file cannot be read"
+    }
+    if !why.is_empty() { a.say(.Warning, "Can't add the script $name: $why."); return }
+    // A new one has no mistakes yet, so nobody needs to wait for the compiler.
+    if a.scripts.files.any({ f => f.path == path && f.text == play.new_script(name) }) { a.use_scripts(); if a.kinds.find(name) is .Some(k) { a.add_part(objects, k); return } }
+    a.scripts.wanted = .Some((objects.clone(), name.clone()))
+    a.tell(.Message, if a.scripts.is_busy() { "$name comes to the object as soon as the scripts are compiled." } else { "$name comes to the object as soon as the Console shows no errors." })
+}
+
+/// Opens a script at a line, in the program that people chose for that.
+fn App.edit_script(mut a: App, path: str, line: u64) needs { Desk } {
+    if a.web { a.choose_files([path.clone()]); a.open_win(.Inspector); a.tell(.Message, "A browser cannot open files in other programs. The Inspector shows the text."); return }
+    if (try Desk.edit(join(a.work.path, path), line, clean_path(a.prefs.text("External Tools", "external_script_editor")))) is .Err(e) { a.say(.Error, "${base_name(path)} did not open: ${e.why}") }
+}
+
+/// Shows where a file is, without choosing it.
+fn App.ping_file(mut a: App, path: str) {
+    a.work.files.search = ""
+    a.work.files.kind = ""
+    a.work.files.folder = parent(path)
+    a.work.files.next_look = 0.0
+    a.layout.open(.Project, a.dock_room())
+    a.ui.again = true
+}
+
+/// What the Inspector says about a script before its text.
+fn App.script_facts(mut a: App, path: str) {
+    let .Some(i) = a.scripts.files.find_index({ f => f.path == path }) else { return }
+    let name = stem(base_name(path))
+    a.ui.group(dir: .Column, w: gui.GROW, pad: gui.Edges { l: 8.0, t: 8.0, r: 8.0 }, gap: 5.0)
+    if a.scripts.files[i].script.is_none() { a.ui.help_box("This file holds no `pub struct $name`, so it is no component. Other scripts can use what it holds.") }
+    for l in a.log.lines { if l.about.stays && l.about.file == path { a.ui.help_box(l.text, if l.kind == .Error { .Error } else { .Warning }) } }
+    a.ui.close()
+}

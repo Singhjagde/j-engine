@@ -63,7 +63,7 @@ pub fn find_game(dir: str) -> str needs { std.sys.Fs } fails { Stop } {
         if up == at { break }
         at = up
     }
-    fail stopped("There is no game in $first.", "Go to a game's folder, pass --dir FOLDER, or make a game with: bengine new NAME")
+    fail stopped("There is no project and no game in $first.", "Go to its folder, pass --dir FOLDER, or make a project with: bengine new NAME --template 3d")
 }
 
 /// Every file under `root`, as paths relative to it, in a fixed order.

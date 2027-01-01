@@ -1,0 +1,15 @@
+namespace game
+
+/// Something to collect.
+pub struct Coin {
+    treasure: Treasure
+    words: play.TextAsset
+}
+
+pub fn Coin.on_trigger_enter(mut me: Coin, mut g: play.Game, other: play.GameObject) {
+    if me.treasure.next is .Some(t) { g.log("${me.treasure.title}, and then ${t.title} for ${t.worth}, of ${Treasure.all(g).len()}") }
+    g.send_message("collect", .Number(me.treasure.worth.to_f64()), other)
+    g.destroy()
+}
+
+pub fn Coin.on_destroy(mut me: Coin, mut g: play.Game) { g.log(g.text_of(me.words).trim().clone()) }

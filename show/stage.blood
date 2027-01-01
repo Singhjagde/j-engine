@@ -126,9 +126,10 @@ pub fn Stage.give(mut st: Stage, mut r: render.Renderer, mut g: gfx.Gpu, k: scen
     st.dirty = true
     match w.use_as {
         .Settings => {
-            let kind = scene.settings_kind(scene.file_kind(w.path))
-            let made = try { k.load_part(kind, text_of(bytes)?, mut problems)? }
-            let a = match made { .Ok(part) => Asset { part, time }, .Err(e) => { problems.push(e.why); Asset { part: k.make(if kind.is_empty() { "Material" } else { kind }), surface: st.missing, stale: false } } }
+            let data = scene.file_kind(w.path) == "data"
+            let kind = if data { "" } else { scene.settings_kind(scene.file_kind(w.path)) }
+            let made = try { let text = text_of(bytes)?; k.load_part(if data { scene.data_type(text) } else { kind }, text, mut problems)? }
+            let a = match made { .Ok(part) => Asset { part, time }, .Err(e) => { problems.push(e.why); Asset { part: if data { scene.Part {} } else { k.make(if kind.is_empty() { "Material" } else { kind }) }, surface: st.missing, stale: false } } }
             st.assets.insert(w.path.clone(), a)
             st.coat(mut r, mut g, k, w.path)
         }
@@ -175,8 +176,16 @@ pub fn read_picture(bytes: Vec<u8>) -> Option<(u32, u32, Vec<u8>)> {
 /// Whether the settings in a file are known. Asks for them when they are not.
 pub fn Stage.knows(mut st: Stage, path: str) -> bool {
     if st.assets.contains_str(path) { return true }
-    if !scene.settings_kind(scene.file_kind(path)).is_empty() { st.want(path, .Settings) }
+    if !scene.settings_kind(scene.file_kind(path)).is_empty() || scene.file_kind(path) == "data" { st.want(path, .Settings) }
     false
+}
+
+/// Brings files of data up to date after the scripts that describe them changed.
+pub fn Stage.renew(mut st: Stage, k: scene.Kinds) {
+    for path in st.assets.keys_view().to_vec() {
+        let .Some(a) = st.assets.get_cloned_str(path) else { continue }
+        if k.renew(a.part) is .Some(p) { a.part = p; st.assets.insert(path.clone(), a) }
+    }
 }
 
 /// Gives the card what a material says now.

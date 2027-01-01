@@ -24,6 +24,11 @@ pub struct Doc {
     prefab: bool = false
     /// Where the Scene views looked from while something else was open.
     looks: Vec<Look> = []
+    /// The file as it was read or written last: its size, its time, a number for its text, and when that was.
+    seen_size: u64 = 0
+    seen_time: i64 = 0
+    seen_text: u64 = 0
+    seen_at: i64 = 0
     /// Grows with every change that is done, so that others can tell scenes apart.
     opened: u64 = 0
 }
@@ -101,13 +106,13 @@ fn App.redo(mut a: App) {
     a.doc.chosen = a.doc.history.redo(mut a.doc.scene)
     a.after_undo()
 }
-fn App.after_undo(mut a: App) { a.restore_files(); a.doc.mend(); for id in a.doc.chosen.clone() { a.doc.reveal(id) }; if !a.doc.chosen.is_empty() { a.work.files.chosen = [] }; a.ui.again = true }
+fn App.after_undo(mut a: App) { a.renew_scripts(); a.restore_files(); a.doc.mend(); for id in a.doc.chosen.clone() { a.doc.reveal(id) }; if !a.doc.chosen.is_empty() { a.work.files.chosen = [] }; a.ui.again = true }
 
 /// Puts materials back that an undo or redo changed.
 priv fn App.restore_files(mut a: App) {
     for (path, part) in std.mem.take(mut a.doc.history.restored) {
         let .Some(x) = a.stage.assets.get_cloned_str(path) else { continue }
-        x.part = part.clone()
+        x.part = a.kinds.renew(part) ?? part.clone()
         x.changed = true
         x.stale = true
         a.stage.assets.insert(path.clone(), x)
@@ -235,14 +240,17 @@ fn App.set_doc(mut a: App, move d: Doc) {
 /// Opens a scene file of the project.
 fn App.load_scene(mut a: App, path: str) needs { Desk } {
     let problems: Vec<str> = []
+    let known = 0u64
     let done = try {
         let text = read_text(join(a.work.path, path))?
         a.read_prefabs_of(text)
+        known = std.hash.fnv1a(text)
         scene.Scene.load(a.kinds, text, mut problems, a.shelf) catch { e => fail Trouble { why: e.why } }
     }
     match move done {
         .Ok(s) => {
             a.set_doc(Doc { scene: s, path: path.clone() })
+            a.saw_scene(known)
             for p in problems { a.log.add(.Warning, "$path: $p") }
             if problems.len() > 0 { a.say(.Warning, "${base_name(path)} has ${problems.len()} ${if problems.len() == 1 { "problem" } else { "problems" }}. The Console lists ${if problems.len() == 1 { "it" } else { "them" }}.") }
             a.work.recent.retain({ x => x != path })
@@ -254,6 +262,47 @@ fn App.load_scene(mut a: App, path: str) needs { Desk } {
     }
 }
 
+/// Notes what the file of the scene is now.
+priv fn App.saw_scene(mut a: App, text: u64) needs { Desk } {
+    let (size, time) = Desk.info(join(a.work.path, a.doc.path))
+    a.doc.seen_size = size
+    a.doc.seen_time = time
+    a.doc.seen_text = text
+    a.doc.seen_at = a.now
+}
+
+/// Reads the open scene again when another program changed its file, such as an AI that builds a level
+/// while people watch. Changes that are not saved are only lost when people agree.
+fn App.look_at_scene(mut a: App) needs { Desk } {
+    let down = a.ui.input.down
+    if a.playing() || a.doc.prefab || a.doc.path.is_empty() || a.question.what != .Nothing || down[0] || down[1] || down[2] { return }
+    let full = join(a.work.path, a.doc.path)
+    if !Desk.exists(full) { return }
+    // Files know whole seconds, so one that was just written may have changed once more since.
+    let (size, time) = Desk.info(full)
+    if size == a.doc.seen_size && time == a.doc.seen_time && a.doc.seen_at > time + 1 { return }
+    let .Ok(text) = try read_text(full) else { return }
+    let known = std.hash.fnv1a(text)
+    let same = known == a.doc.seen_text
+    a.saw_scene(known)
+    if same { return }
+    a.doc.commit()
+    if !a.doc.is_dirty() { a.reload_scene(); return }
+    a.then = .Nothing
+    a.ask(Question { what: .Reload, title: "Scene Changed on Disk", text: "Another program changed the file of \"${a.doc.name()}\", and the scene has changes here that are not saved.\n\nDo you want to read the file again? Your changes will be lost.", yes: "Reload", no: "Keep Mine" })
+}
+fn App.reload_scene(mut a: App) needs { Desk } {
+    let (path, before, opened) = (a.doc.path.clone(), a.doc.clone(), a.doc.opened)
+    a.load_scene(path)
+    if a.doc.opened == opened { return }
+    a.doc.chosen = before.chosen.clone()
+    a.doc.open = before.open.clone()
+    a.doc.hidden = before.hidden.clone()
+    a.doc.locked = before.locked.clone()
+    a.doc.mend()
+    a.tell(.Message, "Another program changed ${a.doc.name()}, so it was read again.")
+}
+
 /// Writes the scene into its file. A new scene needs a name first. Returns whether it is saved.
 fn App.save_scene(mut a: App) -> bool needs { Desk } {
     if a.playing() { a.say(.Warning, "Changes in play mode are not kept, so there is nothing to save. Stop the game first."); return false }
@@ -262,9 +311,11 @@ fn App.save_scene(mut a: App) -> bool needs { Desk } {
     if a.doc.prefab { a.save_prefab(); return true }
     if a.doc.path.is_empty() { a.start_save_as(); return false }
     let path = join(a.work.path, a.doc.path)
-    let done = try { Desk.make_folder(folder_of(path))?; write_text(path, a.doc.scene.save(a.kinds, VERSION, a.shelf))? }
+    let text = a.doc.scene.save(a.kinds, VERSION, a.shelf)
+    let done = try { Desk.make_folder(folder_of(path))?; write_text(path, text)? }
     if done is .Err(e) { a.say(.Error, "${base_name(path)} could not be saved: ${e.why}"); return false }
     a.doc.saved_at = .Some(a.doc.history.at)
+    a.saw_scene(std.hash.fnv1a(text))
     a.work.files.next_look = 0.0
     a.ui.again = true
     true

@@ -5,7 +5,7 @@ namespace editor
 @derive(Copy, Eq, Show) enum Front { Nothing, Create, RenameProject, SaveScene, SaveLayout, About, Licenses, Search, Pick }
 
 /// A question with one dangerous or important answer.
-@derive(Copy, Eq, Show) enum Asked { Nothing, Tell, RemoveProject, RemoveMissing, TrashFiles, SaveFirst, Discard }
+@derive(Copy, Eq, Show) enum Asked { Nothing, Tell, RemoveProject, RemoveMissing, TrashFiles, SaveFirst, Discard, Reload }
 @derive(std.Default) struct Question { what: Asked = .Nothing, title: str = "", text: str = "", yes: str = "", no: str = "", tick: str = "", ticked: bool = false, danger: bool = false }
 
 struct Toast { kind: LineKind, text: str, until: f64 }
@@ -33,6 +33,8 @@ pub struct App {
     system: str = ""
     /// The editor is a page in a browser, which has no file manager and no recycle bin.
     web: bool = false
+    /// See `Host`.
+    guest: bool = false
     prefs: Book
     acts: Vec<ActInfo>
     kinds: scene.Kinds
@@ -73,6 +75,10 @@ pub struct App {
     game: GameView = GameView {}
     /// The game that runs in play mode.
     run: play.Game
+    profiler: Profiler = Profiler {}
+    /// How many seconds the host needed to send the last frame's commands to the graphics card.
+    card_time: f64 = 0.0
+    runner: Runner = Runner {}
     /// The area of the Game view, for its shape.
     game_id: u64 = 0
     tree: Tree = Tree {}
@@ -86,6 +92,9 @@ pub struct App {
     pick: Pick = Pick {}
     pages: Pages = Pages {}
 
+    /// The scripts of the project, and the engine's own code that their program needs: names and texts.
+    scripts: Scripts = Scripts {}
+    sources: Vec<(str, str)> = []
     log: Log = Log {}
     front: Front = .Nothing
     /// The front dialog opened in this frame, so its first field takes the keyboard.
@@ -124,6 +133,8 @@ pub struct App {
     full: bool = false
     /// The next frame is also drawn into `picture`, which the host then saves.
     shot: bool = false
+    /// Only this part of the window belongs on the picture, in pixels.
+    shot_part: Option<gui.Rect> = .None
     picture: gfx.Texture = gfx.Texture {}
     /// Text for the clipboard.
     copied: Option<str> = .None
@@ -135,7 +146,9 @@ pub struct App {
 @derive(std.Json) pub struct NamedLayout { name: str, layout: Layout }
 
 /// What the host knows about the computer.
-pub struct Host { home: str, renderer: str, card: str, system: str, shaders: str, web: bool = false }
+/// A guest works in a project without leaving traces: it remembers nothing, keeps its own program of the
+/// scripts, and a window with the same project may be open meanwhile.
+pub struct Host { home: str, renderer: str, card: str, system: str, shaders: str, web: bool = false, guest: bool = false }
 
 /// Opens the editor with the list of projects. `shaders` in `host` is the ending of the shader files
 /// that its graphics card reads: `spv` or `wgsl`.
@@ -148,17 +161,20 @@ pub fn App.open(p: pack.Pack, host: Host) -> App needs { Desk } fails { gui.Miss
     let kinds = match try scene.Kinds.standard() { .Ok(k) => k, .Err(_) => fail gui.MissingAsset { name: "components" } }
     let doc = Doc { scene: scene.Scene.start(kinds) }
     let a = App {
-        ui: move ui, home: host.home.clone(), renderer: host.renderer.clone(), card: host.card.clone(), system: host.system.clone(), web: host.web
+        ui: move ui, home: host.home.clone(), renderer: host.renderer.clone(), card: host.card.clone(), system: host.system.clone(), web: host.web, guest: host.guest
         prefs: Book.read(PREFERENCES), acts: all_acts(), kinds: kinds.clone(), layout: Layout.named("Default"), layout_else: Layout.named("Small")
         work: Work { project: Book.read(PROJECT_SETTINGS) }, doc: move doc, run: play.Game.new(kinds, play.Rules {}), draw: move draw, views: [View {} for _ in 0..4], ui_shader: shader.to_vec(), licenses: Licenses.read(p)
+        sources: [(name[4..name.len()].clone(), std.text.from_utf8_lossy(p.get(name) ?? [])) for name in p.names("src/")]
     }
     let (now, ahead) = Desk.now()
     a.now = now
     a.ahead = ahead
     a.log.now = now + ahead
-    a.log.add(.Message, "J Engine $VERSION, ${host.renderer} on ${host.card}")
-    let _ = try Desk.make_folder(a.home)
-    a.load_own_files()
+    if !a.guest {
+        a.log.add(.Message, "J Engine $VERSION, ${host.renderer} on ${host.card}")
+        let _ = try Desk.make_folder(a.home)
+        a.load_own_files()
+    }
     a.use_prefs()
     a.sort_projects()
     if a.prefs.on("General", "load_previous_project") && a.projects.len() > 0 {
@@ -211,6 +227,7 @@ fn App.room(a: App) -> f32 { a.ui.width / a.text_part() }
 /// Describes and draws one frame. Give it everything that happened since the last one.
 pub fn App.frame(mut a: App, mut g: gfx.Gpu, events: [gui.Event], time: f64, width: u32, height: u32, scale: f32) needs { Desk } {
     let step = std.f64.clamp(time - a.time, 0.0, 0.1)
+    let began = if a.measures() { Desk.ticks() } else { 0.0 }
     a.time = time
     a.copied = .None
     let (now, ahead) = Desk.now()
@@ -219,6 +236,8 @@ pub fn App.frame(mut a: App, mut g: gfx.Gpu, events: [gui.Event], time: f64, wid
     a.log.now = now + ahead
     for e in events { if e == gui.Event.Focus(true) { a.look_again = true } }
     a.pace.take(step)
+    a.make_scripts()
+    a.game_input(events)
     a.play_on(step)
     for v in mut a.views { v.shown = false }
     let used = 0u64
@@ -236,7 +255,9 @@ pub fn App.frame(mut a: App, mut g: gfx.Gpu, events: [gui.Event], time: f64, wid
         if more == 4 { a.ui.wake = 0.0; break }
         more += 1
     }
+    let from = if a.measures() { Desk.ticks() } else { 0.0 }
     if !a.work.path.is_empty() { a.draw_pictures(mut g) }
+    if a.measures() { a.profiler.drawing += Desk.ticks() - from }
     let outside = a.ui.theme.outside
     a.ui.paint.show(mut g, a.ui_shader, width, height, outside)
     if a.picture.id != 0 { g.free_texture(a.picture); a.picture = gfx.Texture {} }
@@ -246,6 +267,7 @@ pub fn App.frame(mut a: App, mut g: gfx.Gpu, events: [gui.Event], time: f64, wid
         a.ui.paint.show(mut g, a.ui_shader, width, height, outside, a.picture)
     }
     a.save_soon()
+    if began > 0.0 { a.keep_costs(Desk.ticks() - began) }
 }
 
 /// Ends the step that can be undone when nobody holds or types anything, and draws the pictures of the
@@ -345,7 +367,8 @@ fn App.tell(mut a: App, kind: LineKind, text: str) {
 priv fn App.show_toasts(mut a: App) {
     let now = a.time
     a.toasts.retain { x => x.until > now }
-    if a.toasts.is_empty() { return }
+    // Programs read the Console, and want nothing in front of their pictures of a game.
+    if a.toasts.is_empty() || a.guest && a.playing() { return }
     let t = a.ui.theme
     // They hang at the bottom. A dialog has its buttons there, so then it is the top.
     let y: f32 = if a.ui.has_dialog() { 0.0 } else { 1.0 }
@@ -409,6 +432,7 @@ priv fn App.answer(mut a: App, what: Asked, ticked: bool) needs { Desk } {
         .RemoveMissing => a.remove_missing()
         .TrashFiles => a.trash_files()
         // A new scene needs a name first; what was going on waits until it has one.
+        .Reload => a.reload_scene()
         .Discard => { let path = a.doc.path.clone(); a.load_scene(path) }
         .SaveFirst => { if a.save_scene() { let then = a.then.clone(); a.go_on(then) } }
     }
@@ -438,16 +462,23 @@ priv fn App.save_soon(mut a: App) needs { Desk } {
 
 /// Writes the open project, and the editor's settings, shortcuts and layouts. One of them still
 /// gets saved when the other cannot. Scenes are saved by people themselves.
+/// The last thing before the program ends.
+pub fn App.close(mut a: App) needs { Desk } {
+    a.save_all()
+    if a.scripts.compiler != 0 { Desk.stop(a.scripts.compiler); a.scripts.compiler = 0 }
+    if a.runner.id != 0 { Desk.stop(a.runner.id); a.runner.id = 0 }
+}
 pub fn App.save_all(mut a: App) needs { Desk } {
     a.save_at = 0.0
     if !a.work.path.is_empty() {
         let project = try {
             if a.work.changed { save_project(a.work.path, a.work.project)?; a.work.changed = false }
-            save_state(a.work.path, a.state_now())?
+            if !a.guest { save_state(a.work.path, a.state_now())? }
         }
         if project is .Err(e) { a.say(.Error, "The project could not be saved: ${e.why}") }
         a.save_assets()
     }
+    if a.guest { return }
     let large = if a.is_small { a.layout_else.save() } else { a.layout.save() }
     let own = try {
         write_text(join(a.home, "preferences.json"), a.prefs.save([]))?

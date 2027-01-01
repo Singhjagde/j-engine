@@ -1,0 +1,6 @@
+{
+  "engine": "0.3.0",
+  "data_type": "Treasure",
+  "worth": 5,
+  "next": "Assets/Data/Silver.asset"
+}

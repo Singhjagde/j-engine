@@ -4,6 +4,11 @@ namespace bengine
 /// The folders that the editor is made of.
 priv const EDITOR_PARTS: [str; 13] = ["apps", "assets", "editor", "gfx", "gui", "host/glfw", "host/page", "pack", "physics", "play", "render", "scene", "show"]
 
+/// The packages that the scripts of a game are compiled with, and what those get from Blood. The editor
+/// for computers carries their code with it.
+priv const GAME_PARTS: [str; 7] = ["gfx", "pack", "physics", "play", "render", "scene", "show"]
+priv const GAME_NEEDS: [str; 2] = ["image", "math"]
+
 /// How to build and open the editor.
 struct EditorAsk { project: str = "", web: bool = false, port: u32 = 0, open: bool = false, only_build: bool = false, dev: bool = false }
 
@@ -40,7 +45,11 @@ priv fn build_editor(p: Place, ask: EditorAsk, quiet: bool) -> bool needs { std.
         std.sys.Fs.remove(out) catch { _ => fail stopped("The editor is open, so the new one cannot take its place.", "Close J Engine, then run this again.") }
     }
     std.sys.Fs.rename(fresh, out)?
-    let _ = pack_folder("${p.home}/assets", "$folder/jengine.pack")?
+    let files = files_of("${p.home}/assets")?
+    if files.is_empty() { fail stopped("The folder ${p.home}/assets is empty, but the editor's fonts and icons belong there.") }
+    // Browsers cannot compile scripts, so they need not load the code either.
+    if !ask.web { files.append_move(game_code(p.home)?) }
+    std.sys.Fs.write_atomic("$folder/jengine.pack", pack.write(files))?
     if ask.web {
         for f in files_under("${p.home}/host/page") { std.sys.Fs.write_atomic("$folder/$f", std.sys.Fs.read("${p.home}/host/page/$f")?)? }
         std.sys.Fs.write_atomic("$folder/logo.svg", std.sys.Fs.read("${p.home}/assets/icons/logo.svg")?)?
@@ -50,13 +59,44 @@ priv fn build_editor(p: Place, ask: EditorAsk, quiet: bool) -> bool needs { std.
     true
 }
 
-/// Puts every file of a folder into the one file that the editor reads. Returns how many there were.
-priv fn pack_folder(folder: str, out: str) -> u64 needs { std.sys.Fs } fails { Stop, std.sys.IoError } {
+/// Every file of a folder, for the one file that the editor reads.
+priv fn files_of(folder: str) -> Vec<pack.File> needs { std.sys.Fs } fails { std.sys.IoError } {
     let files: Vec<pack.File> = []
     for f in files_under(folder) { files.push(pack.File { name: f.clone(), bytes: std.sys.Fs.read("$folder/$f")? }) }
-    if files.is_empty() { fail stopped("The folder $folder is empty, but the editor's fonts and icons belong there.") }
-    std.sys.Fs.write_atomic(out, pack.write(files))?
-    files.len()
+    files
+}
+
+/// The engine's own code that becomes a part of every game with scripts, in the folder `src`.
+priv fn game_code(home: str) -> Vec<pack.File> needs { std.sys.Fs } fails { Stop, std.sys.IoError } {
+    let files: Vec<pack.File> = []
+    for part in GAME_PARTS {
+        for f in files_under("$home/$part") {
+            // Games draw nothing themselves, so they need no graphics card either.
+            if !f.ends_with(".blood") || f.ends_with("_tests.blood") || part == "gfx" && f.contains("/") { continue }
+            files.push(pack.File { name: "src/$part/$f", bytes: std.sys.Fs.read("$home/$part/$f")? })
+        }
+    }
+    let own = std.sys.Fs.read_text("$home/workspace.blood") catch { _ => fail stopped("The engine has no workspace.blood.") }
+    let version = ""
+    for line in own.lines() { if line.trim().starts_with("toolchain:") { version = line.trim().clone() } }
+    let members = ""
+    for part in GAME_PARTS { members.push(", \"$part\"") }
+    files.push(pack.File { name: "src/workspace.blood", bytes: std.bytes.of_str("Workspace {\n    members: [\"game\"$members]\n    $version\n}\n") })
+    files.push(pack.File { name: "src/package.lock", bytes: std.bytes.of_str(locked(std.sys.Fs.read_text("$home/package.lock") ?? "", GAME_NEEDS)) })
+    files
+}
+
+/// The part of a `package.lock` that is about some packages only.
+fn locked(lock: str, names: [str]) -> str {
+    let out = "Lock {\n  deps: [\n"
+    let keep = false
+    for line in lock.lines() {
+        if line == "    LockedDep {" { keep = false; continue }
+        for n in names { if line == "      name: \"$n\"" { keep = true; out.push("    LockedDep {\n") } }
+        if keep && line.starts_with("    ") { out.push("$line\n") }
+    }
+    out.push("  ]\n}\n")
+    out
 }
 
 /// Builds what is needed, then opens the editor and lets go of it, or serves it to browsers.

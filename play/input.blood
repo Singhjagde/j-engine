@@ -8,15 +8,39 @@ pub fn key_code(name: str) -> u32 {
     if n.len() == 1 { let c = std.text.upper(n); return c.byte(0).to_u32() }
     if n.starts_with("f") && n.len() < 4 { let i = std.num.parse_u32(n[1..n.len()]) ?? 0; if i >= 1 && i <= 12 { return 289 + i } }
     if n.starts_with("mouse ") { let i = std.num.parse_u32(n[6..n.len()]) ?? 9; if i < 3 { return 500 + i } }
+    if n.starts_with("joystick button ") { let i = std.num.parse_u32(n[16..n.len()]) ?? 99; if i < 15 { return 600 + i } }
     if n.starts_with("[") && n.len() == 3 { let c = n.byte(1); if c >= '0' && c <= '9' { return 320 + (c - '0').to_u32() } }
     match n {
         "space" => 32, "escape" | "esc" => 256, "return" | "enter" => 257, "tab" => 258, "backspace" => 259, "insert" => 260, "delete" => 261, "right" => 262, "left" => 263, "down" => 264, "up" => 265
-        "page up" => 266, "page down" => 267, "home" => 268, "end" => 269, "left shift" | "shift" => 340, "left ctrl" | "ctrl" => 341, "left alt" | "alt" => 342, "right shift" => 344, "right ctrl" => 345, "right alt" => 346, "enter keypad" => 335, _ => 0
+        "page up" => 266, "page down" => 267, "home" => 268, "end" => 269, "left shift" | "shift" => 340, "left ctrl" | "ctrl" => 341, "left alt" | "alt" => 342, "right shift" => 344, "right ctrl" => 345, "right alt" => 346, "enter keypad" => 335, "comma" => 44, _ => 0
     }
 }
 
-/// An axis: keys that push a number toward -1 and 1, such as A and D.
-pub struct Axis { name: str, back: Vec<u32>, ahead: Vec<u32>, speed: f64 = 3.0 }
+/// The sticks and triggers of a gamepad, as the settings name them. Up and right are 1.
+pub const STICKS: [str; 7] = ["", "left x", "left y", "right x", "right y", "left trigger", "right trigger"]
+/// Sticks never rest exactly in the middle, so less than this counts as nothing.
+priv const DEAD: f64 = 0.19
+
+/// An axis: keys that push a number toward -1 and 1, such as A and D, and a stick that does the same.
+@derive(Eq, Show) pub struct Axis { name: str, back: Vec<u32>, ahead: Vec<u32>, speed: f64 = 3.0, stick: u64 = 0 }
+
+/// Reads an axis as the project's settings write it, such as `Horizontal, left, right, a, d, 3, , left x`:
+/// its name, the negative button, the positive one, another pair of them, the speed, a button of a
+/// gamepad and one of its sticks.
+pub fn read_axis(text: str) -> Axis {
+    let p = [x.trim().clone() for x in text.split(",")]
+    while p.len() < 8 { p.push("") }
+    Axis { name: p[0].clone(), back: codes([p[1].clone(), p[3].clone()]), ahead: codes([p[2].clone(), p[4].clone(), p[6].clone()]), speed: std.num.parse_f64(p[5]) ?? 3.0, stick: (for i in 0..STICKS.len() { if STICKS[i] == p[7] { break i } } else { 0 }) }
+}
+priv fn codes(names: Vec<str>) -> Vec<u32> { [key_code(x) for x in names if key_code(x) != 0] }
+/// The axes that every new project has, named as in Unity.
+pub fn usual_settings() -> Vec<str> {
+    [
+        "Horizontal, left, right, a, d, 3, , left x", "Vertical, down, up, s, w, 3, , left y", "Fire1, , left ctrl, , mouse 0, 1000, joystick button 2", "Fire2, , left alt, , mouse 1, 1000, joystick button 1"
+        "Fire3, , left shift, , mouse 2, 1000, joystick button 3", "Jump, , space, , , 1000, joystick button 0", "Submit, , return, , space, 1000, joystick button 0", "Cancel, , escape, , , 1000, joystick button 1"
+        "Fire3 | | left shift | | mouse 2 | 1000 | joystick button 3 |", "Jump | | space | | | 1000 | joystick button 0 |", "Submit | | return | | space | 1000 | joystick button 0 |", "Cancel | | escape | | | 1000 | joystick button 1 |"
+    ]
+}
 
 pub struct Input {
     down: Vec<u32> = []
@@ -34,39 +58,37 @@ pub struct Input {
     axes: Vec<Axis> = usual_axes()
     /// Where each axis is now. It follows the keys with a little delay.
     values: Vec<f64> = []
+    /// Where the sticks of the gamepad are, in the order of `STICKS`.
+    sticks: Vec<f64> = []
     /// The mouse is hidden and stays in the window, for looking around.
     locked: bool = false
     /// The mouse is over the picture of the game.
     inside: bool = false
 }
 
-/// The axes that every new project of Unity has.
-pub fn usual_axes() -> Vec<Axis> {
-    [
-        Axis { name: "Horizontal", back: [key_code("left"), key_code("a")], ahead: [key_code("right"), key_code("d")] }
-        Axis { name: "Vertical", back: [key_code("down"), key_code("s")], ahead: [key_code("up"), key_code("w")] }
-        Axis { name: "Fire1", back: [], ahead: [key_code("left ctrl"), key_code("mouse 0")], speed: 1000.0 }
-        Axis { name: "Fire2", back: [], ahead: [key_code("left alt"), key_code("mouse 1")], speed: 1000.0 }
-        Axis { name: "Fire3", back: [], ahead: [key_code("left shift"), key_code("mouse 2")], speed: 1000.0 }
-        Axis { name: "Jump", back: [], ahead: [key_code("space")], speed: 1000.0 }
-        Axis { name: "Submit", back: [], ahead: [key_code("return"), key_code("enter keypad"), key_code("space")], speed: 1000.0 }
-        Axis { name: "Cancel", back: [], ahead: [key_code("escape")], speed: 1000.0 }
-    ]
-}
+pub fn usual_axes() -> Vec<Axis> { [read_axis(x) for x in usual_settings()] }
 
 /// A key or a mouse button went down or up.
 pub fn Input.press(mut i: Input, key: u32, down: bool) {
     if down { if !i.down.contains(key) { i.down.push(key); i.pressed.push(key) } } else if i.down.contains(key) { i.down.retain({ k => k != key }); i.released.push(key) }
 }
 /// Lets go of everything, for example when the window goes to the back.
-pub fn Input.let_go(mut i: Input) { for k in i.down.clone() { i.press(k, false) } }
+pub fn Input.let_go(mut i: Input) { i.sticks.clear(); for k in i.down.clone() { i.press(k, false) } }
 
 pub fn Input.is_down(i: Input, key: u32) -> bool { i.down.contains(key) }
+
+/// A stick of the gamepad moved. `n` is its place in `STICKS`.
+pub fn Input.lean(mut i: Input, n: u64, to: f64) { while i.sticks.len() < STICKS.len() { i.sticks.push(0.0) }; if n < i.sticks.len() { i.sticks[n] = to } }
+/// How far the stick of an axis is away from its rest.
+priv fn Input.stick(i: Input, name: str) -> f64 {
+    for a in i.axes { if a.name == name && a.stick > 0 && a.stick < i.sticks.len() { let x = i.sticks[a.stick]; if std.f64.abs(x) > DEAD { return std.f64.clamp(x, -1.0, 1.0) } } }
+    0.0
+}
 
 /// Where an axis would be without any delay: -1, 0 or 1.
 pub fn Input.raw(i: Input, name: str) -> f64 {
     match name { "Mouse X" => { return i.dx * 0.1 }, "Mouse Y" => { return i.dy * 0.1 }, "Mouse ScrollWheel" => { return i.wheel * 0.1 }, _ => {} }
-    let n: f64 = 0.0
+    let n = i.stick(name)
     for a in i.axes { if a.name == name { if a.back.any({ k => i.down.contains(k) }) { n -= 1.0 }; if a.ahead.any({ k => i.down.contains(k) }) { n += 1.0 } } }
     std.f64.clamp(n, -1.0, 1.0)
 }
@@ -80,6 +102,8 @@ fn Input.go_on(mut i: Input, step: f64) {
     while i.values.len() < i.axes.len() { i.values.push(0.0) }
     for n in 0..i.axes.len() {
         let to = i.raw(i.axes[n].name)
+        // A stick is as quick or slow as the hand already.
+        if i.stick(i.axes[n].name) != 0.0 { i.values[n] = to; continue }
         // The other direction starts from the middle at once.
         if to * i.values[n] < 0.0 { i.values[n] = 0.0 }
         let way = i.axes[n].speed * step

@@ -1,0 +1,7 @@
+namespace game
+
+/// Ends the game after a moment.
+pub struct Ending {}
+
+pub fn Ending.start(mut me: Ending, mut g: play.Game) { g.log("The second scene"); g.invoke("leave", 0.5) }
+pub fn Ending.leave(mut me: Ending, mut g: play.Game) { g.log("Goodbye"); g.quit_game() }

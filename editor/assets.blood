@@ -7,15 +7,18 @@ pub const ASSETS: str = "Assets"
 /// What a file is, by its ending.
 pub fn asset_kind(name: str) -> str { scene.file_kind(name) }
 pub fn asset_icon(kind: str) -> str {
-    match kind {
+    match kind.split(" ")[0] {
+        "data" => "c-data"
         "scene" => "c-scene", "prefab" => "prefab", "material" => "material", "physics" => "c-physic", "script" => "c-script", "shader" => "c-shader", "animation" => "c-animation", "texture" => "c-image"
         "sound" => "c-wave", "mesh" => "model", "text" => "c-page-text", "font" => "c-font", "folder" => "c-folder", _ => "c-page"
     }
 }
 pub fn asset_title(kind: str) -> str {
+    // Files of data are called after their type.
+    if kind.starts_with("data ") { return scene.name_words(kind[5..kind.len()].clone()) }
     match kind {
         "scene" => "Scene", "prefab" => "Prefab", "material" => "Material", "physics" => "Physics Material", "script" => "Blood Script", "shader" => "Shader", "animation" => "Animation Clip", "texture" => "Texture 2D"
-        "sound" => "Audio Clip", "mesh" => "Mesh", "text" => "Text Asset", "font" => "Font", "folder" => "Folder", _ => "File"
+        "sound" => "Audio Clip", "mesh" => "Mesh", "text" => "Text Asset", "font" => "Font", "data" => "Data", "folder" => "Folder", _ => "File"
     }
 }
 

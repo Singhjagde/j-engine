@@ -1,0 +1,9 @@
+namespace game
+
+/// What something to collect is worth. Each file in the folder Data describes one.
+// data
+pub struct Treasure {
+    title: str = "Gold"
+    worth: u64 = 1
+    next: Option<Treasure>
+}

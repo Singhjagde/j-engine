@@ -18,6 +18,8 @@ pub const ME: GameObject = GameObject { id: 0xffff_ffff_ffff_ffff }
 @derive(Eq, Show) pub struct AudioClip { path: str = "" }
 @derive(Eq, Show) pub struct Material { path: str = "" }
 @derive(Eq, Show) pub struct Mesh { path: str = "" }
+/// A file with text, such as a list of levels. `g.text_of(asset)` tells what it says.
+@derive(Eq, Show) pub struct TextAsset { path: str = "" }
 
 /// What a script is asked to do. The first four are our own, and the others are named as in Unity.
 @derive(Copy, Eq) pub enum What {
@@ -25,6 +27,8 @@ pub const ME: GameObject = GameObject { id: 0xffff_ffff_ffff_ffff }
     Awake, OnEnable, Start, FixedUpdate, Update, LateUpdate, OnDisable, OnDestroy
     OnCollisionEnter, OnCollisionStay, OnCollisionExit, OnTriggerEnter, OnTriggerStay, OnTriggerExit, OnJointBreak
     OnMouseDown, OnMouseUp, OnMouseEnter, OnMouseExit, OnMouseOver
+    /// No call at all: physics begins with `slot` 0 and ends with 1. `Game.took` notes when.
+    Clock
 }
 
 /// The functions that the engine calls by itself: the name in a script, the one in `What`, and its bit.
@@ -40,7 +44,7 @@ fn call_list() -> Vec<(str, str, What)> {
 /// One bit for each of them, in the same order.
 fn What.bit(w: What) -> u32 {
     match w {
-        .Make | .Take | .Show | .Invoke => 0, .Awake => 1, .OnEnable => 2, .Start => 4, .FixedUpdate => 8, .Update => 16, .LateUpdate => 32, .OnDisable => 64, .OnDestroy => 128
+        .Make | .Take | .Show | .Invoke | .Clock => 0, .Awake => 1, .OnEnable => 2, .Start => 4, .FixedUpdate => 8, .Update => 16, .LateUpdate => 32, .OnDisable => 64, .OnDestroy => 128
         .OnCollisionEnter => 256, .OnCollisionStay => 512, .OnCollisionExit => 1024, .OnTriggerEnter => 2048, .OnTriggerStay => 4096, .OnTriggerExit => 8192, .OnJointBreak => 16384
         .OnMouseDown => 32768, .OnMouseUp => 65536, .OnMouseEnter => 131072, .OnMouseExit => 262144, .OnMouseOver => 524288
     }
@@ -89,6 +93,16 @@ pub fn Game.know(mut g: Game, move types: Vec<Type>) {
     for t in mut g.types { t.kind = g.kinds.find(t.name) ?? 0 }
 }
 
+/// Scripts from one number up to another, in the order in which they are called.
+fn Game.in_line(g: Game, from: u64, to: u64) -> Vec<u64> {
+    let out = [i for i in from..to]
+    if g.rules.order.is_empty() { return out }
+    let first: Vec<f64> = [if g.rules.order.find_index({ x => x.0 == t.name }) is .Some(i) { g.rules.order[i].1 } else { 0.0 } for t in g.types]
+    // Equal ones stay in the order in which they came.
+    out.sort_by_key({ i => ((first[g.runs[i].type] * 1000.0).to_i64(), i) })
+    out
+}
+
 /// Which type of script a component is, if it is one.
 priv fn Game.type_of(g: Game, kind: u64) -> Option<u64> { if kind == 0 { .None } else { g.types.find_index({ t => t.kind == kind }) } }
 
@@ -101,6 +115,27 @@ priv fn Game.part_of(g: Game, run: u64) -> Option<u64> {
     let kind = g.types[type].kind
     if g.scene.objects.get_view(object) is .Some(o) { for i in 0..o.parts.len() { if o.parts[i].kind == kind { if skip == 0 { return .Some(i) }; skip -= 1 } } }
     .None
+}
+
+/// How often a function of a script was called in a frame, and how many seconds all calls took.
+pub struct Spent { type: u64 = 0, what: What = .Make, name: str, calls: u64 = 0, time: f64 = 0.0 }
+/// What a frame cost in seconds: all of it, and the parts that we know.
+pub struct Costs { scripts: Vec<Spent> = [], physics: f64 = 0.0, whole: f64 = 0.0 }
+
+/// Tells whoever has a clock that physics begins or ends.
+fn Game.tick(mut g: Game, f: (mut Game, Call) -> (), slot: u64) { if g.counts { f(mut g, Call { what: .Clock, type: 0, slot, run: 0, other: NONE }) } }
+
+/// For whoever calls the scripts and has a clock, which this package has not: a call went from one time
+/// to another, in seconds.
+pub fn Game.took(mut g: Game, c: Call, from: f64, to: f64) {
+    if c.what == .Clock { if c.slot == 0 { g.mark = to } else { g.costs.physics += to - g.mark }; return }
+    let i = g.costs.scripts.find_index({ x => x.type == c.type && x.what == c.what && (c.what != .Invoke || x.name.ends_with(".${g.letter_name}")) }) ?? g.costs.scripts.len()
+    if i == g.costs.scripts.len() {
+        let word = match c.what { .Make | .Take | .Show => "fields", .Invoke => g.letter_name.clone(), _ => (for x in call_list() { if x.2 == c.what { break x.0.clone() } } else { "" }) }
+        g.costs.scripts.push(Spent { type: c.type, what: c.what, name: "${g.types[c.type].name}.$word" })
+    }
+    g.costs.scripts[i].calls += 1
+    g.costs.scripts[i].time += to - from
 }
 
 /// Calls a function of a script, if it has it.
@@ -121,9 +156,9 @@ fn Game.settle(mut g: Game, f: (mut Game, Call) -> ()) {
     if g.types.is_empty() { g.letters.clear(); return }
     for _ in 0..1000 {
         g.hear()
-        if g.fresh.is_empty() && g.letters.is_empty() { return }
+        if g.fresh.is_empty() && g.letters.is_empty() && g.stale_data.is_empty() { return }
         let fresh = std.mem.take(mut g.fresh)
-        if !fresh.is_empty() { g.look_at_scripts(fresh); g.wake_scripts(f) }
+        if !fresh.is_empty() || !g.stale_data.is_empty() { g.look_at_scripts(fresh); g.wake_scripts(f) }
         let letters = std.mem.take(mut g.letters)
         for l in move letters {
             if g.runs[l.run].gone { continue }
@@ -167,31 +202,63 @@ priv fn Game.look_at_scripts(mut g: Game, ids: Vec<u64>) {
 /// somebody else changed.
 priv fn Game.wake_scripts(mut g: Game, f: (mut Game, Call) -> ()) {
     for r in std.mem.take(mut g.leaving) { g.end_script(f, r) }
-    let i = 0u64
-    while i < g.runs.len() {
-        let run = i
-        i += 1
-        if g.runs[run].gone { continue }
-        let object = g.runs[run].object
-        let .Some(part) = g.part_of(run) else { continue }
-        let (values, ticked) = if g.scene.objects.get_view(object) is .Some(o) { (o.parts[part].values.clone(), o.parts[part].on) } else { continue }
-        if !g.runs[run].made {
-            g.runs[run].made = true
-            // Start values are in the script already, perhaps more exactly than the table can say them.
-            let fields = g.kinds.list[g.types[g.runs[run].type].kind].fields
-            g.news = [i for i in 0..values.len() if values[i] != fields[i].start]
-            g.runs[run].values = values
-            g.ask(f, run, .Make)
-        } else if g.runs[run].values != values {
-            g.news = [i for i in 0..values.len() if values[i] != g.runs[run].values[i]]
-            g.runs[run].values = values
-            g.ask(f, run, .Take)
-        }
-        let active = g.scene.is_on(object)
-        if active && !g.runs[run].awake { g.runs[run].awake = true; g.ask(f, run, .Awake) }
-        let on = active && ticked
-        if on != g.runs[run].on && !g.runs[run].gone { g.runs[run].on = on; g.ask(f, run, if on { .OnEnable } else { .OnDisable }) }
+    let from = 0u64
+    while from < g.runs.len() { let end = g.runs.len(); for run in g.in_line(from, end) { g.wake_script(f, run) }; from = end }
+    g.stale_data.clear()
+}
+priv fn Game.wake_script(mut g: Game, f: (mut Game, Call) -> (), run: u64) {
+    if g.runs[run].gone { return }
+    let object = g.runs[run].object
+    let .Some(part) = g.part_of(run) else { return }
+    let (values, ticked) = if g.scene.objects.get_view(object) is .Some(o) { (o.parts[part].values.clone(), o.parts[part].on) } else { return }
+    if !g.runs[run].made {
+        g.runs[run].made = true
+        // Start values are in the script already, perhaps more exactly than the table can say them.
+        let fields = g.kinds.list[g.types[g.runs[run].type].kind].fields
+        g.news = [i for i in 0..values.len() if values[i] != fields[i].start]
+        g.runs[run].values = values
+        g.ask(f, run, .Make)
+    } else if g.runs[run].values != values || !g.stale_data.is_empty() && values.any({ v => names_any(v, g.stale_data) }) {
+        g.news = [i for i in 0..values.len() if values[i] != g.runs[run].values[i] || names_any(values[i], g.stale_data)]
+        g.runs[run].values = values
+        g.ask(f, run, .Take)
     }
+    let active = g.scene.is_on(object)
+    if active && !g.runs[run].awake { g.runs[run].awake = true; g.ask(f, run, .Awake) }
+    let on = active && ticked
+    if on != g.runs[run].on && !g.runs[run].gone { g.runs[run].on = on; g.ask(f, run, if on { .OnEnable } else { .OnDisable }) }
+}
+
+priv fn names_any(v: scene.Value, paths: Vec<str>) -> bool { match v { .Asset(p) => paths.contains(p), .List(x) => x.any({ y => names_any(y, paths) }), _ => false } }
+
+/// Takes over what a file of data says. Scripts that use it get the new values in the next frame.
+pub fn Game.take_data(mut g: Game, path: str, text: str) {
+    let problems: Vec<str> = []
+    let .Ok(part) = try g.kinds.load_part(scene.data_type(text), text, mut problems) else { return }
+    g.data.insert(path.clone(), part)
+    // Files that name this one have changed as well.
+    let news: Vec<str> = [path.clone()]
+    while !news.is_empty() {
+        for p in news { if !g.stale_data.contains(p) { g.stale_data.push(p.clone()) } }
+        let found: Vec<str> = []
+        for p in g.data.keys_view() { if g.data.get_view(p) is .Some(d) { if !g.stale_data.contains(p) && d.values.any({ v => names_any(v, news) }) { found.push(p.clone()) } } }
+        news = found
+    }
+}
+/// For the code that the engine writes: what the files of data say.
+pub fn Game.has_data(g: Game, path: str, type: str) -> bool { if g.data.get_view(path) is .Some(p) { g.kinds.of(p).name == type } else { false } }
+pub fn Game.data_field(g: Game, path: str, key: str) -> Option<scene.Value> {
+    let .Some(p) = g.data.get_view(path) else { return .None }
+    let i = g.kinds.field(p, key)
+    let fields = g.kinds.list[p.kind].fields
+    // Start values are in the script already, perhaps more exactly than the table can say them.
+    if i < p.values.len() { if p.values[i] != fields[i].start { return .Some(p.values[i].clone()) } }
+    .None
+}
+pub fn Game.data_paths(g: Game, type: str) -> Vec<str> { let out = [p.clone() for p in g.data.keys_view() if g.has_data(p, type)]; out.sort(); out }
+pub fn Game.data_named(g: Game, type: str, name: str) -> str {
+    for p in g.data_paths(type) { if p.ends_with("/$name.asset") { return p.clone() } }
+    ""
 }
 
 /// Says goodbye to a script.
@@ -207,8 +274,7 @@ priv fn Game.end_script(mut g: Game, f: (mut Game, Call) -> (), run: u64) {
 
 /// Calls a function of every script that is on. Scripts that come while this goes on wait for the next time.
 fn Game.ask_all(mut g: Game, f: (mut Game, Call) -> (), what: What) {
-    let count = g.runs.len()
-    for run in 0..count {
+    for run in g.in_line(0, g.runs.len()) {
         if g.runs[run].gone || !g.runs[run].on || !g.runs[run].started { continue }
         if g.types[g.runs[run].type].calls & what.bit() == 0 { continue }
         g.ask(f, run, what)
@@ -221,10 +287,11 @@ fn Game.start_scripts(mut g: Game, f: (mut Game, Call) -> ()) {
     g.settle(f)
     if !g.changed_scripts { return }
     g.changed_scripts = false
-    let run = 0u64
-    while run < g.runs.len() {
-        if !g.runs[run].gone && g.runs[run].on && !g.runs[run].started { g.runs[run].started = true; g.ask(f, run, .Start); g.settle(f) }
-        run += 1
+    let from = 0u64
+    while from < g.runs.len() {
+        let end = g.runs.len()
+        for run in g.in_line(from, end) { if !g.runs[run].gone && g.runs[run].on && !g.runs[run].started { g.runs[run].started = true; g.ask(f, run, .Start); g.settle(f) } }
+        from = end
     }
 }
 

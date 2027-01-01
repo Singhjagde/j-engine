@@ -96,10 +96,11 @@ priv fn App.show_page(mut a: App, project: bool, name: str, wide: f32) needs { D
     }
     let stage = if project { page_stage(name) } else { 0 }
     if stage > 0 { a.ui.help_box("${kind.about} ${later(stage)}", .Info) }
-    if project && name == "Tags and Layers" { a.show_tags() } else {
+    if project && name == "Tags and Layers" { a.show_tags() } else if project && name == "Input Manager" { a.show_axes() } else if project && name == "Script Execution Order" { a.show_order() } else {
         let part = if project { a.work.project.pages[i].clone() } else { a.prefs.pages[i].clone() }
         let old = part.clone()
         let around = a.around(false)
+        if project && name == "Physics" { around.skip = "layers_apart" }
         let did = show_fields(mut a.ui, if project { a.work.project.kinds } else { a.prefs.kinds }, mut part, [], a.doc.scene, around)
         for x in did {
             if a.carry.is_on() { a.carry.fits = true }
@@ -110,6 +111,7 @@ priv fn App.show_page(mut a: App, project: bool, name: str, wide: f32) needs { D
                 _ => {}
             }
         }
+        if project && name == "Physics" { a.show_matrix() }
         if !project && name == "General" {
             a.ui.space(.Px(1.0), .Px(6.0))
             a.ui.group(w: gui.GROW, gap: 6.0)
@@ -127,6 +129,138 @@ fn App.settings_changed(mut a: App, project: bool) {
     a.changed()
     a.ui.again = true
 }
+
+/// Which layers bump into each other: a tick for every two of them.
+priv fn App.show_matrix(mut a: App) {
+    let t = a.ui.theme
+    let z = a.text_part()
+    a.ui.space(.Px(1.0), .Px(6.0))
+    if !a.ui.fold("Layer Collision Matrix", starts_open: true, strong: true) { return }
+    let names = layers_of(a.work.project)
+    let meets = meets_of(a.work.project)
+    let used = [i for i in 0..32 if !names[i].is_empty()]
+    let side = std.f32.round(20.0 * z)
+    let change: Option<(u64, u64, bool)> = .None
+    a.ui.group(dir: .Column, w: gui.GROW, pad: gui.Edges { l: 14.0 })
+    a.ui.text("Each line goes from its own layer to the last one. Where a column ends stands the layer that it belongs to.", color: .Some(t.text_dim), wrap: true, w: gui.GROW)
+    a.ui.space(.Px(1.0), .Px(4.0))
+    for row in used {
+        a.ui.group(y: .Middle, h: .Px(std.f32.max(side, a.ui.line_height())))
+        a.ui.group(w: .Px(a.ui.label_width - 14.0), clip: true)
+        a.ui.text(names[row])
+        a.ui.close()
+        for c in 0..used.len() {
+            let column = used[used.len() - 1 - c]
+            if column < row { break }
+            let on = (meets[row] >> column.to_u32()) & 1 == 1
+            let words = if row == column { "${names[row]} with itself" } else { "${names[row]} / ${names[column]}" }
+            a.ui.group(w: .Px(side), x: .Middle)
+            if a.ui.check(words, mut on, show: false) { change = .Some((row, column, on)) }
+            let id = a.ui.key(words)
+            a.ui.tip(id, words)
+            a.ui.close()
+        }
+        a.ui.space(.Px(4.0), .Px(1.0))
+        a.ui.text(names[row], color: .Some(t.text_dim))
+        a.ui.close()
+    }
+    a.ui.space(.Px(1.0), .Px(6.0))
+    a.ui.group(gap: 6.0)
+    let (none, all) = (a.ui.button("Disable All"), a.ui.button("Enable All"))
+    a.ui.close()
+    a.ui.close()
+    if change.is_none() && !all && !none { return }
+    let apart: Vec<str> = []
+    for x in 0..32 {
+        for y in x..32 {
+            let on = (meets[x] >> y.to_u32()) & 1 == 1
+            if change is .Some(c) { if c.0 == x && c.1 == y { on = c.2 } }
+            // Layers without a name do not show, so the two buttons leave them as they are.
+            if (all || none) && used.contains(x) && used.contains(y) { on = all }
+            if !on { apart.push("$x / $y") }
+        }
+    }
+    a.set_list("Physics", "layers_apart", apart)
+}
+
+/// The axes that scripts ask for by name, each with its keys.
+priv fn App.show_axes(mut a: App) {
+    let t = a.ui.theme
+    let all = a.work.project.list("Input Manager", "axes")
+    let (changed, drop) = (false, Option<u64>.None)
+    for i in 0..all.len() {
+        let p = [x.trim().clone() for x in all[i].split(",")]
+        while p.len() < 8 { p.push("") }
+        let name = p[0].clone()
+        let (key, title) = ("axis $i", if name.is_empty() { "(no name)" } else { name.clone() })
+        if !a.ui.fold(title, key: key, strong: true) { continue }
+        a.ui.group(dir: .Column, w: gui.GROW, pad: gui.Edges { l: 14.0 }, gap: 2.0)
+        for (n, label, hint) in [(0u64, "Name", "What scripts ask for, such as Jump"), (1, "Negative Button", "A key, such as left"), (2, "Positive Button", "A key, such as space"), (3, "Alt Negative Button", "Another key for the same"), (4, "Alt Positive Button", "Another key for the same"), (6, "Joystick Button", "joystick button 0 is the lower one")] {
+            let _ = a.ui.prop(label)
+            let bad = n > 0 && !p[n].is_empty() && play.key_code(p[n]) == 0
+            let text = p[n].clone()
+            if a.ui.field("axis $i $n", mut text, hint: hint, bad: bad).changed { p[n] = text.replace(",", ""); changed = true }
+            a.ui.close()
+            if bad { a.ui.text("There is no key with this name. Keys are called a, 1, space, left shift, up, f1, mouse 0 or joystick button 0.", color: .Some(t.bad), wrap: true, w: gui.GROW) }
+        }
+        let _ = a.ui.prop("Sensitivity")
+        let speed = std.num.parse_f64(p[5]) ?? 3.0
+        if a.ui.number("axis $i speed", mut speed, low: 0.0) { p[5] = scene.number_text(speed); changed = true }
+        a.ui.close()
+        let _ = a.ui.prop("Joystick Axis")
+        let words = [if x.is_empty() { "None" } else { scene.name_words(x) } for x in play.STICKS]
+        let stick = (for k in 0..play.STICKS.len() { if play.STICKS[k] == p[7] { break k } } else { 0 })
+        if a.ui.choice("axis $i stick", words, mut stick) { p[7] = play.STICKS[stick].clone(); changed = true }
+        a.ui.close()
+        a.ui.group(w: gui.GROW)
+        a.ui.fill()
+        if a.ui.button("Remove $name", tip: "Take this axis out") { drop = .Some(i) }
+        a.ui.close()
+        a.ui.close()
+        all[i] = std.text.join(p, ", ")
+    }
+    a.ui.space(.Px(1.0), .Px(4.0))
+    a.ui.group(gap: 6.0)
+    if a.ui.button("Add Axis", icon: "plus") { all.push("New, , , , , 1000, , "); changed = true }
+    a.ui.close()
+    if drop is .Some(i) { let _ = all.try_remove(i); changed = true }
+    if changed { a.set_list("Input Manager", "axes", all) }
+}
+
+/// The scripts that run before or after the others, each with its number.
+priv fn App.show_order(mut a: App) {
+    let t = a.ui.theme
+    let all = order_of(a.work.project)
+    let (changed, drop) = (false, Option<u64>.None)
+    a.ui.text("Scripts with a lower number run first. Those that are not in this list have the number 0, and run in the order of their objects.", color: .Some(t.text_dim), wrap: true, w: gui.GROW)
+    a.ui.space(.Px(1.0), .Px(4.0))
+    for i in 0..all.len() {
+        let name = all[i].0.clone()
+        a.ui.group(w: gui.GROW, y: .Middle, gap: 4.0)
+        a.ui.icon("c-script", gui.WHITE, 13.0)
+        a.ui.text(name, w: gui.GROW, color: .Some(if a.script_path(name).is_empty() { t.warning } else { t.text }))
+        let at = all[i].1
+        if a.ui.number("order of $name", mut at, w: .Px(80.0 * a.text_part())) { all[i] = (name.clone(), at); changed = true }
+        if a.ui.button("Remove $name", face: .Flat, tight: true, icon: "minus", small: true, tip: "Give it the number 0 again") { drop = .Some(i) }
+        a.ui.close()
+    }
+    let menu = a.ui.key("add order")
+    a.ui.group(gap: 6.0)
+    if a.ui.button("Add Script", icon: "plus") { let b = a.ui.button_id("Add Script", "plus"); let r = a.ui.rect(b); a.ui.show_popup(menu, r.x, r.bottom() + 2.0) }
+    a.ui.close()
+    if a.ui.popup_shows(menu) {
+        let items: Vec<gui.Item<str>> = []
+        for f in a.scripts.files { if f.script is .Some(s) { if !s.data && !all.any({ x => x.0 == s.name }) { items.push(gui.Item { text: s.name.clone(), icon: "c-script", color: gui.WHITE, act: .Some(s.name.clone()) }) } } }
+        if items.is_empty() { items.push(gui.Item { text: "No other scripts", off: true }) }
+        if a.ui.menu(menu, move items) is .Some(name) { all.push((name, 100.0)); changed = true }
+    }
+    if drop is .Some(i) { let _ = all.try_remove(i); changed = true }
+    if changed {
+        all.sort_by_key({ x => (x.1 * 1000.0).to_i64() })
+        a.set_list("Script Execution Order", "order", ["${x.0} ${scene.number_text(x.1)}" for x in all])
+    }
+}
+fn App.set_list(mut a: App, page: str, key: str, list: Vec<str>) { a.work.project.set(page, key, .List([scene.Value.Text(x.clone()) for x in list])); a.settings_changed(true) }
 
 /// The names of tags and layers, drawn by hand, because some of them cannot change.
 priv fn App.show_tags(mut a: App) {

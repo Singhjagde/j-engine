@@ -11,15 +11,36 @@ scroll NUMBER      turn the wheel at the mouse; negative is down
 type TEXT          type into the field that has the keyboard
 key KEYS           press keys, such as Enter, F or Ctrl+Shift+P
 hold KEYS SECONDS  keep a key down
+down KEY, up KEY   press a key, or let it go, while other steps run
 wait SECONDS
 see WORDS          wait until the words are on the screen
 gone WORDS         wait until the words are no longer on the screen
+ready              wait until the scripts of the project are compiled
+make KIND FOLDER   make a project and open it; KIND is 3d, 2d or physics
+open FILE          open a scene or a prefab, such as Assets/Scenes/Main.scene
+create FILE        make a scene with a camera and the sun
+objects            print every object: number, name, position and components
+get NAME           print an object, a component or a value as JSON: Player, Player.Light, Player.position
+set NAME=VALUE     change a value: Player.position=[0, 1, 0], Player.Rigidbody.mass=3, Hat.parent=Player
+add WHAT WORDS     add Cube in House name=Box position=[0, 1, 0] Rigidbody.mass=3 Rigidbody
+                   add Rigidbody to Player mass=3     add Assets/Tree.prefab position=[4, 0, 2]
+remove NAME        remove an object, or a component: Player.Rigidbody
+prefab NAME FOLDER make a prefab of an object, which becomes its first copy: prefab Tree Assets/Prefabs
+save               save the open scene or prefab
+check              print what is wrong in scripts, scenes, prefabs, materials and data
+play               start the game, once its scripts are compiled
+stop               end the game
+game WIDTH HEIGHT  show only the game, with a picture of this size
+fine               stop with an error when the Console shows one
 size WIDTH HEIGHT  make the window this big, in points
-shot FILE          save a picture of the window as a .png file
+shot FILE          save a picture of the window as a .png file; shot FILE game keeps only the game
+log                print what stands in the Console
+say WORDS          print these words
+Names of objects are like Player, House/Door or #12. Words with spaces go into quotes.
 PLACE is words on the screen in quotes, such as "New Project" (add 2 for the second from the front),
 a button's hint, or two numbers: points from the left and from the top.
 A step waits up to 5 seconds for its words to show with nothing in front of them, then the work stops
-with an error."#
+with an error. The time that scripts take to compile does not count."#
 
 /// How long a step waits for its words, in seconds.
 priv const PATIENCE: f64 = 5.0
@@ -41,6 +62,8 @@ pub struct Robot {
     picture_file: str = ""
     /// The size the window should get, in points.
     size: Option<(f32, f32)> = .None
+    /// What the robot wants to tell the one who wrote the steps.
+    words: str = ""
     /// Why the robot stopped early.
     trouble: str = ""
 }
@@ -51,7 +74,7 @@ pub fn Robot.new(text: str) -> Robot { Robot { steps: [l.trim().clone() for l in
 pub fn Robot.is_done(r: Robot, time: f64) -> bool { !r.trouble.is_empty() || r.at >= r.steps.len() && r.next.is_empty() && time >= r.until }
 
 /// What the robot does in the next frame. Call it after each frame, with the same clock.
-pub fn Robot.act(mut r: Robot, mut a: App, time: f64) -> Vec<gui.Event> {
+pub fn Robot.act(mut r: Robot, mut a: App, time: f64) -> Vec<gui.Event> needs { Desk } {
     r.picture_file = ""
     r.size = .None
     if r.next.len() > 0 { return r.next.try_remove(0) ?? [] }
@@ -60,20 +83,25 @@ pub fn Robot.act(mut r: Robot, mut a: App, time: f64) -> Vec<gui.Event> {
     let why = try { r.start(mut a, step, time)?; "" } catch {
         Trouble { why } => why
         Missing { why } => {
-            if r.give_up == 0.0 { r.give_up = time + PATIENCE }
+            if r.give_up == 0.0 || a.is_compiling() { r.give_up = time + PATIENCE }
             if time < r.give_up { return [] }
             why
         }
     }
     r.at += 1
     r.give_up = 0.0
-    if !why.is_empty() { r.trouble = "Step ${r.at}, $step: $why" }
+    if !why.is_empty() {
+        r.trouble = "Step ${r.at}, $step: $why"
+        // Who wanted to read the Console in the end wants it now even more.
+        if r.steps.slice(r.at, r.steps.len()).contains("log") { r.print_log(a) }
+    }
     if r.next.len() > 0 { r.next.try_remove(0) ?? [] } else { [] }
 }
 
 priv fn stop(why: str) -> Trouble { Trouble { why: why.clone() } }
+priv fn Robot.print_log(mut r: Robot, a: App) { for l in a.log.lines { r.words.push("${match l.kind { .Message => "", .Warning => "Warning: ", .Error => "Error: " }}${l.text}${if l.count > 1 { " (${l.count} times)" } else { "" }}\n") } }
 
-priv fn Robot.start(mut r: Robot, mut a: App, step: str, time: f64) fails { Trouble, Missing } {
+priv fn Robot.start(mut r: Robot, mut a: App, step: str, time: f64) needs { Desk } fails { Trouble, Missing } {
     let (verb, rest) = first_word(step)
     match verb {
         "with" => {
@@ -114,9 +142,14 @@ priv fn Robot.start(mut r: Robot, mut a: App, step: str, time: f64) fails { Trou
             if k.key >= 32 && k.key < 127 && !k.ctrl && !k.alt { r.next[r.next.len() - 1].push(.Text(if k.key >= 'A' && k.key <= 'Z' && !k.shift { k.key + 32 } else { k.key })) }
             r.next.push([.Key { key: k.key, place: k.key, down: false, again: false, mods }])
         }
+        "down" | "up" => {
+            let .Some(k) = read_shortcut(rest) else { fail stop("there is no key with this name") }
+            r.next.push([.Key { key: k.key, place: k.key, down: verb == "down", again: false, mods: gui.Mods {} }])
+        }
         "hold" => {
             let (name, more) = first_word(rest)
             let .Some(k) = read_shortcut(name) else { fail stop("there is no key with this name") }
+            if more.is_empty() { fail stop("how long? Write seconds after the key, such as hold $name 1") }
             let (seconds, _) = number(more)?
             r.next.push([.Key { key: k.key, place: k.key, down: true, again: false, mods: gui.Mods {} }])
             for _ in 0u64..std.f64.max(seconds * 60.0, 1.0).to_u64() { r.next.push([]) }
@@ -125,15 +158,61 @@ priv fn Robot.start(mut r: Robot, mut a: App, step: str, time: f64) fails { Trou
         "wait" => { let (seconds, _) = number(rest)?; r.until = time + seconds }
         "see" => { let (text, _) = quoted(rest); if !a.ui.shows(text) { fail Missing { why: "these words are not on the screen" } } }
         "gone" => { let (text, _) = quoted(rest); if a.ui.shows(text) { fail Missing { why: "these words are still on the screen" } } }
+        "ready" => { if a.is_compiling() { fail Missing { why: "the scripts are not compiled yet" } } }
         "size" => {
             if a.web { fail stop("a page cannot change the size of its window") }
             let (w, more) = number(rest)?
             let (h, _) = number(more)?
             r.size = .Some((w.to_f32(), h.to_f32()))
         }
-        "shot" => { let (file, _) = quoted(rest); r.picture_file = file; a.shot = true }
-        _ => fail stop("there is no such step. The steps are:\n$STEPS")
+        "shot" => {
+            let (file, more) = if rest.trim().starts_with("\"") { quoted(rest) } else if rest.ends_with(" game") { (rest[0..rest.len() - 5].trim().clone(), "game") } else { (rest.trim().clone(), "") }
+            a.shot_part = .None
+            if more == "game" {
+                if a.web || !a.game.shown { fail stop("the Game view is not on the screen") }
+                let (p, s) = (a.game.picture, a.ui.scale)
+                a.shot_part = .Some(gui.Rect { x: p.x * s, y: p.y * s, w: p.w * s, h: p.h * s })
+            }
+            r.picture_file = file
+            a.shot = true
+        }
+        "log" => r.print_log(a)
+        "say" => r.words.push("${quoted(rest).0}\n")
+        "play" => {
+            a.start_playing()
+            if !a.playing() { if a.is_compiling() { fail Missing { why: "the scripts are not compiled yet" } }; fail stop("the scripts have mistakes, so the game cannot start") }
+        }
+        "game" => {
+            if a.web { fail stop("a page cannot change the size of its window") }
+            let (w, more) = number(rest)?
+            let (h, _) = number(more)?
+            if w < 64.0 || h < 64.0 || w > 4096.0 || h > 4096.0 { fail stop("the size must be from 64 to 4096") }
+            if a.layout.big is .Some(b) && b.win == .Game && a.game.shown {
+                let now = a.ui.rect(a.game_id)
+                let (dw, dh) = (w.to_f32() - now.w, h.to_f32() - now.h)
+                if std.f32.abs(dw) < 0.5 && std.f32.abs(dh) < 0.5 { return }
+                r.size = .Some((a.ui.width + dw, a.ui.height + dh))
+            } else {
+                a.open_win(.Game)
+                a.layout.big = a.focused
+                a.ui.again = true
+            }
+            fail Missing { why: "the window did not get this size" }
+        }
+        _ => {
+            let .Some(words) = a.order(verb, rest)? else { fail stop("there is no such step. The steps are:\n$STEPS") }
+            r.words.push(words)
+        }
     }
+}
+
+priv fn side(x: f32, most: u32) -> u32 { std.num.min(std.f32.round(std.f32.max(x, 0.0)).to_u32(), most) }
+/// Cuts a part out of a picture with four bytes for each pixel. Returns its width and height too.
+pub fn cut_picture(pixels: [u8], width: u32, height: u32, part: gui.Rect) -> (Vec<u8>, u32, u32) {
+    let (x0, y0, x1, y1) = (side(part.x, width), side(part.y, height), side(part.x + part.w, width), side(part.y + part.h, height))
+    let out: Vec<u8> = []
+    for y in y0..y1 { let at = (y * width + x0).to_u64() * 4; out.push_bytes(pixels[at..at + (x1 - x0).to_u64() * 4]) }
+    (out, x1 - x0, y1 - y0)
 }
 
 /// The first word, and what follows it.

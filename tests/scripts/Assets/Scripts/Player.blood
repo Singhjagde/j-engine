@@ -1,0 +1,34 @@
+namespace game
+
+/// Walks with A and D, jumps with the space bar and collects coins.
+pub struct Player {
+    /// Meters in a second.
+    speed: f64 = 5.0
+    shot: play.Prefab
+    coins: u64 = 0
+}
+
+pub fn Player.start(mut me: Player, mut g: play.Game) {
+    g.log("${g.name()} is ready and ran ${g.pref_number("runs")} times before")
+    g.set_pref_number("runs", g.pref_number("runs") + 1.0)
+}
+
+pub fn Player.update(mut me: Player, mut g: play.Game) {
+    g.translate_world(play.vec3(g.get_axis("Horizontal") * me.speed * g.delta_time(), 0.0, 0.0))
+    if g.get_button_down("Jump") { g.log("Jump"); g.add_force(play.vec3(0.0, 5.0, 0.0), .VelocityChange); g.invoke("shoot", 0.25) }
+}
+
+pub fn Player.shoot(mut me: Player, mut g: play.Game) {
+    let at = g.position().add(play.vec3(0.0, 1.5, 0.0))
+    let shot = g.instantiate(me.shot, at)
+    g.log("${g.name(shot)} flies")
+    g.destroy(shot, 0.5)
+}
+
+pub fn Player.collect(mut me: Player, mut g: play.Game, worth: u64) {
+    me.coins += worth
+    g.log("Collected ${me.coins}")
+    g.load_scene("Second")
+}
+
+pub fn Player.on_collision_enter(mut me: Player, mut g: play.Game, other: play.GameObject) { g.log("Landed on ${g.name(other)}") }

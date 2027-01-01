@@ -101,6 +101,7 @@ const page = {
   page_keep_folder: (path, size) => files?.keepFolder(textAt(path, size)),
   page_forget: (path, size) => files?.forget(textAt(path, size)),
   page_seconds: () => inMemory ? 1.7e9 : Date.now() / 1000,
+  page_ticks: () => performance.now() / 1000,
   page_zone: () => inMemory ? 0 : -60 * new Date().getTimezoneOffset(),
   page_open: (url, size) => { open(textAt(url, size), '_blank', 'noopener') },
   page_title: (text, size) => { document.title = textAt(text, size) },

@@ -2,11 +2,23 @@
 namespace editor
 
 @derive(Copy, Eq, Show) pub enum LineKind { Message, Warning, Error }
+/// What a message is about.
+@derive(std.Default) pub struct About {
+    /// Where it comes from, in words.
+    from: str = ""
+    /// The file that it is about, and the place in it.
+    file: str = ""
+    line: u64 = 0
+    column: u64 = 0
+    /// The object that a script said it about, or 0.
+    object: u64 = 0
+    /// It counts until somebody corrects the mistake, so clearing the Console leaves it.
+    stays: bool = false
+}
 pub struct LogLine {
     kind: LineKind
     text: str
-    /// Where it comes from, such as a file.
-    from: str = ""
+    about: About = About {}
     /// Seconds since 1970 on the clock of this place.
     time: i64 = 0
     /// How many times the same message came one after another.
@@ -30,22 +42,32 @@ pub struct Log {
     version: u64 = 0
 }
 
+/// What people can go to from a message: the line of a file, or an object.
+pub fn About.words(x: About) -> str { if x.file.is_empty() { x.from.clone() } else { "${x.file}:${std.num.max(x.line, 1)}" } }
+
 pub fn LineKind.index(k: LineKind) -> u64 { match k { .Message => 0, .Warning => 1, .Error => 2 } }
 
 /// Adds a message. The same one again right after it only counts up, because a game can say the same
 /// thing in every frame.
-pub fn Log.add(mut l: Log, kind: LineKind, text: str, from: str = "") {
+pub fn Log.add(mut l: Log, kind: LineKind, text: str, about: About = About {}) {
     let own = text.trim().clone()
     if own.is_empty() { return }
     l.version += 1
     let n = l.lines.len()
-    if n > 0 && l.lines[n - 1].kind == kind && l.lines[n - 1].text == own { l.lines[n - 1].count += 1; l.lines[n - 1].time = l.now; return }
-    l.lines.push(LogLine { kind, text: own, from: from.clone(), time: l.now })
+    if n > 0 && l.lines[n - 1].kind == kind && l.lines[n - 1].text == own && l.lines[n - 1].about.object == about.object { l.lines[n - 1].count += 1; l.lines[n - 1].time = l.now; return }
+    l.lines.push(LogLine { kind, text: own, about: about.clone(), time: l.now })
     // Old messages go, so that a game that prints forever does not fill the memory.
     if l.lines.len() > 10000 { l.lines = l.lines.slice(2000, l.lines.len()); l.chosen = .None }
 }
 
-pub fn Log.clear(mut l: Log) { l.lines.clear(); l.chosen = .None; l.version += 1 }
+pub fn Log.clear(mut l: Log) { l.lines.retain({ x => x.about.stays }); l.chosen = .None; l.version += 1 }
+/// Forgets the mistakes that stayed, because they are looked for once more.
+pub fn Log.forgive(mut l: Log) {
+    if !l.lines.any({ x => x.about.stays }) { return }
+    l.lines.retain({ x => !x.about.stays })
+    l.chosen = .None
+    l.version += 1
+}
 pub fn Log.count(l: Log, kind: LineKind) -> u64 { let n = 0u64; for x in l.lines { if x.kind == kind { n += x.count } }; n }
 
 /// The numbers of the messages that the filters let through, and how often each came.

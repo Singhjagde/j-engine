@@ -32,6 +32,9 @@ struct Desktop {
     /// The mouse as GLFW last told it.
     x: f64 = 0.0
     y: f64 = 0.0
+    /// The gamepad as it was in the last frame: its buttons, and its sticks.
+    pad_down: [bool; 15] = [false; 15]
+    pad_at: [f32; 7] = [0.0; 7]
     project_open: bool = false
     hidden_size: (f32, f32)
     hidden_scale: f32
@@ -150,6 +153,19 @@ priv fn Desktop.translate(mut d: Desktop, events: Vec<glfw.Event>, ratio: f64) -
     out
 }
 
+/// Adds what people did with the gamepad. GLFW tells about it only when it is asked.
+priv fn Desktop.ask_gamepad(mut d: Desktop, mut out: Vec<gui.Event>) needs { glfw.Glfw } {
+    let g = glfw.Gamepad {}
+    for n in 0i32..4 { if glfw.Glfw.gamepad(n, mut g) != 0 { break } }
+    // GLFW counts the middle button before the sticks' own buttons, and Unity after them.
+    for i in 0..15 {
+        let (button, down) = (match i { 8 => 10u32, 9 => 8, 10 => 9, _ => i.to_u32() }, g.buttons[i] != 0)
+        if d.pad_down[i] != down { d.pad_down[i] = down; out.push(.PadButton { button, down }) }
+    }
+    let rest = g.axes[4] == 0.0 && g.axes[5] == 0.0
+    for (stick, to) in [(1u64, g.axes[0]), (2, 0.0 - g.axes[1]), (3, g.axes[2]), (4, 0.0 - g.axes[3]), (5, if rest { 0.0 } else { (g.axes[4] + 1.0) * 0.5 }), (6, if rest { 0.0 } else { (g.axes[5] + 1.0) * 0.5 })] { if d.pad_at[stick] != to { d.pad_at[stick] = to; out.push(.PadStick { stick, to }) } }
+}
+
 /// What a key means with this keyboard's layout: the capital letter it types, or the key itself.
 priv fn meaning(key: i32, code: i32) -> u32 needs { glfw.Glfw, std.Unsafe } {
     // Digits keep their place, because some layouts type them only together with Shift.
@@ -165,13 +181,16 @@ fn Desktop.frame(mut d: Desktop, events: Vec<gui.Event>, time: f64, width: u32, 
 needs { editor.Desk, glfw.Glfw, gfx.vulkan.Vk, std.Unsafe, std.sys.Fs, std.sys.Clock } {
     let own_shot = d.app.shot && d.robot.picture_file.is_empty()
     d.app.frame(mut d.g, events, time, width, height, scale)
+    let from = std.sys.Clock.now()
     if (try d.card.draw(d.g, width, height)) is .Err(e) { d.stopped = e.text() }
+    d.app.card_time = (std.sys.Clock.now() - from).to_f64() * 1.0e-9
     d.g.clear()
     if d.app.picture.id != 0 && d.stopped.is_empty() {
         let path = if d.robot.picture_file.is_empty() { d.own_picture() } else { d.robot.picture_file.clone() }
         let saved: Option<()> = try {
             let pixels = d.card.read(d.app.picture)?
-            std.sys.Fs.write(path, image.png_encode(image.Image { w: width, h: height, pixels })?)?
+            let (pixels, w, h) = if d.app.shot_part is .Some(part) { editor.cut_picture(pixels, width, height, part) } else { (pixels, width, height) }
+            std.sys.Fs.write(path, image.png_encode(image.Image { w, h, pixels })?)?
         }
         if saved.is_none() { if own_shot { d.app.say(.Error, "The picture could not be saved in $path.") } else { d.robot.trouble = "The picture could not be saved in $path." } } else if own_shot { d.app.say(.Message, "Saved a picture of the window: $path") }
         // The next frame gives the texture back.
@@ -199,18 +218,23 @@ needs { editor.Desk, glfw.Glfw, gfx.vulkan.Vk, std.Unsafe, std.sys.Fs, std.sys.C
         let time = n.to_f64() / 60.0
         let (w, h) = d.hidden_size
         let _ = d.frame(events, time, (w * d.hidden_scale).to_u32(), (h * d.hidden_scale).to_u32(), d.hidden_scale)
-        n += 1
+        // A compiler takes real time, which the clock of the steps does not count.
+        if d.app.is_compiling() { std.sys.Clock.sleep(std.time.millis(5)) } else { n += 1 }
         if !d.stopped.is_empty() || d.app.quit || d.robot.is_done(time) { break }
         events = d.robot.act(mut d.app, time)
+        d.pass_words()
         if d.robot.size is .Some(s) { d.hidden_size = s }
     }
-    d.app.save_all()
+    d.app.close()
     if !d.robot.trouble.is_empty() { std.sys.Stdio.eprintln(d.robot.trouble); d.code = 1 }
     d.card.close()
     glfw.Glfw.terminate()
     if !d.stopped.is_empty() { fail Stop { why: d.stopped.clone() } }
     d.code
 }
+
+/// Prints what the robot has to tell.
+priv fn Desktop.pass_words(mut d: Desktop) needs { std.sys.Stdio } { if !d.robot.words.is_empty() { let _ = try std.sys.Stdio.write_out(d.robot.words); d.robot.words = "" } }
 
 /// One turn of the window's work: takes what happened, draws, and does what the editor asks for.
 /// Returns how long the window may sleep, or a negative number when it is time to close.
@@ -223,11 +247,13 @@ needs { editor.Desk, glfw.Glfw, gfx.vulkan.Vk, std.Unsafe, std.sys.Fs, std.sys.C
     glfw.Glfw.size(w, mut sw, mut sh)
     let ratio = if sw > 0 { pw.to_f64() / sw.to_f64() } else { 1.0 }
     let events = d.translate(glfw.take_events(d.queue), ratio)
+    if d.app.playing() { d.ask_gamepad(mut events) }
     let time = (std.sys.Clock.now() - d.started).to_f64() / 1_000_000_000.0
     // A minimized window has no size, and nobody sees it.
     if pw <= 0 || ph <= 0 { return 0.2 }
     if !resizing && !d.robot.is_done(time) {
         for e in move d.robot.act(mut d.app, time) { events.push(move e) }
+        d.pass_words()
         if d.robot.size is .Some(s) { glfw.Glfw.set_size(w, s.0.to_i32(), s.1.to_i32()) }
         if d.robot.is_done(time) && !d.robot.trouble.is_empty() { d.app.say(.Error, d.robot.trouble); std.sys.Stdio.eprintln(d.robot.trouble) }
     }
@@ -326,7 +352,7 @@ needs { editor.Desk, glfw.Glfw, gfx.vulkan.Vk, std.Unsafe, Callbacks, std.sys.Fs
 }
 
 priv fn Desktop.finish(mut d: Desktop) needs { editor.Desk, glfw.Glfw, gfx.vulkan.Vk, std.Unsafe } {
-    d.app.save_all()
+    d.app.close()
     let _ = try editor.write_text(editor.join(d.home, "window.json"), std.json.encode(d.place))
     d.card.close()
     if !d.robot.trouble.is_empty() { d.code = 1 }

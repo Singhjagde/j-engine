@@ -51,6 +51,11 @@ priv fn Session.is_up_to_date(mut s: Session) -> bool needs { editor.Desk } {
 /// Follows written steps. Says what went wrong, and whether everything worked.
 priv fn Session.does(mut s: Session, steps: str) -> bool needs { editor.Desk, std.sys.Stdio } {
     let r = editor.Robot.new(steps)
+    s.work(mut r)
+    if !r.trouble.is_empty() { std.sys.Stdio.eprintln(r.trouble) }
+    r.trouble.is_empty()
+}
+priv fn Session.work(mut s: Session, mut r: editor.Robot) needs { editor.Desk } {
     // Two frames after the last step show what it did.
     let rest = 2u64
     while rest > 0 {
@@ -60,8 +65,6 @@ priv fn Session.does(mut s: Session, steps: str) -> bool needs { editor.Desk, st
         if r.size is .Some((w, h)) { s.width = w; s.height = h }
         s.show(events)
     }
-    if !r.trouble.is_empty() { std.sys.Stdio.eprintln(r.trouble) }
-    r.trouble.is_empty()
 }
 
 priv const MAKE: str = "click \"New project\"\nclick \"Create project\"\nwait 0.1\nsee \"Hierarchy\""
@@ -336,11 +339,13 @@ priv layer FullDisk(): editor.Desk {
     fn info(path: str) -> (u64, i64) { (1, 1) }
     fn make_folder(path: str) fails { editor.Trouble } { made.with_mutex({ mut m => { m = true } }) }
     fn rename(from: str, to: str) fails { editor.Trouble } {}
+    fn erase(path: str) fails { editor.Trouble } {}
     fn trash(path: str) fails { editor.Trouble } { made.with_mutex({ mut m => { m = false } }) }
     fn places() -> Vec<(str, str)> { [] }
     fn show(path: str) {}
     fn open_page(url: str) {}
     fn now() -> (i64, i64) { (1, 0) }
+    fn ticks() -> f64 { 0.0 }
     fn edit(path: str, line: u64, program: str) fails { editor.Trouble } {}
     fn find_program(name: str) -> str { "" }
     fn start(program: str, args: Vec<str>, folder: str) -> u64 fails { editor.Trouble } { 0 }
@@ -605,3 +610,224 @@ test "wild clicks and odd sizes do not stop the editor" {
     }
 }
 
+
+priv const SPINNER: str = "namespace game\n\n/// Turns what it is on.\npub struct Spinner {\n    /// Degrees in a second.\n    speed: f64 = 90.0\n    target: play.GameObject\n}\n\npub fn Spinner.update(mut me: Spinner, mut g: play.Game) { g.rotate(math.DVec3 { x: 0.0, y: me.speed * g.delta_time(), z: 0.0 }) }\n"
+
+/// Puts a file into the open project, as another program would, and lets the editor see it.
+priv fn Session.gets(s: Session, path: str) -> str needs { editor.Desk } { std.text.from_utf8_lossy(editor.Desk.read("${s.app.work.path}/$path") ?? []) }
+priv fn Session.puts(mut s: Session, path: str, text: str) needs { editor.Desk } {
+    let full = "${s.app.work.path}/$path"
+    let _ = try { editor.Desk.make_folder(editor.folder_of(full))?; editor.Desk.write(full, std.bytes.of_str(text).view_of())? }
+    s.app.work.files.next_look = 0.0
+    for _ in 0..3 { s.show([]) }
+}
+
+/// What a field of a component holds.
+priv fn Session.held(s: Session, id: u64, part: str, field: str) -> scene.Value {
+    let o = s.app.doc.scene.copy_of(id)
+    if o.part(s.app.kinds.find(part) ?? 0) is .Some(i) { o.parts[i].values[s.app.kinds.field(o.parts[i], field)].clone() } else { .Text("no $part") }
+}
+
+test "a script becomes a component, and what its fields hold outlives changes to it" {
+    provide { std.sys.Host, editor.Desk.InMemory } {
+        let s = started()?
+        s.puts("Assets/Scripts/Spinner.blood", SPINNER)
+        let id = s.makes("3D Object", "Cube")
+        assert s.does("click \"Component\"\nmove \"Scripts\"\nclick \"Spinner\"\nwait 0.1\nsee \"Speed\"\nsee \"None (Game Object)\"")
+        let (x, y) = s.app.ui.find("Speed") ?? (0.0, 0.0)
+        assert s.does("click ${x + 130.0} $y\ntype 45\nkey Enter\nwait 0.1")
+        assert s.held(id, "Spinner", "speed") == .Number(45.0)
+        // Another field comes, and one goes. Undo reaches back to before that.
+        s.puts("Assets/Scripts/Spinner.blood", SPINNER.replace("    target: play.GameObject\n", "    name: str = \"top\"\n"))
+        assert s.does("gone \"None (Game Object)\"\nsee \"top\"") && s.held(id, "Spinner", "speed") == .Number(45.0)
+        assert s.does("key Ctrl+Z\nwait 0.1") && s.held(id, "Spinner", "speed") == .Number(90.0) && s.does("see \"top\"\nkey Ctrl+Y")
+        // Without its script, the component keeps what it holds, in the scene and in the file.
+        editor.Desk.trash("${s.app.work.path}/Assets/Scripts/Spinner.blood")?
+        s.app.work.files.next_look = 0.0
+        assert s.does("wait 0.1\nsee \"Spinner (missing)\"\nkey Ctrl+S\nwait 0.1")
+        s.puts("Assets/Other/Spinner.blood", SPINNER)
+        assert s.does("gone \"Spinner (missing)\"\nsee \"Speed\"") && s.held(id, "Spinner", "speed") == .Number(45.0)
+        // A browser and a computer without Blood play scenes without their scripts, and say so.
+        assert s.does("key Ctrl+P\nwait 0.3") && s.app.playing() && s.app.log.lines.any({ l => l.kind == .Warning && l.text.contains("Blood is not installed") })
+    }
+}
+
+test "new scripts get good names, and bad ones are explained" {
+    provide { std.sys.Host, editor.Desk.InMemory } {
+        assert [editor.script_name(x) for x in ["player camera", " Enemy", "aB c2"]] == ["PlayerCamera", "Enemy", "ABC2"]
+        assert [editor.script_name_problem(x).is_empty() for x in ["Player", "P2", "2P", "", "Käse", "A-b", "Scripts", "My_x"]] == [true, true, false, false, false, false, false, false]
+        let s = started()?
+        // From the menu, with a name in the Project window.
+        assert s.does("click 100 10\nmove \"Create\"\nclick \"Blood Script\"\nwait 0.2\nkey Ctrl+A\ntype player camera\nkey Enter\nwait 0.2")
+        let made = editor.read_text("${s.app.work.path}/Assets/PlayerCamera.blood")?
+        assert made.contains("pub struct PlayerCamera {") && s.app.kinds.find("PlayerCamera").is_some()
+        // From the Inspector, straight onto the object.
+        let id = s.makes("3D Object", "Cube")
+        assert s.does("size 1280 1000\nclick \"Add Component\"\nwait 0.1\nclick \"New Script\"\nwait 0.1\nkey Ctrl+A\ntype turret\nclick \"Create and Add\"\nwait 0.2\nsee \"Turret\"")
+        assert s.app.doc.scene.copy_of(id).part(s.app.kinds.find("Turret") ?? 0).is_some()
+        // A name that no component has leads there with Enter.
+        assert s.does("click \"Add Component\"\nwait 0.1\ntype healer\nwait 0.1\nkey Enter\nwait 0.1\nkey Enter\nwait 0.2\nsee \"Healer\"")
+        assert s.app.doc.scene.copy_of(id).part(s.app.kinds.find("Healer") ?? 0).is_some()
+        // Names of the engine and names that are there twice are told with the file.
+        s.puts("Assets/Light.blood", "namespace game\npub struct Light { x: f64 = 1.0 }\n")
+        s.puts("Assets/Two/Turret.blood", "namespace game\npub struct Turret { x: f64 = 1.0 }\n")
+        let said = [l.about.file.clone() for l in s.app.log.lines if l.kind == .Error]
+        assert said == ["Assets/Light.blood", "Assets/Turret.blood"]
+        // They stay until they are corrected.
+        assert s.does("click \"Console\"\nclick \"Clear\"\nwait 0.1") && s.app.log.lines.len() == 2
+    }
+}
+
+test "the compiler's words point at the scripts" {
+    provide { std.sys.Host, editor.Desk.InMemory } {
+        let s = started()?
+        s.puts("Assets/Scripts/Spinner.blood", SPINNER)
+        s.puts("Assets/My Käse/Two words.blood", "namespace game\nfn help() {}\n")
+        let said = "[check] rejected dot_call: no method `.nme` on `play.Game` (game.Spinner.start) at game/in_Scripts__Spinner.blood:11:30 (expr 7)\n  --> game/in_Scripts__Spinner.blood:11:30\n   |\n11 | x\n[check] rejected unbound_name: `x` is unknown (game.y) at game/glue.blood:4:9\n  --> game/glue.blood:4:9\nerror: 2 definition(s) refused\n"
+        let all = s.app.read_mistakes(said)
+        assert all.len() == 1 && all[0].path == "Assets/Scripts/Spinner.blood" && all[0].line == 11 && all[0].column == 30 && all[0].text == "no method `.nme` on `play.Game`"
+        let odd = s.app.read_mistakes("[load] rejected syntax_error: expected `:`, found `f64` (${editor.copy_name("Assets/My Käse/Two words.blood")}) at game/x.blood:4:9\n  --> game/${editor.copy_name("Assets/My Käse/Two words.blood")}:4:9\n")
+        assert odd.len() == 1 && odd[0].path == "Assets/My Käse/Two words.blood" && odd[0].text == "expected `:`, found `f64`"
+        let m = s.app.read_trap("blood trap: bounds_check in game:game.Spinner.update at game/in_Scripts__Spinner.blood:3: index 3 out of bounds for len 0\n  at x\n")
+        assert m.path == "Assets/Scripts/Spinner.blood" && m.line == 3 && m.text.starts_with("Spinner.update made the game stop: it asks a list")
+        assert s.app.read_trap("").text == "The game stopped by itself."
+    }
+}
+
+test "the settings of scripts reach the game" {
+    provide { std.sys.Host, editor.Desk.InMemory } {
+        let s = started()?
+        s.puts("Assets/Spawner.blood", SPINNER.replace("Spinner", "Spawner"))
+        // Water is layer 4 and UI layer 5.
+        s.app.work.project.set("Physics", "layers_apart", .List([.Text("4 / 5"), .Text("Water / Water"), .Text("nonsense"), .Text("40 / 2")]))
+        let meets = editor.meets_of(s.app.work.project)
+        assert meets[4] == 0xffff_ffcf && meets[5] == 0xffff_ffef && meets[2] == 0xffff_ffff
+        assert s.does("size 1280 1000\nclick \"Edit\"\nclick \"Project Settings…\"\nwait 0.2\nclick \"Physics\"\nwait 0.1\nsee \"Layer Collision Matrix\"\nclick \"Disable All\"\nwait 0.1")
+        assert editor.meets_of(s.app.work.project)[4] == 0xffff_ffc8
+        // One tick more: water meets the default layer again. The column of the default layer is the last one.
+        let (x, y) = s.app.ui.find("Enable All") ?? (0.0, 0.0)
+        assert x > 0.0 && y > 0.0 && s.does("click \"Enable All\"\nwait 0.1") && editor.meets_of(s.app.work.project)[4] == 0xffff_ffff
+        // Axes: a new one with a wrong key says so.
+        assert s.does("click \"Input Manager\"\nwait 0.1\nclick \"Add Axis\"\nwait 0.1\nclick \"New\"\nwait 0.1")
+        let (x, y) = s.app.ui.find("Positive Button") ?? (0.0, 0.0)
+        assert s.does("click ${x + 260.0} $y\ntype nokey\nwait 0.1\nsee \"There is no key with this name. Keys are called a, 1, space, left shift, up, f1, mouse 0 or joystick button 0.\"\nkey Ctrl+A\ntype e\nkey Enter\nwait 0.1")
+        let axes = s.app.work.project.list("Input Manager", "axes")
+        assert axes.len() == 9 && play.read_axis(axes[8]) == play.Axis { name: "New", back: [], ahead: [69], speed: 1000.0 }
+        for i in 0..8 { assert play.read_axis(axes[i]) == play.usual_axes()[i] }
+        // Scripts that run first.
+        assert s.does("click \"Script Execution Order\"\nwait 0.1\nclick \"Add Script\"\nwait 0.1\nclick \"Spawner\"\nwait 0.1\nsee \"100\"")
+        assert editor.order_of(s.app.work.project) == [("Spawner", 100.0)]
+    }
+}
+
+test "files of data are made, filled in and given to scripts" {
+    provide { std.sys.Host, editor.Desk.InMemory } {
+        let s = started()?
+        // A type of data from the menu, and a file of that type.
+        assert s.does("click 100 10\nmove \"Create\"\nclick \"Data Type\"\nwait 0.2\nkey Ctrl+A\ntype item\nkey Enter\nwait 0.2")
+        assert editor.read_text("${s.app.work.path}/Assets/Item.blood")?.contains("// data\npub struct Item {")
+        assert s.does("click 100 10\nmove \"Create\"\nmove \"Data\"\nclick \"Item\"\nwait 0.2\nkey Ctrl+A\ntype Sword\nkey Enter\nwait 0.3\nsee \"Sword (Item)\"\nsee \"Title\"")
+        let (x, y) = s.app.ui.find("Title") ?? (0.0, 0.0)
+        assert s.does("click ${x + 130.0} $y\nkey Ctrl+A\ntype Long sword\nkey Enter\nwait 1.5")
+        let text = editor.read_text("${s.app.work.path}/Assets/Sword.asset")?
+        assert text.contains("\"data_type\": \"Item\"") && text.contains("Long sword")
+        // Undo takes it back, and the list of kinds finds it by its type.
+        assert s.does("key Ctrl+Z\nwait 1.5") && !editor.read_text("${s.app.work.path}/Assets/Sword.asset")?.contains("Long sword") && s.does("key Ctrl+Y\nwait 1.5")
+        assert s.app.work.files.kind_of("Assets/Sword.asset") == "data Item"
+        // A script has a field for it, and only files of the type fit there.
+        s.puts("Assets/Chest.blood", "namespace game\npub struct Chest {\n    item: Item\n}\n")
+        s.puts("Assets/Other.asset", "{ \"data_type\": \"Gone\", \"x\": 1 }")
+        let id = s.makes("3D Object", "Cube")
+        assert s.does("click \"Component\"\nmove \"Scripts\"\nclick \"Chest\"\nwait 0.2\nsee \"None (Item)\"")
+        let k = s.app.kinds.find("Chest") ?? 0
+        s.app.start_pick(editor.Pick { target: .Field { objects: [id], kind: k, n: 0, field: 0, at: 0 }, type: .Asset("data Item"), start: .Asset("") })
+        assert s.does("wait 0.1\nsee \"Select Item\"\ngone \"Assets/Other.asset\"\ndouble \"Assets/Sword.asset\"\nwait 0.2")
+        assert s.held(id, "Chest", "item") == .Asset("Assets/Sword.asset")
+        // No component can be made of data, and a file without its type keeps what it says.
+        s.app.add_script([id], "Assets/Item.blood")
+        assert s.app.log.lines.any({ l => l.text.contains("it describes data") })
+        s.app.choose_files(["Assets/Other.asset"])
+        assert s.does("wait 0.2\nsee \"Other (Gone)\"") && !s.app.log.lines.any({ l => l.kind == .Error })
+        // Other fields in the script: the file follows.
+        s.puts("Assets/Item.blood", "namespace game\n// data\npub struct Item {\n    title: str\n    worth: u64 = 3\n}\n")
+        s.app.choose_files(["Assets/Sword.asset"])
+        assert s.does("wait 0.2\nsee \"Worth\"\nsee \"Long sword\"")
+    }
+}
+
+test "the Profiler shows where the time goes" {
+    provide { std.sys.Host, editor.Desk.InMemory } {
+        let s = started()?
+        // Nothing is measured while the window is closed.
+        assert s.does("size 1280 1000\nkey Ctrl+P\nwait 0.3") && s.app.profiler.frames.is_empty() && s.does("key Ctrl+P\nwait 0.1")
+        assert s.does("click \"Window\"\nmove \"Analysis\"\nclick \"Profiler\"\nwait 0.2\nsee \"No frames yet\"\nkey Ctrl+P\nwait 0.5\nsee \"CPU Usage\"\nsee \"Physics\"")
+        let n = s.app.profiler.frames.len()
+        assert n > 10 && s.app.profiler.frames[n - 1].parts[2] > 0.0 && s.app.profiler.frames[n - 1].objects == s.app.doc.scene.len()
+        // Looking at one frame stops the game there, and Current Frame follows it again.
+        let ((_, y), (x, _)) = (s.app.ui.find("CPU Usage") ?? (0.0, 0.0), s.app.ui.find("Time ms") ?? (0.0, 0.0))
+        assert s.does("click $x ${y + 60.0}\nwait 0.1") && s.app.game.paused && s.app.profiler.at.is_some()
+        let held = s.app.profiler.count
+        assert s.does("wait 0.3") && s.app.profiler.count == held && s.does("click \"Current Frame\"\nkey Ctrl+Shift+P\nwait 0.2") && s.app.profiler.count > held && s.app.profiler.at.is_none()
+        for _ in 0..400 { s.show([]) }
+        assert s.app.profiler.frames.len() == 300 && s.does("click \"Clear\"\nwait 0.1") && s.app.profiler.frames.len() < 20
+    }
+}
+
+test "orders change a scene by words" {
+    provide { std.sys.Host, editor.Desk.InMemory } {
+        let s = started()?
+        assert s.does("add Empty name=House position=[1, 0, 0]\nadd Cube in House name=\"Front Door\" position=[0, 1, 0] tag=Player Rigidbody Rigidbody.mass=3\nset House/Front Door.BoxCollider.is_trigger=true\nset Front Door.layer=5")
+        let door = s.app.doc.scene.find("House/Front Door")
+        assert door != 0 && s.app.doc.scene.position(door) == (math.DVec3 { x: 1.0, y: 1.0, z: 0.0 })
+        let o = s.app.doc.scene.copy_of(door)
+        let k = s.app.kinds.clone()
+        assert o.tag == "Player" && o.layer == 5 && k.number(o.parts[o.part(k.find("Rigidbody") ?? 0) ?? 0], "mass") == 3.0 && k.on(o.parts[o.part(k.find("BoxCollider") ?? 0) ?? 0], "is_trigger")
+        // Everything comes back with Undo, one order at a time.
+        assert s.does("key Ctrl+Z\nkey Ctrl+Z\nkey Ctrl+Z\nwait 0.1") && !s.app.doc.scene.has(door) && s.app.doc.scene.find("House") != 0
+        assert s.does("key Ctrl+Y\nkey Ctrl+Y\nkey Ctrl+Y\nwait 0.1") && s.app.doc.scene.copy_of(door).layer == 5
+        // Programs write the words as a list.
+        assert s.does("add [\"PointLight\", \"name=Lamp = 1\", \"Light.intensity=2.5\", \"parent=House\"]\nremove House/Front Door.Rigidbody\nset Lamp = 1.active=false") == false
+        assert s.app.doc.scene.copy_of(door).part(k.find("Rigidbody") ?? 0).is_none() && s.app.doc.scene.parent(s.app.doc.scene.find("Lamp = 1")) == s.app.doc.scene.find("House")
+        // Each mistake says what would be right, and changes nothing.
+        for (step, why) in [
+            ("set Hose.active=true", "did you mean \"House\"?"), ("set House.positoin=[1, 2, 3]", "no component"), ("set Lamp.active=maybe", "no object"), ("set House.position=7", "a list of 3 numbers")
+            ("add Cub", "to add. There are"), ("add Light", "add Light to NAME"), ("add Cube Rigidbody.mas=3", "has no Rigidbody"), ("add Rigidbody to House mas=3", "did you mean \"mass\"?"), ("open Assets/Scenes/Mian.scene", "There are: "), ("remove House.Light", "has no Light"), ("dance", "no such step")
+        ] {
+            let n = s.app.doc.scene.len()
+            let r = editor.Robot.new(step)
+            s.work(mut r)
+            if !r.trouble.contains(why) { assert r.trouble == why }
+            assert s.app.doc.scene.len() == n
+        }
+        // A prefab from an object, one more copy of it, and names in quotes.
+        assert s.does("prefab House Assets\nadd Assets/House.prefab to House name=\"House 2\"") == false
+        assert s.does("add Assets/House.prefab name=\"House 2\" position=[5, 0, 0]\nset \"House 2.active=false\"\nset \"House 2\".tag=\"Player\"")
+        let two = s.app.doc.scene.copy_of(s.app.doc.scene.find("House 2"))
+        assert !two.on && two.tag == "Player" && s.app.doc.scene.find("House 2/Front Door") != 0
+        // A scene of its own, and back.
+        assert s.does("save\ncreate Assets/Scenes/Two.scene\nadd Sphere\nsave\ncheck\nopen Assets/Scenes/SampleScene.scene\nplay\nwait 0.2\nfine\nstop") && s.app.doc.scene.copy_of(door).layer == 5
+        s.puts("Assets/Scenes/Two.scene", s.gets("Assets/Scenes/Two.scene").replace("\"Sphere\"", "\"Assets/No.glb\""))
+        assert !s.does("check")
+    }
+}
+
+test "a scene that another program changed is read again" {
+    provide { std.sys.Host, editor.Desk.InMemory } {
+        let s = started()?
+        assert s.does("add Cube name=One\nsave\nwait 4")
+        let text = s.gets("Assets/Scenes/SampleScene.scene")
+        let id = s.app.doc.scene.find("One")
+        s.app.doc.chosen = [id]
+        s.puts("Assets/Scenes/SampleScene.scene", text.replace("\"One\"", "\"Two\""))
+        assert s.does("wait 4") && s.app.doc.scene.name(id) == "Two" && s.app.doc.chosen == [id] && !s.app.doc.is_dirty()
+        // With changes of their own people are asked, once.
+        assert s.does("set Two.name=Mine")
+        s.puts("Assets/Scenes/SampleScene.scene", text.replace("\"One\"", "\"Three\""))
+        assert s.does("wait 4\nsee \"Scene Changed on Disk\"\nclick \"Keep Mine\"\nwait 7") && s.app.doc.scene.name(id) == "Mine" && s.app.question.title.is_empty() && s.app.doc.is_dirty()
+        s.puts("Assets/Scenes/SampleScene.scene", text.replace("\"One\"", "\"Four\""))
+        assert s.does("wait 4\nclick \"Reload\"\nwait 0.1") && s.app.doc.scene.name(id) == "Four"
+        // A file that is no scene leaves what is open.
+        s.puts("Assets/Scenes/SampleScene.scene", "{ \"objects\": [")
+        assert s.does("wait 4") && s.app.doc.scene.name(id) == "Four"
+    }
+}
