@@ -1,7 +1,7 @@
 /// The command line. Each command returns a `Reply`, printed as text, or as JSON with --json.
 namespace bengine
 
-pub const VERSION: str = "0.1.0"
+pub const VERSION: str = "0.2.0"
 
 @derive(cli.Command)
 pub struct Cli {
@@ -14,6 +14,21 @@ pub struct Cli {
 
 @derive(cli.Command)
 pub enum Cmd {
+    @cli.Command(help: "Open the editor; it is built first when its code changed")
+    Editor {
+        @cli.Command(positional: true, help: "A project to open", default: "")
+        project: str,
+        @cli.Command(help: "Serve it to browsers instead of opening a window")
+        web: bool,
+        @cli.Command(short: "p", help: "Port for --web", default: "7979")
+        port: u32,
+        @cli.Command(help: "Open the browser too, with --web")
+        open: bool,
+        @cli.Command(help: "Only build it")
+        build: bool,
+        @cli.Command(help: "Build faster, for an editor that runs slower")
+        dev: bool,
+    },
     @cli.Command(help: "Make a new game")
     New {
         @cli.Command(positional: true, help: "Folder name of the game")
@@ -143,6 +158,7 @@ fn run(c: Cli) -> Reply
 needs { std.sys.Fs, std.sys.Env, std.sys.Process, std.sys.Stdio, std.sys.Net, std.sys.Poll, std.sys.Clock }
 fails { Stop, std.sys.IoError, std.Malformed } {
     match c.cmd {
+        .Editor { project, web, port, open, build, dev } => open_editor(Place { home: find_home()?, game: "", blood: find_blood() }, EditorAsk { project: project.clone(), web, port, open, only_build: build, dev }, c.json)?
         .New { name, template } => {
             let to = create(find_home()?, find_blood(), c.dir, name, template)?
             say("Made $to\nNext: go to that folder and run  .\\bengine.cmd preview --open", "{\"path\":${q(to)}}")
@@ -289,11 +305,7 @@ fails { Stop, std.sys.IoError } {
         } else {
             "Playing at $url   (press Ctrl+C to stop)\nSaved changes show up by themselves.\n${if trouble.is_empty() { "" } else { "$trouble\n" }}"
         })
-        if open {
-            let c = std.sys.command("cmd")
-            c.args = ["/c", "start", "", url]
-            let _ = try std.sys.Process.run_status(c)
-        }
+        if open { show_address(url) }
         provide { Preview(move p.clone()) } {
             try {
                 http.serve_on(listener, http.ServeOptions {}) { _ => .Continue }?

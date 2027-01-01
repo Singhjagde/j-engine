@@ -1,0 +1,140 @@
+/// The editor for browsers. The page opens it once, tells it what people do and asks for frames.
+///
+/// `files` and `h` in these functions are what `web_files` and `web_open` returned.
+namespace web
+
+struct Program {
+    app: editor.App
+    g: gfx.Gpu
+    robot: editor.Robot
+    /// What happened since the last frame.
+    events: Vec<gui.Event> = []
+    words: Vec<u32> = []
+    /// What the page was told last.
+    title: str = ""
+    cursor: gui.Cursor = .Arrow
+    full: bool = false
+    typing: bool = false
+}
+
+priv fn text_of(bytes: [u8]) -> str { std.text.from_utf8_lossy(bytes) }
+
+/// Makes room for the files. Fill it with `web_file` and `web_folder`, in any order, before `web_open`.
+@export("web_files")
+pub fn web_files() -> u64 { std.hot.box_new<editor.Memory>(editor.Memory.new()) }
+
+@export("web_file")
+pub fn web_file(files: u64, path: [u8], bytes: [u8], time: f64) {
+    let _ = std.hot.with_box_mut<editor.Memory, Result<(), editor.Trouble>>(files) { mut m =>
+        try { let _ = m.make_folder(editor.folder_of(text_of(path)))?; m.write(text_of(path), bytes, time.to_i64())? }
+    }
+}
+
+@export("web_folder")
+pub fn web_folder(files: u64, path: [u8]) {
+    let _ = std.hot.with_box_mut<editor.Memory, Result<Vec<str>, editor.Trouble>>(files) { mut m => try m.make_folder(text_of(path)) }
+}
+
+/// Opens the editor. `format` is the canvas's format as `gfx.Format.code` writes it. Returns 0 after
+/// telling the page why it did not work.
+@export("web_open")
+pub fn web_open(files: u64, assets: [u8], card: [u8], system: [u8], format: u32) -> u64 {
+    provide { Page, Files(files) } {
+        let p = pack.read(assets.to_vec()) catch { _ => { Page.stop("The file jengine.pack is damaged."); return 0 } }
+        let host = editor.Host { home: "/home/.j-engine", renderer: "WebGPU", card: text_of(card), system: text_of(system), shaders: "wgsl", web: true }
+        let app = editor.App.open(p, host) catch { e => { Page.stop("The file jengine.pack has no ${e.name}."); return 0 } }
+        std.hot.box_new<Program>(Program { app: move app, g: gfx.Gpu.new(gfx.Format.from_code(format)), robot: editor.Robot.new("") })
+    }
+}
+
+priv fn note(h: u64, e: gui.Event) { std.hot.with_box_mut<Program, ()>(h) { mut p => p.events.push(e.clone()) } }
+priv fn mods(bits: u32) -> gui.Mods { gui.Mods { shift: bits & 1 != 0, ctrl: bits & 2 != 0, alt: bits & 4 != 0, cmd: bits & 8 != 0 } }
+
+@export("web_key")
+pub fn web_key(h: u64, key: u32, place: u32, down: bool, again: bool, bits: u32) { note(h, .Key { key, place, down, again, mods: mods(bits) }) }
+@export("web_text")
+pub fn web_text(h: u64, letter: u32) { note(h, .Text(letter)) }
+@export("web_paste")
+pub fn web_paste(h: u64, text: [u8]) { note(h, .Paste(text_of(text))) }
+@export("web_button")
+pub fn web_button(h: u64, button: u32, down: bool, bits: u32) {
+    note(h, .Button { button: match button { 1 => .Right, 2 => .Middle, _ => .Left }, down, mods: mods(bits) })
+}
+@export("web_move")
+pub fn web_move(h: u64, x: f32, y: f32) { note(h, .Move { x, y }) }
+@export("web_turn")
+pub fn web_turn(h: u64, x: f32, y: f32) { note(h, .Turn { x, y }) }
+@export("web_leave")
+pub fn web_leave(h: u64) { note(h, .Leave) }
+@export("web_scroll")
+pub fn web_scroll(h: u64, x: f32, y: f32) { note(h, .Scroll { x, y }) }
+@export("web_focus")
+pub fn web_focus(h: u64, on: bool) { note(h, .Focus(on)) }
+
+/// The browser filled the screen with the page, or stopped doing so.
+@export("web_filled_screen")
+pub fn web_filled_screen(h: u64, on: bool) { std.hot.with_box_mut<Program, ()>(h) { mut p => { p.app.full = on; p.full = on } } }
+
+/// Tells people about trouble in the page.
+@export("web_say")
+pub fn web_say(h: u64, text: [u8]) { std.hot.with_box_mut<Program, ()>(h) { mut p => p.app.say(.Error, text_of(text)) } }
+
+/// Writes everything that is not written yet.
+@export("web_save")
+pub fn web_save(h: u64, files: u64) {
+    provide { Page, Files(files) } { std.hot.with_box_mut<Program, ()>(h) { mut p => p.app.save_all() } }
+}
+
+/// Uses the editor from written steps, as `editor.STEPS` lists them. `page_steps_done` tells the end.
+@export("web_steps")
+pub fn web_steps(h: u64, steps: [u8]) {
+    std.hot.with_box_mut<Program, ()>(h) { mut p => { p.robot = editor.Robot.new(text_of(steps)); p.app.ui.listen = true } }
+}
+
+/// Where something on the screen reads like this: pixels from the left times 65536, plus pixels from
+/// the top. Returns -1 when it is not there; the first call only starts to look, from the next frame on.
+@export("web_find")
+pub fn web_find(h: u64, text: [u8], n: u32) -> f64 {
+    std.hot.with_box_mut<Program, f64>(h) { mut p =>
+        p.app.ui.listen = true
+        let .Some((x, y)) = p.app.ui.find(text_of(text), n.to_u64()) else { return -1.0 }
+        std.f64.floor(x.to_f64()) * 65536.0 + std.f64.floor(y.to_f64())
+    }
+}
+
+/// Draws a frame. Returns how many seconds nothing needs another one.
+@export("web_frame")
+pub fn web_frame(h: u64, files: u64, time: f64, width: u32, height: u32, scale: f32) -> f64 {
+    provide { Page, Files(files) } { std.hot.with_box_mut<Program, f64>(h) { mut p => p.frame(time, width, height, scale) } }
+}
+
+priv fn Program.frame(mut p: Program, time: f64, width: u32, height: u32, scale: f32) -> f64 needs { editor.Desk, Page } {
+    let events = std.mem.take(mut p.events)
+    let busy = !p.robot.is_done(time)
+    if busy { for e in move p.robot.act(mut p.app, time) { events.push(move e) } }
+    p.app.frame(mut p.g, events, time, width, height, scale)
+    p.words.clear()
+    p.g.encode(mut p.words)
+    Page.draw(p.words, p.g.bytes)
+    p.g.clear()
+    p.answer()
+    if busy && p.robot.is_done(time) { Page.steps_done(p.robot.trouble) }
+    // The next frame gives the picture's texture back.
+    if p.app.picture.id != 0 { Page.picture(p.app.picture.id, p.robot.picture_file); return 0.0 }
+    if busy { 0.0 } else { p.app.ui.wake }
+}
+
+/// Does what the editor asked of its window.
+priv fn Program.answer(mut p: Program) needs { Page } {
+    if p.app.title != p.title { p.title = p.app.title.clone(); Page.title(p.title) }
+    if p.app.copied is .Some(text) { Page.copy(text) }
+    if p.app.ui.cursor != p.cursor { p.cursor = p.app.ui.cursor; Page.pointer(shape_of(p.cursor)) }
+    if p.app.full != p.full { p.full = p.app.full; Page.fill_screen(p.full) }
+    let typing = p.app.ui.focus != 0
+    if typing != p.typing { p.typing = typing; Page.typing(typing) }
+}
+
+/// A pointer's place in the list `POINTERS` of the page.
+priv fn shape_of(c: gui.Cursor) -> u32 {
+    match c { .Arrow => 0, .Text => 1, .Hand => 2, .SizeX => 3, .SizeY => 4, .SizeDown => 5, .SizeUp => 6, .Move => 7, .Cross => 8, .No => 9, .Hidden => 10 }
+}

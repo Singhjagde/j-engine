@@ -1,0 +1,11 @@
+/// Checks that this computer's own files behave the way the editor expects.
+namespace desktop_tests
+
+test "files and folders of this computer" {
+    provide { std.sys.Host, std.Unsafe, desktop.Windows, desktop.Memory } {
+        provide { desktop.Files } {
+            let said = std.test.with_temp_dir<str>("j-engine-") { folder => editor.desk_problem(editor.clean_path(folder)) }?
+            assert said == ""
+        }
+    }
+}

@@ -1,0 +1,106 @@
+/// The computer's own files, for the editor.
+namespace desktop
+
+priv fn trouble(e: std.sys.IoError, path: str, doing: str) -> editor.Trouble {
+    let why = match e.kind {
+        .NotFound => "it does not exist", .Exists => "it exists already", .NotDir => "it is not a folder", .IsDir => "it is a folder", .NotEmpty => "the folder is not empty"
+        .Denied | .NotPermitted => if std.os.target() is .Windows { "Windows does not allow it, or another program uses it" } else { "the system does not allow it" }
+        _ => e.kind.message()
+    }
+    editor.Trouble { why: "$path could not be $doing: $why." }
+}
+
+/// Runs a small program of the system and says whether it worked.
+priv fn ran(program: str, words: Vec<str>) -> bool needs { std.sys.Process } {
+    let c = std.sys.command(program)
+    c.args = words.clone()
+    c.timeout_ns = 10_000_000_000
+    let .Ok(o) = try std.sys.Process.run_status(c) else { return false }
+    o.status == (.Code { code: 0 })
+}
+
+pub layer Files(): editor.Desk needs { std.sys.Fs, std.sys.Env, std.sys.Process, std.sys.Clock, Windows, Memory } {
+    fn read(path: str) -> Vec<u8> fails { editor.Trouble } {
+        std.sys.Fs.read(path) catch { e => fail trouble(e, path, "read") }
+    }
+    fn write(path: str, bytes: [u8]) fails { editor.Trouble } {
+        std.sys.Fs.write_atomic(path, bytes) catch { e => fail if e.kind == .NotFound { editor.Trouble { why: "$path could not be written: its folder does not exist." } } else { trouble(e, path, "written") } }
+    }
+    fn list(path: str) -> Vec<editor.Entry> fails { editor.Trouble } {
+        let all = std.sys.Fs.list(path) catch { e => fail trouble(e, path, "opened") }
+        let out: Vec<editor.Entry> = []
+        for x in all {
+            // Windows hides folders such as $Recycle.Bin; names with a dot are for the editor to judge.
+            if x.hidden && !x.name.starts_with(".") { continue }
+            let folder = match x.kind {
+                .Dir => true
+                .Symlink => if (try std.sys.Fs.list(editor.join(path, x.name))) is .Ok(_) { true } else { false }
+                _ => false
+            }
+            out.push(editor.Entry { name: x.name.clone(), folder })
+        }
+        out
+    }
+    fn exists(path: str) -> bool { std.sys.Fs.exists(path) ?? false }
+    fn info(path: str) -> (u64, i64) {
+        let .Ok(s) = try std.sys.Fs.stat(path) else { return (0, 0) }
+        (s.len, s.modified.ns / 1_000_000_000)
+    }
+    fn make_folder(path: str) fails { editor.Trouble } {
+        std.sys.Fs.make_dir_all(path) catch { e => fail trouble(e, path, "made") }
+    }
+    fn rename(from: str, to: str) fails { editor.Trouble } {
+        // Some systems would write over the other file. Where a name with other capital letters finds
+        // the file itself, only the folder's list tells whether there is another one.
+        if std.sys.Fs.exists(to) ?? false {
+            let other = (std.sys.Fs.list(editor.folder_of(to)) ?? []).any({ x => x.name == editor.base_name(to) })
+            if other || std.text.lower(from) != std.text.lower(to) { fail editor.Trouble { why: "$to exists already." } }
+        }
+        std.sys.Fs.rename(from, to) catch { e => fail trouble(e, from, "renamed") }
+    }
+    fn trash(path: str) fails { editor.Trouble } {
+        if !(std.sys.Fs.exists(path) ?? false) { fail editor.Trouble { why: "$path does not exist." } }
+        let done = if std.os.target() is .Windows { to_recycle_bin(path) == 0 } else if std.os.target() is .MacOs {
+            ran("osascript", ["-e", "tell application \"Finder\" to delete POSIX file \"${path.replace("\\", "\\\\").replace("\"", "\\\"")}\""])
+        } else { ran("gio", ["trash", "--", path.clone()]) }
+        if !done || (std.sys.Fs.exists(path) ?? false) {
+            let hint = if std.os.target() is .Windows { " Another program may use it." } else if std.os.target() is .Linux { " J Engine needs the program \"gio\" for that." } else { "" }
+            fail editor.Trouble { why: "$path could not be moved to the recycle bin.$hint" }
+        }
+    }
+    fn places() -> Vec<(str, str)> {
+        let out: Vec<(str, str)> = []
+        if std.os.target() is .Windows {
+            for (name, which) in [("Home", 0x28i32), ("Desktop", 0), ("Documents", 5)] {
+                let p = own_folder(which)
+                if !p.is_empty() { out.push((name.clone(), p)) }
+            }
+            let drives = Windows.drives()
+            for i in 0u32..26u32 { if (drives >> i) & 1 == 1 { let letter = ""; std.text.push_scalar(mut letter, 65 + i); out.push(("$letter:", "$letter:/")) } }
+        } else {
+            let home = std.sys.home_dir() ?? "/"
+            out.push(("Home", home.clone()))
+            for name in ["Desktop", "Documents"] { if std.sys.Fs.exists("$home/$name") ?? false { out.push((name.clone(), "$home/$name")) } }
+            out.push(("Computer", "/"))
+        }
+        out
+    }
+    fn show(path: str) {
+        let folder = if (try std.sys.Fs.stat(path)) is .Ok(s) { s.kind == .Dir } else { return }
+        if std.os.target() is .Windows {
+            let p = path.replace("/", "\\")
+            if folder { open_with_windows(p, "") } else { open_with_windows("explorer.exe", "/select,\"$p\"") }
+        } else if std.os.target() is .MacOs {
+            let _ = ran("open", if folder { [path.clone()] } else { ["-R", path.clone()] })
+        } else { let _ = ran("xdg-open", [if folder { path.clone() } else { editor.folder_of(path) }]) }
+    }
+    fn open_page(url: str) {
+        // Only pages: anything else could start a program.
+        if !url.starts_with("https://") { return }
+        if std.os.target() is .Windows { open_with_windows(url, "") } else { let _ = ran(if std.os.target() is .MacOs { "open" } else { "xdg-open" }, [url.clone()]) }
+    }
+    fn now() -> (i64, i64) {
+        let t = std.sys.Clock.wall()
+        (t.ns / 1_000_000_000, std.sys.Clock.zone_offset(t) ?? 0)
+    }
+}

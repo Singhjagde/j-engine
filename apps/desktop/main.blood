@@ -1,0 +1,125 @@
+/// Starts J Engine: reads the command line, finds the engine's files and opens the window.
+namespace desktop
+
+/// J Engine, a game engine with its editor.
+@derive(cli.Command)
+@cli.Command(name: "J Engine")
+pub struct Options {
+    @cli.Command(positional: true, help: "The project to open: its folder or its jengine.json", default: "")
+    project: str
+    @cli.Command(help: "Use the editor from written steps; --step help lists them. Repeat for more", value_name: "STEP")
+    step: Vec<str>
+    @cli.Command(help: "Read the steps from a file, one on each line", default: "")
+    steps: str
+    @cli.Command(help: "Save a picture of the window as a .png file, after the steps", default: "")
+    shot: str
+    @cli.Command(help: "Work without a window and end after the steps")
+    hidden: bool
+    @cli.Command(help: "Size of the window in points", default: "")
+    size: str
+    @cli.Command(help: "Pixels in a point, for work without a window", default: "1")
+    scale: str
+    @cli.Command(help: "Keep every file in memory, so that nothing on the computer changes")
+    memory: bool
+    @cli.Command(help: "The folder for the editor's own settings", default: "")
+    home: str
+    @cli.Command(help: "Use the graphics card with this in its name", default: "", env: "JENGINE_GPU")
+    gpu: str
+}
+
+pub fn main() -> u8 {
+    provide { std.sys.Host } {
+        provide { glfw.Glfw, gfx.vulkan.Vk, std.Unsafe, Windows, Memory, Callbacks } {
+            // A window program has no console of its own, so its words go to the one that started it.
+            let args = std.os.args()
+            if std.os.target() is .Windows { if args.len() > 0 { let _ = Windows.use_console(0xffff_ffff) } }
+            let o = cli.parse_versioned<Options>("J Engine", "J Engine ${editor.VERSION}", args) catch { u => return cli.report(u) }
+            if o.step.contains("help") { let _ = try std.sys.Stdio.write_out("${editor.STEPS}\n"); return 0 }
+            let done = if o.memory { provide { editor.Desk.InMemory } { try start(o) } } else { provide { Files } { try start(o) } }
+            match done {
+                .Ok(code) => code
+                .Err(e) => { tell(e.why); 1 }
+            }
+        }
+    }
+}
+
+/// Why the program cannot start or go on.
+struct Stop { why: str }
+
+/// Prints what went wrong, or shows it in a box when nobody would see it.
+fn tell(why: str) needs { std.sys.Stdio, Windows } {
+    std.sys.Stdio.eprintln(why)
+    if std.os.target() is .Windows { if !is_read() { let _ = Windows.message(0, std.sys.utf8_to_utf16_nul(why), std.sys.utf8_to_utf16_nul("J Engine"), 0x10) } }
+}
+
+/// The engine's own files: next to the program, or where JENGINE_ASSETS says.
+priv fn open_pack() -> pack.Pack needs { std.sys.Fs, std.sys.Env, std.sys.Process } fails { Stop } {
+    let path = std.sys.Env.var_non_empty("JENGINE_ASSETS") ?? editor.join(editor.folder_of(editor.clean_path(std.sys.Process.self_path() ?? "")), "jengine.pack")
+    let bytes = std.sys.Fs.read(path) catch { _ => fail Stop { why: "J Engine needs the file $path, which is missing. Put it back, or install J Engine again." } }
+    pack.read(move bytes) catch { _ => fail Stop { why: "The file $path is damaged. Install J Engine again." } }
+}
+
+/// The folder for settings and the list of projects.
+priv fn own_home(o: Options) -> str needs { std.sys.Env } {
+    if !o.home.is_empty() { return editor.clean_path(o.home) }
+    if o.memory { return "/home/.j-engine" }
+    editor.join(editor.clean_path(std.sys.config_dir() ?? "."), "J Engine")
+}
+
+priv fn read_size(text: str) -> Option<(f32, f32)> {
+    let p = text.split("x")
+    if p.len() != 2 { return .None }
+    let w = std.num.parse_f32(p[0]) ?? 0.0
+    let h = std.num.parse_f32(p[1]) ?? 0.0
+    if w >= 64.0 && h >= 64.0 && w <= 16384.0 && h <= 16384.0 { .Some((w, h)) } else { .None }
+}
+
+priv fn start(o: Options) -> u8
+needs { editor.Desk, std.sys.Fs, std.sys.Env, std.sys.Process, std.sys.Clock, std.sys.Stdio, glfw.Glfw, gfx.vulkan.Vk, std.Unsafe, Windows, Memory, Callbacks } fails { Stop } {
+    let files = open_pack()?
+    let steps = std.text.join(o.step, "\n")
+    if !o.steps.is_empty() { steps.push("\n"); steps.push(std.sys.Fs.read_text(o.steps) catch { _ => fail Stop { why: "The steps in ${o.steps} could not be read." } }) }
+    if !o.shot.is_empty() { steps.push("\nshot \"${o.shot}\"") }
+    let robot = editor.Robot.new(steps)
+    let home = own_home(o)
+    let size = read_size(o.size)
+    if size.is_none() && !o.size.is_empty() { fail Stop { why: "\"${o.size}\" is not a size. Write it as 1280x800." } }
+
+    // GLFW's own quiet platform needs no screen, but still finds Vulkan.
+    if o.hidden { glfw.Glfw.init_hint(0x0005_0003, 0x0006_0005) }
+    if glfw.Glfw.init() == 0 { fail Stop { why: "This computer gave J Engine no window to work in. ${glfw.trouble()}" } }
+    if glfw.Glfw.vulkan_supported() == 0 { fail Stop { why: "J Engine draws with Vulkan, and this computer has no driver for it. Update the driver of the graphics card, then start J Engine again." } }
+    let get = glfw.Glfw.proc_address(0, c"vkGetInstanceProcAddr")
+    let count = 0u32
+    let names = if o.hidden { 0u64 } else { glfw.Glfw.needed_extensions(mut count) }
+    let place = if o.hidden { Placement {} } else { Placement.load(home) }
+    if size is .Some((w, h)) { place = Placement { w: w.to_i32(), h: h.to_i32(), own: true } }
+    let window = if o.hidden { 0u64 } else { open_window(place, files)? }
+    let made = try {
+        let v = gfx.vulkan.start(get, names, count)?
+        let surface: u64 = 0
+        if window != 0 && glfw.Glfw.surface(v.handle, window, 0, mut surface) != 0 { fail gfx.vulkan.Error.NoCard }
+        gfx.vulkan.open(v, surface, o.gpu)?
+    }
+    let card = match move made { .Ok(c) => move c, .Err(e) => { fail Stop { why: e.text() } } }
+    let app = editor.App.open(files, editor.Host { home: home.clone(), renderer: "Vulkan", card: card.name.clone(), system: system_name(), shaders: "spv" }) catch { e => fail Stop { why: "The file jengine.pack has no ${e.name}. Install J Engine again." } }
+    if robot_works(robot) { app.ui.listen = true }
+    if !o.project.is_empty() {
+        let p = editor.clean_path(o.project)
+        app.open_project(if p.ends_with("/${editor.PROJECT_FILE}") || p == editor.PROJECT_FILE { editor.folder_of(p) } else { p })
+    }
+    let (w, h) = size ?? (1280.0, 800.0)
+    let scale = std.f32.clamp(std.num.parse_f32(o.scale) ?? 1.0, 0.5, 4.0)
+    let d = Desktop {
+        g: gfx.Gpu.new(card.screen_format()), app: move app, card: move card, robot: move robot, window, home, place
+        hidden_size: (w, h), hidden_scale: scale, started: std.sys.Clock.now(), memory: o.memory
+    }
+    if o.hidden { d.work_hidden()? } else { work_in_window(move d)? }
+}
+
+priv fn robot_works(r: editor.Robot) -> bool { !r.is_done(0.0) }
+
+priv fn system_name() -> str needs { Windows } {
+    if std.os.target() is .Windows { windows_name() } else if std.os.target() is .MacOs { "macOS" } else { "Linux" }
+}

@@ -1,0 +1,65 @@
+/// What the page does for the editor, because only JavaScript can.
+namespace web
+
+pub extern service Page {
+    /// Carries out the commands of a frame, as `gfx/wire.blood` writes them, before it returns.
+    fn draw(words: [u32], bytes: [u8]) = "page_draw"
+    /// Keeps a file or folder in the browser's storage, or forgets it.
+    fn keep_file(path: [u8], bytes: [u8], time: f64) = "page_keep_file"
+    fn keep_folder(path: [u8]) = "page_keep_folder"
+    fn forget(path: [u8]) = "page_forget"
+    /// Seconds since 1970, and how many seconds the local clock is ahead of UTC.
+    fn seconds() -> f64 = "page_seconds"
+    fn zone() -> i32 = "page_zone"
+    fn open_page(url: [u8]) = "page_open"
+    fn title(text: [u8]) = "page_title"
+    fn copy(text: [u8]) = "page_copy"
+    /// The shape of the mouse pointer: a place in the page's list. The last one locks the mouse.
+    fn pointer(shape: u32) = "page_pointer"
+    fn fill_screen(on: bool) = "page_fill_screen"
+    /// Whether a text field has the keyboard.
+    fn typing(on: bool) = "page_typing"
+    /// Saves a texture as a picture. Without a name, it goes to the person's downloads.
+    fn picture(texture: u32, name: [u8]) = "page_picture"
+    /// The written steps are done; `trouble` says why they stopped early.
+    fn steps_done(trouble: [u8]) = "page_steps_done"
+    /// The editor cannot start.
+    fn stop(why: [u8]) = "page_stop"
+}
+
+priv fn under(files: u64, path: str) -> Vec<str> { std.hot.with_box<editor.Memory, Vec<str>>(files) { m => m.under(path) } }
+
+/// Files that live in the program's memory. The page keeps a copy of each in the browser's storage.
+pub layer Files(files: u64): editor.Desk needs { Page } {
+    fn read(path: str) -> Vec<u8> fails { editor.Trouble } { std.hot.with_box<editor.Memory, Result<Vec<u8>, editor.Trouble>>(files) { m => try m.read(path) }? }
+    fn write(path: str, bytes: [u8]) fails { editor.Trouble } {
+        let time = Page.seconds()
+        std.hot.with_box_mut<editor.Memory, Result<(), editor.Trouble>>(files) { mut m => try m.write(path, bytes, time.to_i64()) }?
+        Page.keep_file(path, bytes, time)
+    }
+    fn list(path: str) -> Vec<editor.Entry> fails { editor.Trouble } { std.hot.with_box<editor.Memory, Result<Vec<editor.Entry>, editor.Trouble>>(files) { m => try m.list(path) }? }
+    fn exists(path: str) -> bool { std.hot.with_box<editor.Memory, bool>(files) { m => m.exists(path) } }
+    fn info(path: str) -> (u64, i64) { std.hot.with_box<editor.Memory, (u64, i64)>(files) { m => m.info(path) } }
+    fn make_folder(path: str) fails { editor.Trouble } {
+        let made = std.hot.with_box_mut<editor.Memory, Result<Vec<str>, editor.Trouble>>(files) { mut m => try m.make_folder(path) }?
+        for p in made { Page.keep_folder(p) }
+    }
+    fn rename(from: str, to: str) fails { editor.Trouble } {
+        let old = under(files, from)
+        std.hot.with_box_mut<editor.Memory, Result<(), editor.Trouble>>(files) { mut m => try m.rename(from, to) }?
+        for p in old { Page.forget(p) }
+        for p in under(files, to) {
+            let (bytes, time) = std.hot.with_box<editor.Memory, (Option<Vec<u8>>, i64)>(files) { m => (m.files.get_cloned_str(p), m.info(p).1) }
+            if bytes is .Some(b) { Page.keep_file(p, b, time.to_f64()) } else { Page.keep_folder(p) }
+        }
+    }
+    fn trash(path: str) fails { editor.Trouble } {
+        let old = under(files, path)
+        std.hot.with_box_mut<editor.Memory, Result<(), editor.Trouble>>(files) { mut m => try m.remove(path) }?
+        for p in old { Page.forget(p) }
+    }
+    fn places() -> Vec<(str, str)> { [("Home", "/home")] }
+    fn show(path: str) {}
+    fn open_page(url: str) { if url.starts_with("https://") { Page.open_page(url) } }
+    fn now() -> (i64, i64) { (Page.seconds().to_i64(), Page.zone().to_i64()) }
+}

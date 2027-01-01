@@ -1,5 +1,5 @@
 Workspace {
-    members: ["engine", "cli", "gfx", "gfx/vulkan", "host/glfw", "pack", "gui", "editor"]
+    members: ["engine", "cli", "gfx", "gfx/vulkan", "host/glfw", "pack", "gui", "editor", "apps/desktop", "apps/web"]
     toolchain: "0.0.28"
     grants: [
         Grant { via: ["http", "schedule"], source: .Blood, caps: [.Clock] }

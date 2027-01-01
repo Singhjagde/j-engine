@@ -1,0 +1,73 @@
+/// What the program asks Windows for, beyond files and the window.
+namespace desktop
+
+@target(os: "windows")
+pub extern service Windows {
+    fn file_operation(what: u64) -> i32 = "SHFileOperationW"
+    fn open(window: u64, verb: u64, @ptr file: [u16], @ptr words: Option<[u16]>, folder: u64, show: i32) -> u64 = "ShellExecuteW"
+    fn folder(window: u64, which: i32, token: u64, flags: u32, @ptr mut path: [u16]) -> i32 = "SHGetFolderPathW"
+    fn drives() -> u32 = "GetLogicalDrives"
+    fn version(@ptr mut info: [u32]) -> i32 = "RtlGetVersion"
+    fn window_look(window: u64, what: u32, mut value: u32, size: u32) -> i32 = "DwmSetWindowAttribute"
+    fn use_console(process: u32) -> i32 = "AttachConsole"
+    fn output(which: u32) -> u64 = "GetStdHandle"
+    fn message(window: u64, @ptr text: [u16], @ptr title: [u16], kind: u32) -> i32 = "MessageBoxW"
+}
+
+pub extern service Memory {
+    fn alloc(size: std.ffi.CSize) -> u64 = "malloc"
+    fn free(p: u64) = "free"
+    fn copy_in(to: u64, from: [u8]) -> u64 = "memcpy"
+}
+
+/// Whether somebody reads what the program prints. Windows gives a program that was started with a
+/// double click nowhere to print to.
+fn is_read() -> bool needs { Windows } { let errors = Windows.output(0xffff_fff4); errors != 0 && errors != 0xffff_ffff_ffff_ffff }
+
+/// Moves a file or folder to the recycle bin. Returns 0 when it is there.
+fn to_recycle_bin(path: str) -> i32 needs { Windows, Memory } {
+    // The list of names ends with two zeros, and Windows wants its own separators here.
+    let name = std.sys.utf8_to_utf16_nul(path.replace("/", "\\"))
+    name.push(0)
+    let room = Memory.alloc(std.ffi.CSize.from_u64(name.len() * 2 + 56))
+    if room == 0 { return -1 }
+    let bytes = std.bytes.Bytes.new()
+    bytes.push_u64_le(0)
+    // Delete; allow undo, ask nothing, show no progress and no errors, but warn when there is no bin.
+    bytes.push_u64_le(3)
+    bytes.push_u64_le(room + 56)
+    bytes.push_u64_le(0)
+    bytes.push_u32_le(0x4454)
+    bytes.push_u32_le(0)
+    bytes.push_u64_le(0)
+    bytes.push_u64_le(0)
+    for c in name { bytes.push_u16_le(c) }
+    let _ = Memory.copy_in(room, bytes.view_of())
+    let result = Windows.file_operation(room)
+    Memory.free(room)
+    result
+}
+
+/// Opens a file, a folder or a page the way a double click does.
+fn open_with_windows(what: str, words: str) needs { Windows } {
+    let file = std.sys.utf8_to_utf16_nul(what)
+    let more = std.sys.utf8_to_utf16_nul(words)
+    let _ = Windows.open(0, 0, file, if words.is_empty() { .None } else { .Some(more.view_of()) }, 0, 1)
+}
+
+/// One of the person's own folders, such as Documents, or nothing.
+fn own_folder(which: i32) -> str needs { Windows } {
+    let room: Vec<u16> = Vec.filled(260, 0)
+    if Windows.folder(0, which, 0, 0, mut room) != 0 { return "" }
+    let end = room.find_index({ c => c == 0 }) ?? 0
+    (std.sys.utf16_slice_to_utf8(room[0..end]) ?? "").replace("\\", "/")
+}
+
+fn windows_name() -> str needs { Windows } {
+    let info: Vec<u32> = Vec.filled(80, 0)
+    info[0] = 276
+    if Windows.version(mut info) != 0 { return "Windows" }
+    // Windows 11 still calls itself version 10.
+    let name = if info[1] == 10 && info[3] >= 22000 { "11" } else { "${info[1]}" }
+    "Windows $name (build ${info[3]})"
+}

@@ -66,6 +66,13 @@ test "asset names cannot leave the assets folder" {
     for bad in ["", "../x", "a/../../x", "/etc", "a//b", "C:/x", "a\\b", "."] { assert !safe_name(bad) }
 }
 
+test "the tool, the editor and its program have the same version" {
+    provide { std.sys.Host } {
+        assert std.sys.Fs.read_text("editor/project.blood")?.contains("VERSION: str = \"$VERSION\"")
+        assert std.sys.Fs.read_text("apps/desktop/package.blood")?.contains("version: \"$VERSION\"")
+    }
+}
+
 test "folder names become titles" {
     assert nice_title("drone-arena") == "Drone Arena"
     assert nice_title("my_2nd-Game") == "My 2nd Game"

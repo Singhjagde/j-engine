@@ -1,0 +1,13 @@
+# The 2D view with its rulers, and docks that were moved.
+click "Create"
+type My First Game
+key Enter
+wait 0.2
+click "2D"
+wait 0.2
+drag "Node" to "FileSystem"
+wait 0.2
+click "Output"
+move 700 300
+scroll 3
+wait 1.6

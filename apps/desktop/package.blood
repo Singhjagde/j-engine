@@ -1,0 +1,25 @@
+/// J Engine as a program for computers: one window, drawn with Vulkan.
+Package {
+    name: "desktop"
+    version: "0.2.0"
+    entry: "desktop.main"
+    windows: Windows { icon: "icon.ico", product: "J Engine", description: "J Engine", copyright: "MIT License" }
+    deps: [
+        Dep { name: "editor", source: .Path { path: "../../editor" }, caps: [] }
+        Dep { name: "gui", source: .Path { path: "../../gui" }, caps: [] }
+        Dep { name: "gfx", source: .Path { path: "../../gfx" }, caps: [] }
+        Dep { name: "gfx.vulkan", source: .Path { path: "../../gfx/vulkan" }, allow_ffi: true, caps: [] }
+        Dep { name: "glfw", source: .Path { path: "../../host/glfw" }, allow_ffi: true, caps: [] }
+        Dep { name: "pack", source: .Path { path: "../../pack" }, caps: [] }
+        Dep { name: "image", source: .Blood, caps: [] }
+        Dep { name: "svg", source: .Blood, caps: [] }
+    ]
+    test_caps: [.Env, .Fs, .Process, .Clock]
+    ffi: Ffi {
+        symbols: [
+            "SHFileOperationW", "ShellExecuteW", "SHGetFolderPathW", "GetLogicalDrives", "RtlGetVersion",
+            "DwmSetWindowAttribute", "AttachConsole", "GetStdHandle", "MessageBoxW", "malloc", "free", "memcpy", "jengine_redraw"
+        ]
+        windows: Link { libs: ["shell32", "dwmapi", "ntdll", "user32"], ld_flags: ["-Wl,/SUBSYSTEM:WINDOWS"] }
+    }
+}

@@ -1,0 +1,15 @@
+/// J Engine as a web page, drawn with WebGPU. `host/page/editor.js` is the page's half of it.
+Package {
+    name: "web"
+    caps: []
+    deps: [
+        Dep { name: "editor", source: .Path { path: "../../editor" }, caps: [] }
+        Dep { name: "gui", source: .Path { path: "../../gui" }, caps: [] }
+        Dep { name: "gfx", source: .Path { path: "../../gfx" }, caps: [] }
+        Dep { name: "pack", source: .Path { path: "../../pack" }, caps: [] }
+    ]
+    ffi: Ffi {
+        symbols: ["web_*", "page_*"]
+        common: Link { ld_flags: ["--allow-undefined"] }
+    }
+}

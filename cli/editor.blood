@@ -1,0 +1,126 @@
+/// Builds the editor when its code changed, and opens it in a window or in a browser.
+namespace bengine
+
+/// The folders that the editor is made of.
+priv const EDITOR_PARTS: [str; 8] = ["apps", "assets", "editor", "gfx", "gui", "host/glfw", "host/page", "pack"]
+
+/// How to build and open the editor.
+struct EditorAsk { project: str = "", web: bool = false, port: u32 = 0, open: bool = false, only_build: bool = false, dev: bool = false }
+
+/// The editor as a program for this kind of computer.
+priv fn editor_program(home: str) -> str { "$home/bin/${if std.os.target() is .Windows { "J Engine.exe" } else { "j-engine" }}" }
+
+/// A text that changes with the editor's code, its pictures and the way it is built.
+priv fn editor_stamp(home: str, dev: bool) -> str needs { std.sys.Fs } {
+    let files: Vec<str> = ["workspace.blood", "package.lock"]
+    for part in EDITOR_PARTS { for f in files_under("$home/$part") { if !f.ends_with("_tests.blood") { files.push("$part/$f") } } }
+    "${stamp_of(home, files)}${if dev { " dev" } else { "" }}"
+}
+
+/// Builds the editor into the `bin` folder. Returns whether it had to.
+priv fn build_editor(p: Place, ask: EditorAsk, quiet: bool) -> bool needs { std.sys.Fs, std.sys.Process, std.sys.Stdio } fails { Stop, std.sys.IoError } {
+    let bin = "${p.home}/bin"
+    let out = if ask.web { "$bin/web/jengine.wasm" } else { editor_program(p.home) }
+    let note = "$bin/${if ask.web { "web" } else { "editor" }}.stamp"
+    let now = editor_stamp(p.home, ask.dev)
+    if is_file(out) && (std.sys.Fs.read_text(note) ?? "") == now { return false }
+    if !quiet { std.sys.Stdio.eprintln("Building the editor. The first time takes a minute or two.") }
+    // Each kind has its own folder, so that both can be built at the same time.
+    let work = "$bin/${if ask.web { "new-web" } else { "new-editor" }}"
+    std.sys.Fs.make_dir_all(work)?
+    let fresh = "$work/${std.path.file_name(out) ?? "editor"}"
+    let args: Vec<str> = if ask.web { split("build web --emit cdylib --target wasm32-unknown-unknown") } else { split("build desktop.main") }
+    args.append_move([if ask.dev { "--dev" } else { "--release" }, "-o", fresh.clone()])
+    if run_blood(Place { game: p.home.clone(), ..p.clone() }, args)? is .Some(said) {
+        fail stopped("The editor could not be built.\n$said", "`bengine doctor` checks that everything is installed.")
+    }
+    let folder = std.path.parent(out) ?? bin
+    std.sys.Fs.make_dir_all(folder)?
+    if is_file(out) {
+        std.sys.Fs.remove(out) catch { _ => fail stopped("The editor is open, so the new one cannot take its place.", "Close J Engine, then run this again.") }
+    }
+    std.sys.Fs.rename(fresh, out)?
+    let _ = pack_folder("${p.home}/assets", "$folder/jengine.pack")?
+    if ask.web {
+        for f in files_under("${p.home}/host/page") { std.sys.Fs.write_atomic("$folder/$f", std.sys.Fs.read("${p.home}/host/page/$f")?)? }
+        std.sys.Fs.write_atomic("$folder/logo.svg", std.sys.Fs.read("${p.home}/assets/icons/logo.svg")?)?
+    }
+    std.sys.write_text(note, now)?
+    let _ = try std.sys.Fs.remove_tree(work)
+    true
+}
+
+/// Puts every file of a folder into the one file that the editor reads. Returns how many there were.
+priv fn pack_folder(folder: str, out: str) -> u64 needs { std.sys.Fs } fails { Stop, std.sys.IoError } {
+    let files: Vec<pack.File> = []
+    for f in files_under(folder) { files.push(pack.File { name: f.clone(), bytes: std.sys.Fs.read("$folder/$f")? }) }
+    if files.is_empty() { fail stopped("The folder $folder is empty, but the editor's fonts and icons belong there.") }
+    std.sys.Fs.write_atomic(out, pack.write(files))?
+    files.len()
+}
+
+/// Builds what is needed, then opens the editor and lets go of it, or serves it to browsers.
+fn open_editor(p: Place, ask: EditorAsk, json: bool) -> Reply
+needs { std.sys.Fs, std.sys.Process, std.sys.Stdio, std.sys.Net, std.sys.Poll, std.sys.Clock }
+fails { Stop, std.sys.IoError } {
+    if ask.web && !ask.project.is_empty() { fail stopped("A browser cannot open a project from this computer.", "Leave the project out, or leave out --web.") }
+    let built = build_editor(p, ask, json)?
+    if ask.only_build {
+        let out = if ask.web { "${p.home}/bin/web" } else { editor_program(p.home) }
+        return say(if built { "Built $out" } else { "Nothing changed since the last build of $out" }, "{\"path\":${q(out)},\"built\":$built}")
+    }
+    if ask.web { return serve_editor("${p.home}/bin/web", ask, json)? }
+    let c = std.sys.command(editor_program(p.home))
+    if !ask.project.is_empty() {
+        let project = std.sys.Fs.resolve(ask.project) catch { _ => fail stopped("There is no project in ${ask.project}.", "Name a folder that holds a jengine.json file.") }
+        c.args = [slashes(project)]
+    }
+    let started = std.sys.spawn_io(c, std.sys.SpawnOptions { stdin: .Null, stdout: .Null, stderr: .Null, own_group: true, reset_sigpipe: false, detached: true })?
+    match move (move started).detach() {
+        .Ok(_) => ()
+        .Err(e) => { let std.sys.IoDetachError { child, .. } = move e; (move child).abort(); fail stopped("The editor could not be started.") }
+    }
+    say("J Engine is open.", "{\"built\":$built}")
+}
+
+/// Serves the files in one folder, to this computer only.
+priv layer Folder(root: str): http.App needs { std.sys.Fs } {
+    fn routes(mut b: http.RouterBuilder) fails { http.RouteConflict } {
+        b.add(.Get, "/", 1)?
+        b.add(.Get, "/*path", 2)?
+    }
+
+    fn handle(mut req: http.Request) -> http.Response {
+        let path = std.text.from_utf8_slice(req.path()) ?? "/"
+        let name = if path == "/" { "index.html" } else { after(path, "/") ?? "" }
+        let res = if safe_name(name) { try { file("$root/$name")? } catch { _ => http.Response.text(404, "not found") } } else { http.Response.text(404, "not found") }
+        (move res).with_header("cache-control", "no-store")
+    }
+}
+
+/// Browsers keep the projects of each address apart, so the port never changes by itself.
+priv fn serve_editor(root: str, ask: EditorAsk, json: bool) -> Reply
+needs { std.sys.Fs, std.sys.Process, std.sys.Stdio, std.sys.Net, std.sys.Poll, std.sys.Clock } fails { Stop } {
+    let port = ask.port
+    if port == 0 || port > 65535 { fail stopped("--port must be from 1 to 65535.") }
+    let url = "http://127.0.0.1:$port/"
+    let .Ok(listener) = try http.listen_on(http.LOOPBACK, port.to_u16()) else {
+        fail stopped("Port $port is in use, perhaps by the editor itself. Look at $url", "Choose another with --port. Projects made at one port are not listed at another.")
+    }
+    defer std.sys.Net.close(move listener) catch { _ => () }
+    let _ = try std.sys.Stdio.write_out(if json { "{\"ok\":true,\"data\":{\"url\":${q(url)}}}\n" } else { "The editor is at $url   (press Ctrl+C to stop)\n" })
+    if ask.open { show_address(url) }
+    provide { Folder(root.clone()) } {
+        try { http.serve_on(listener, http.ServeOptions {}) { _ => .Continue }? } catch { _ => fail stopped("The editor could not be served.") }
+    }
+    say("The editor stopped.", "{}")
+}
+
+/// Opens an address in the browser that this computer normally uses.
+fn show_address(url: str) needs { std.sys.Process } {
+    let c = std.sys.command(if std.os.target() is .Windows { "cmd" } else if std.os.target() is .MacOs { "open" } else { "xdg-open" })
+    c.args = if std.os.target() is .Windows { split("/c start $url") } else { split(url) }
+    let _ = try std.sys.Process.run_status(c)
+}
+
+priv fn split(words: str) -> Vec<str> { [w.clone() for w in words.split(" ")] }

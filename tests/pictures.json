@@ -1,0 +1,8 @@
+{
+  "remark": "Each picture is what the editor looks like after the steps in tests/steps. `skip` lists places, as left, top, width and height in pixels, that differ on purpose: the names of the renderer and the graphics card, and what a browser cannot do.",
+  "projects": { "width": 1280, "height": 800, "scale": 1, "skip": [[1094, 186, 172, 28]] },
+  "window": { "width": 1280, "height": 800, "scale": 1, "skip": [[1040, 4, 236, 30], [964, 268, 186, 28], [190, 246, 322, 28]] },
+  "flat": { "width": 1280, "height": 800, "scale": 1, "skip": [[1040, 4, 236, 30], [300, 556, 580, 20]] },
+  "small": { "width": 500, "height": 700, "scale": 1, "skip": [[168, 326, 320, 22]] },
+  "settings": { "width": 1600, "height": 1000, "scale": 1.25, "skip": [] }
+}

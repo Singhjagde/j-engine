@@ -1,0 +1,332 @@
+/// The window and what goes on in it: input from the person, a frame, and back.
+namespace desktop
+
+/// Where the window stood last time.
+@derive(Copy, std.Json) struct Placement {
+    x: i32 = 0
+    y: i32 = 0
+    w: i32 = 1280
+    h: i32 = 800
+    /// False until the person has moved the window or changed its size.
+    own: bool = false
+    /// The editor fills the screen; the list of projects does not.
+    wide: bool = true
+}
+
+fn Placement.load(home: str) -> Placement needs { editor.Desk } { std.json.decode<Placement>(editor.read_text(editor.join(home, "window.json")) ?? "{}") ?? Placement {} }
+
+struct Desktop {
+    app: editor.App
+    g: gfx.Gpu
+    card: gfx.vulkan.Card
+    robot: editor.Robot
+    /// GLFW's window, or 0 without one.
+    window: u64
+    queue: u64 = 0
+    home: str
+    place: Placement
+    cursors: Vec<u64> = []
+    cursor: gui.Cursor = .Arrow
+    title: str = ""
+    full: bool = false
+    /// The mouse as GLFW last told it.
+    x: f64 = 0.0
+    y: f64 = 0.0
+    project_open: bool = false
+    hidden_size: (f32, f32)
+    hidden_scale: f32
+    started: u64
+    memory: bool
+    code: u8 = 0
+    /// Why the card cannot draw any more. Then the program ends.
+    stopped: str = ""
+}
+
+/// Opens the window without showing it. It appears with its first picture.
+fn open_window(p: Placement, files: pack.Pack) -> u64 needs { glfw.Glfw, std.Unsafe, Windows, Memory } fails { Stop } {
+    // Hidden for now, no OpenGL, points instead of pixels, and no minimizing when it fills the screen.
+    glfw.Glfw.hint(0x0002_0004, 0)
+    glfw.Glfw.hint(0x0002_2001, 0)
+    glfw.Glfw.hint(0x0002_200c, 1)
+    glfw.Glfw.hint(0x0002_0006, 0)
+    let w = glfw.Glfw.create(p.w, p.h, c"J Engine", 0, 0)
+    if w == 0 { fail Stop { why: "The window could not be opened. ${glfw.trouble()}" } }
+    glfw.Glfw.set_least_size(w, 640, 400, -1, -1)
+    let (sx, sy, sw, sh) = screen_at(p.x + p.w / 2, p.y + p.h / 2)
+    if sw > 0 {
+        let width = 0i32
+        let height = 0i32
+        glfw.Glfw.size(w, mut width, mut height)
+        if p.own && p.x > sx - width + 80 && p.y >= sy && p.x < sx + sw - 80 && p.y < sy + sh - 40 && p.x != 0 {
+            glfw.Glfw.set_size(w, p.w, p.h)
+            glfw.Glfw.set_place(w, p.x, p.y)
+        } else {
+            // A small screen gets a smaller window.
+            let fit_w = std.num.min(width, sw * 9 / 10)
+            let fit_h = std.num.min(height, sh * 9 / 10)
+            if fit_w != width || fit_h != height { glfw.Glfw.set_size(w, fit_w, fit_h) }
+            glfw.Glfw.set_place(w, sx + (sw - fit_w) / 2, sy + (sh - fit_h) / 2)
+        }
+    }
+    set_icon(w, files)
+    if std.os.target() is .Windows { let on = 1u32; let _ = Windows.window_look(glfw.Glfw.windows_window(w), 20, mut on, 4) }
+    w
+}
+
+/// The part of the screen at this place that windows may use: left, top, width and height.
+priv fn screen_at(x: i32, y: i32) -> (i32, i32, i32, i32) needs { glfw.Glfw, std.Unsafe } {
+    let screen = find_screen(x, y)
+    let (sx, sy, sw, sh) = (0i32, 0i32, 0i32, 0i32)
+    if screen != 0 { glfw.Glfw.work_area(screen, mut sx, mut sy, mut sw, mut sh) }
+    (sx, sy, sw, sh)
+}
+
+/// The screen that shows this place, or the main one.
+priv fn find_screen(x: i32, y: i32) -> u64 needs { glfw.Glfw, std.Unsafe } {
+    for m in glfw.screens() {
+        let (sx, sy, sw, sh) = (0i32, 0i32, 0i32, 0i32)
+        glfw.Glfw.work_area(m, mut sx, mut sy, mut sw, mut sh)
+        if x >= sx && y >= sy && x < sx + sw && y < sy + sh { return m }
+    }
+    glfw.Glfw.screen()
+}
+
+/// Gives the window the engine's logo.
+priv fn set_icon(window: u64, files: pack.Pack) needs { glfw.Glfw, Memory } {
+    let svg_text = files.get("icons/logo.svg") ?? []
+    if svg_text.is_empty() { return }
+    let sizes = [16u64, 32, 48, 256]
+    let list = std.bytes.Bytes.new()
+    let rooms: Vec<u64> = []
+    for s in sizes {
+        let .Ok(p) = try svg.render(svg_text, s, s) else { continue }
+        let room = Memory.alloc(std.ffi.CSize.from_u64(p.pixels.len()))
+        if room == 0 { continue }
+        let _ = Memory.copy_in(room, p.pixels)
+        rooms.push(room)
+        list.push_u32_le(s.to_u32())
+        list.push_u32_le(s.to_u32())
+        list.push_u64_le(room)
+    }
+    if rooms.len() > 0 {
+        let room = Memory.alloc(std.ffi.CSize.from_u64(list.len()))
+        if room != 0 { let _ = Memory.copy_in(room, list.view_of()); glfw.Glfw.set_icon(window, rooms.len().to_i32(), room); Memory.free(room) }
+    }
+    for r in rooms { Memory.free(r) }
+}
+
+priv fn mods(bits: i32) -> gui.Mods { gui.Mods { shift: bits & 1 != 0, ctrl: bits & 2 != 0, alt: bits & 4 != 0, cmd: bits & 8 != 0 } }
+
+/// Puts GLFW's events into the toolkit's words. `ratio` is pixels in one of GLFW's own units.
+priv fn Desktop.translate(mut d: Desktop, events: Vec<glfw.Event>, ratio: f64) -> Vec<gui.Event> needs { glfw.Glfw, std.Unsafe } {
+    let out: Vec<gui.Event> = []
+    let locked = d.cursor == .Hidden
+    for e in events {
+        match e {
+            .Key { key, code, action, mods: m } => {
+                if key < 0 { continue }
+                let bits = mods(m)
+                let means = meaning(key, code)
+                let paste = action != 0 && (means == 'V' && (bits.ctrl || bits.cmd) && !bits.alt && !bits.shift || key.to_u32() == gui.INSERT && bits.shift)
+                if paste { out.push(.Paste(glfw.clipboard_text(d.window))); continue }
+                out.push(.Key { key: means, place: key.to_u32(), down: action != 0, again: action == 2, mods: bits })
+            }
+            .Text(c) => out.push(.Text(c))
+            .Button { button, action, mods: m } => {
+                let which = match button { 0 => gui.Button.Left, 1 => gui.Button.Right, 2 => gui.Button.Middle, _ => { continue } }
+                out.push(.Button { button: which, down: action != 0, mods: mods(m) })
+            }
+            .Move { x, y } => {
+                if locked { out.push(.Turn { x: ((x - d.x) * ratio).to_f32(), y: ((y - d.y) * ratio).to_f32() }) } else { out.push(.Move { x: (x * ratio).to_f32(), y: (y * ratio).to_f32() }) }
+                d.x = x
+                d.y = y
+            }
+            .Leave => out.push(.Leave)
+            .Scroll { x, y } => out.push(.Scroll { x: x.to_f32(), y: y.to_f32() })
+            .Focus(on) => out.push(.Focus(on))
+            .Refresh => {}
+        }
+    }
+    out
+}
+
+/// What a key means with this keyboard's layout: the capital letter it types, or the key itself.
+priv fn meaning(key: i32, code: i32) -> u32 needs { glfw.Glfw, std.Unsafe } {
+    if key < 33 || key > 162 { return key.to_u32() }
+    let name = glfw.name_of_key(key, code)
+    if name.len() != 1 { return key.to_u32() }
+    let b = name.byte(0).to_u32()
+    if b >= 'a' && b <= 'z' { b - 32 } else if b > 32 && b < 127 { b } else { key.to_u32() }
+}
+
+/// Draws one frame. Returns how long nothing needs another one.
+fn Desktop.frame(mut d: Desktop, events: Vec<gui.Event>, time: f64, width: u32, height: u32, scale: f32) -> f64
+needs { editor.Desk, glfw.Glfw, gfx.vulkan.Vk, std.Unsafe, std.sys.Fs, std.sys.Clock } {
+    let own_shot = d.app.shot && d.robot.picture_file.is_empty()
+    d.app.frame(mut d.g, events, time, width, height, scale)
+    if (try d.card.draw(d.g, width, height)) is .Err(e) { d.stopped = e.text() }
+    d.g.clear()
+    if d.app.picture.id != 0 && d.stopped.is_empty() {
+        let path = if d.robot.picture_file.is_empty() { d.own_picture() } else { d.robot.picture_file.clone() }
+        let saved: Option<()> = try {
+            let pixels = d.card.read(d.app.picture)?
+            std.sys.Fs.write(path, image.png_encode(image.Image { w: width, h: height, pixels })?)?
+        }
+        if saved.is_none() { if own_shot { d.app.say(.Error, "The picture could not be saved in $path.") } else { d.robot.trouble = "The picture could not be saved in $path." } } else if own_shot { d.app.say(.Message, "Saved a picture of the window: $path") }
+        // The next frame gives the texture back.
+        return 0.0
+    }
+    d.app.ui.wake
+}
+
+/// Where a picture goes that the person asked for.
+priv fn Desktop.own_picture(d: Desktop) -> str needs { std.sys.Fs, std.sys.Clock } {
+    let t = std.sys.Clock.wall()
+    let folder = "${d.home}/screenshots"
+    let _ = try std.sys.Fs.make_dir_all(folder)
+    let day = std.time.at_offset(t, std.sys.Clock.zone_offset(t) ?? 0)
+    "$folder/editor ${day.date.year}-${two(day.date.month.to_u64())}-${two(day.date.day.to_u64())} ${two(day.time.hour.to_u64())}.${two(day.time.minute.to_u64())}.${two(day.time.second.to_u64())}.png"
+}
+priv fn two(n: u64) -> str { if n < 10 { "0$n" } else { "$n" } }
+
+/// Works without a window: a picture-only card, a clock that ticks 60 times a second, and a robot.
+fn Desktop.work_hidden(mut d: Desktop) -> u8
+needs { editor.Desk, glfw.Glfw, gfx.vulkan.Vk, std.Unsafe, std.sys.Fs, std.sys.Clock, std.sys.Stdio } fails { Stop } {
+    let n = 0u64
+    let events: Vec<gui.Event> = [.Focus(true)]
+    loop {
+        let time = n.to_f64() / 60.0
+        let (w, h) = d.hidden_size
+        let _ = d.frame(events, time, (w * d.hidden_scale).to_u32(), (h * d.hidden_scale).to_u32(), d.hidden_scale)
+        n += 1
+        if !d.stopped.is_empty() || d.app.quit || d.robot.is_done(time) { break }
+        events = d.robot.act(mut d.app, time)
+        if d.robot.size is .Some(s) { d.hidden_size = s }
+    }
+    d.app.save_all()
+    if !d.robot.trouble.is_empty() { std.sys.Stdio.eprintln(d.robot.trouble); d.code = 1 }
+    d.card.close()
+    glfw.Glfw.terminate()
+    if !d.stopped.is_empty() { fail Stop { why: d.stopped.clone() } }
+    d.code
+}
+
+/// One turn of the window's work: takes what happened, draws, and does what the editor asks for.
+/// Returns how long the window may sleep, or a negative number when it is time to close.
+fn Desktop.turn(mut d: Desktop, resizing: bool) -> f64
+needs { editor.Desk, glfw.Glfw, gfx.vulkan.Vk, std.Unsafe, std.sys.Fs, std.sys.Clock, std.sys.Stdio } {
+    let w = d.window
+    let (pw, ph, sw) = (0i32, 0i32, 0i32)
+    let sh = 0i32
+    glfw.Glfw.pixels(w, mut pw, mut ph)
+    glfw.Glfw.size(w, mut sw, mut sh)
+    let ratio = if sw > 0 { pw.to_f64() / sw.to_f64() } else { 1.0 }
+    let events = d.translate(glfw.take_events(d.queue), ratio)
+    let time = (std.sys.Clock.now() - d.started).to_f64() / 1_000_000_000.0
+    // A minimized window has no size, and nobody sees it.
+    if pw <= 0 || ph <= 0 { return 0.2 }
+    if !resizing && !d.robot.is_done(time) {
+        for e in move d.robot.act(mut d.app, time) { events.push(move e) }
+        if d.robot.size is .Some(s) { glfw.Glfw.set_size(w, s.0.to_i32(), s.1.to_i32()) }
+        if d.robot.is_done(time) && !d.robot.trouble.is_empty() { d.app.say(.Error, d.robot.trouble); std.sys.Stdio.eprintln(d.robot.trouble) }
+    }
+    let (sx, sy) = (1.0f32, 1.0f32)
+    glfw.Glfw.scale(w, mut sx, mut sy)
+    if glfw.Glfw.closing(w) != 0 { d.app.quit = true; glfw.Glfw.set_closing(w, 0) }
+    let sleep = d.frame(events, time, pw.to_u32(), ph.to_u32(), sx)
+    d.answer()
+    if d.app.quit || !d.stopped.is_empty() { return -1.0 }
+    if !d.robot.is_done(time) { 0.0 } else { sleep }
+}
+
+/// Does what the editor asked of its window.
+priv fn Desktop.answer(mut d: Desktop) needs { glfw.Glfw, std.Unsafe } {
+    let w = d.window
+    if d.app.title != d.title {
+        d.title = d.app.title.clone()
+        provide { std.mem.Arena } { if (try std.ffi.CStr.from_str(d.title)) is .Ok(t) { glfw.Glfw.set_title(w, t) } }
+    }
+    if d.app.copied is .Some(text) { provide { std.mem.Arena } { if (try std.ffi.CStr.from_str(text)) is .Ok(t) { glfw.Glfw.set_clipboard(w, t) } } }
+    let wanted = d.app.ui.cursor
+    if wanted != d.cursor {
+        if wanted == .Hidden { glfw.Glfw.set_mode(w, 0x0003_3001, 0x0003_4003) } else {
+            if d.cursor == .Hidden { glfw.Glfw.set_mode(w, 0x0003_3001, 0x0003_4001) }
+            glfw.Glfw.set_cursor(w, d.cursors[shape_of(wanted)])
+        }
+        d.cursor = wanted
+    }
+    if d.app.full != d.full { d.full = d.app.full; d.fill_screen() }
+    let open = !d.app.title.starts_with("J Engine")
+    let wide = glfw.Glfw.attribute(w, 0x0002_0008) != 0
+    if open != d.project_open {
+        // The editor needs room; the list of projects does not.
+        d.project_open = open
+        if open && d.place.wide && !wide { glfw.Glfw.maximize(w) } else if !open && wide { glfw.Glfw.restore(w) }
+    } else if !d.full {
+        if open { d.place.wide = wide }
+        if !wide {
+            let (x, y, sw) = (0i32, 0i32, 0i32)
+            let sh = 0i32
+            glfw.Glfw.place(w, mut x, mut y)
+            glfw.Glfw.size(w, mut sw, mut sh)
+            if (x, y, sw, sh) != (d.place.x, d.place.y, d.place.w, d.place.h) && sw > 0 { d.place = Placement { x, y, w: sw, h: sh, own: true, wide: d.place.wide } }
+        }
+    }
+}
+
+/// The place of a pointer among GLFW's standard ones.
+priv fn shape_of(c: gui.Cursor) -> u64 {
+    match c { .Arrow | .Hidden => 0, .Text => 1, .Cross => 2, .Hand => 3, .SizeX => 4, .SizeY => 5, .SizeDown => 6, .SizeUp => 7, .Move => 8, .No => 9 }
+}
+
+/// Lets the window fill the screen it is on, or gives it back its place.
+priv fn Desktop.fill_screen(d: Desktop) needs { glfw.Glfw, std.Unsafe } {
+    let p = d.place
+    if !d.full { glfw.Glfw.set_screen(d.window, 0, p.x, p.y, p.w, p.h, -1); return }
+    let screen = find_screen(p.x + p.w / 2, p.y + p.h / 2)
+    let (sw, sh) = glfw.screen_size(screen)
+    if sw > 0 { glfw.Glfw.set_screen(d.window, screen, 0, 0, sw, sh, -1) }
+}
+
+/// The parts of the computer that a turn needs, for the callback that Windows calls while a person
+/// drags the window's edge.
+@c_fn("jengine_redraw") pub fn on_redraw(window: u64) {
+    provide { std.Unsafe, std.sys.Host, glfw.Glfw, gfx.vulkan.Vk, Windows, Memory } {
+        let state = glfw.owner(window)
+        // Files in memory belong to the main loop, so such a window waits until the drag ends.
+        provide { Files } { let _ = std.hot.try_with_box_mut<Desktop, ()>(state) { mut d => { if !d.memory { let _ = d.turn(true) } } } }
+    }
+}
+
+pub extern service Callbacks { @c_symbol("jengine_redraw") fn redraw_symbol() -> std.ffi.CFn<glfw.Callback> }
+
+/// Runs the window until the person closes it.
+fn work_in_window(move d: Desktop) -> u8
+needs { editor.Desk, glfw.Glfw, gfx.vulkan.Vk, std.Unsafe, Callbacks, std.sys.Fs, std.sys.Clock, std.sys.Stdio } fails { Stop } {
+    let window = d.window
+    d.queue = glfw.listen(window)
+    for shape in 1i32..11 { d.cursors.push(glfw.Glfw.make_cursor(0x0003_6000 + shape)) }
+    let state = std.hot.box_new<Desktop>(move d)
+    glfw.set_owner(window, state)
+    let _ = glfw.Glfw.set_on_refresh(window, Callbacks.redraw_symbol())
+    let shown = false
+    loop {
+        let sleep = std.hot.try_with_box_mut<Desktop, f64>(state) { mut d => d.turn(false) } ?? 0.0
+        if sleep < 0.0 { break }
+        if !shown { shown = true; glfw.Glfw.show(window) }
+        // Waiting outside of the box lets the callback above draw.
+        if sleep > 0.0 { glfw.Glfw.wait(sleep) } else { glfw.Glfw.poll() }
+    }
+    let (code, stopped) = std.hot.try_with_box_mut<Desktop, (u8, str)>(state) { mut d => { d.finish(); (d.code, d.stopped.clone()) } } ?? (1, "")
+    glfw.Glfw.destroy(window)
+    glfw.Glfw.terminate()
+    if !stopped.is_empty() { fail Stop { why: "$stopped What you changed is saved." } }
+    code
+}
+
+priv fn Desktop.finish(mut d: Desktop) needs { editor.Desk, glfw.Glfw, gfx.vulkan.Vk, std.Unsafe } {
+    d.app.save_all()
+    let _ = try editor.write_text(editor.join(d.home, "window.json"), std.json.encode(d.place))
+    d.card.close()
+    if !d.robot.trouble.is_empty() { d.code = 1 }
+}

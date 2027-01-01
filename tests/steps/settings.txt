@@ -1,0 +1,5 @@
+# The settings with another theme.
+click "Settings"
+wait 0.1
+click "Theme"
+wait 0.1
