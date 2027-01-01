@@ -54,8 +54,15 @@ pub fn place_of(m: math.DMat4, old: math.DVec3 = math.DVec3 { x: 0.0, y: 0.0, z:
     Place { position: tidy3(m.w_axis.truncate()), turn, euler: euler_of(turn, old), scale: tidy3(scale) }
 }
 
-/// Where an object came from, when it stands for a part of a prefab.
-@derive(Eq, Show) pub struct Link { file: str, id: u64 }
+/// Where an object came from, when it stands for a part of a prefab. `id` is its number in that file, or 0
+/// for the object at the top.
+@derive(Eq, Show) pub struct Link {
+    file: str
+    id: u64
+    /// The prefab could not be read, so the object is only what the scene's file says about it.
+    lost: bool = false
+    without: Vec<u64> = []
+}
 
 @derive(Eq)
 pub struct Object {

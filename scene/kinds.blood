@@ -256,12 +256,12 @@ pub fn Kinds.shows(k: Kinds, p: Part, field: u64) -> bool {
     w.words.any({ x => x == now }) != w.not
 }
 
-/// The fields of a part as JSON, only what differs from the start: `, "mass": 2`.
-pub fn Kinds.write(k: Kinds, p: Part, all: bool = false) -> str {
+/// The fields of a part as JSON, only what differs from `from` or else from the start: `, "mass": 2`.
+pub fn Kinds.write(k: Kinds, p: Part, all: bool = false, from: Option<Part> = .None) -> str {
     let out = ""
     let fields = k.list[p.kind].fields
-    for i in 0..fields.len() { if all || p.values[i] != fields[i].start { out.push(", \"${fields[i].key}\": ${p.values[i].write(fields[i].type)}") } }
-    for r in p.rest { out.push(", ${std.json.encode(r.0)}: ${r.1}") }
+    for i in 0..fields.len() { if all || (if from is .Some(f) { p.values[i] != f.values[i] } else { p.values[i] != fields[i].start }) { out.push(", \"${fields[i].key}\": ${p.values[i].write(fields[i].type)}") } }
+    for r in p.rest { if from is .Some(f) { if f.rest.contains(r) { continue } }; out.push(", ${std.json.encode(r.0)}: ${r.1}") }
     out
 }
 
@@ -270,6 +270,7 @@ pub fn Kinds.take(k: Kinds, mut p: Part, key: str, c: std.json.Cursor, mut probl
     let fields = k.list[p.kind].fields
     let i = fields.find_index({ f => f.key == key }) ?? fields.len()
     if i == fields.len() {
+        p.rest.retain({ r => r.0 != key })
         p.rest.push((key.clone(), (c.raw() ?? std.bytes.of_str("null")).to_str() ?? "null"))
         if p.kind != 0 { problems.push("\"$key\" is no field of ${k.list[p.kind].name}${near(key, [f.key.clone() for f in fields])}, so it is kept as it is") }
         return

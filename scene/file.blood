@@ -4,77 +4,131 @@ namespace scene
 
 pub struct Trouble { why: str }
 
-priv fn Object.write(s: Scene, k: Kinds, id: u64, indent: str, mut out: str) {
+/// What an object is written beside: the copy of a prefab that it is a part of.
+priv struct Beside { file: str = "", ids: Map<u64, u64> = Map.new() }
+
+/// `shelf` holds the prefabs of a file; of their copies only what differs is written. Without it, as on
+/// the clipboard, every object is written as a whole.
+priv fn Object.write(s: Scene, k: Kinds, id: u64, indent: str, mut out: str, shelf: Option<Shelf>, beside: Beside) {
     let o = s.copy_of(id)
-    let deep = "$indent  "
-    out.push("$indent{\n$deep\"id\": $id,\n$deep\"name\": ${std.json.encode(o.name)}")
-    if !o.on { out.push(",\n$deep\"active\": false") }
-    if o.still { out.push(",\n$deep\"static\": true") }
-    if o.tag != "Untagged" { out.push(",\n$deep\"tag\": ${std.json.encode(o.tag)}") }
-    if o.layer != 0 { out.push(",\n$deep\"layer\": ${o.layer}") }
-    let p = o.place
-    for (key, v, start) in [("position", p.position, 0.0f64), ("rotation", p.euler, 0.0f64), ("scale", p.scale, 1.0f64)] {
-        if v.x != start || v.y != start || v.z != start { out.push(",\n$deep\"$key\": [${number_text(v.x)}, ${number_text(v.y)}, ${number_text(v.z)}]") }
-    }
-    if o.link is .Some(l) { out.push(",\n$deep\"prefab\": {\"file\": ${std.json.encode(l.file)}, \"id\": ${l.id}}") }
-    for r in o.rest { out.push(",\n$deep${std.json.encode(r.0)}: ${r.1}") }
-    if o.parts.len() > 0 {
-        out.push(",\n$deep\"components\": [")
-        for i in 0..o.parts.len() {
-            let c = o.parts[i]
-            if i > 0 { out.push(",") }
-            let type = if c.kind == 0 { c.name.clone() } else { k.list[c.kind].name.clone() }
-            out.push("\n$deep  {\"component\": ${std.json.encode(type)}${if c.on { "" } else { ", \"enabled\": false" }}${k.write(c)}}")
+    let here = beside.clone()
+    let (from, is_copy, mark) = (Object {}, false, "")
+    if o.link is .Some(l) {
+        mark = "{\"file\": ${std.json.encode(l.file)}, \"id\": ${l.id}}"
+        if shelf is .Some(sh) {
+            if l.lost {
+                is_copy = true
+                mark = if l.id > 0 { "{\"id\": ${l.id}}" } else if l.without.is_empty() { "{\"file\": ${std.json.encode(l.file)}}" } else { "{\"file\": ${std.json.encode(l.file)}, \"without\": ${numbers(l.without)}}" }
+            } else if sh.at.get_view(l.file) is .Some(p) {
+                if l.id == 0 {
+                    here = Beside { file: l.file.clone(), ids: s.copy_ids(id, p.root()) }
+                    from = p.copy_of(p.root()).seen(here.ids)
+                    is_copy = true
+                    let gone = p.missing(here.ids)
+                    mark = if gone.is_empty() { "{\"file\": ${std.json.encode(l.file)}}" } else { "{\"file\": ${std.json.encode(l.file)}, \"without\": ${numbers(gone)}}" }
+                } else if l.file == here.file && p.has(l.id) {
+                    from = p.copy_of(l.id).seen(here.ids)
+                    is_copy = true
+                    mark = "{\"id\": ${l.id}}"
+                } else { mark = "" }
+            } else { mark = "{\"file\": ${std.json.encode(l.file)}, \"id\": ${l.id}, \"whole\": true}" }
         }
-        out.push("\n$deep]")
     }
+    let top = is_copy && o.link is .Some(l) && l.id == 0
+    let deep = "$indent  "
+    out.push("$indent{\n$deep\"id\": $id")
+    if !is_copy || top || o.name != from.name { out.push(",\n$deep\"name\": ${std.json.encode(o.name)}") }
+    if !mark.is_empty() { out.push(",\n$deep\"prefab\": $mark") }
+    if o.on != from.on { out.push(",\n$deep\"active\": ${o.on}") }
+    if o.still != from.still { out.push(",\n$deep\"static\": ${o.still}") }
+    if o.tag != from.tag { out.push(",\n$deep\"tag\": ${std.json.encode(o.tag)}") }
+    if o.layer != from.layer { out.push(",\n$deep\"layer\": ${o.layer}") }
+    let p = o.place
+    for (key, v, start) in [("position", p.position, from.place.position), ("rotation", p.euler, from.place.euler), ("scale", p.scale, from.place.scale)] {
+        if v != start || top && key != "scale" { out.push(",\n$deep\"$key\": [${number_text(v.x)}, ${number_text(v.y)}, ${number_text(v.z)}]") }
+    }
+    for r in o.rest { if from.rest.contains(r) { continue }; out.push(",\n$deep${std.json.encode(r.0)}: ${r.1}") }
+    let lines: Vec<str> = []
+    for (was, now) in pairs(from.parts, o.parts) {
+        let c = if now is .Some(i) { o.parts[i].clone() } else if was is .Some(i) { from.parts[i].clone() } else { continue }
+        let type = "{\"component\": ${std.json.encode(if c.kind == 0 { c.name.clone() } else { k.list[c.kind].name.clone() })}"
+        if now.is_none() { lines.push("$type, \"removed\": true}"); continue }
+        let .Some(w) = was else { lines.push("$type${if c.on { "" } else { ", \"enabled\": false" }}${k.write(c)}}"); continue }
+        let start = from.parts[w].clone()
+        // Components of one kind are told apart by their order, so either all of them are written or none.
+        let several = c.is_twice_in(from.parts) || c.is_twice_in(o.parts)
+        if c != start || several { lines.push("$type${if c.on == start.on { "" } else { ", \"enabled\": ${c.on}" }}${k.write(c, false, .Some(start))}}") }
+    }
+    if lines.len() > 0 { out.push(",\n$deep\"components\": [\n$deep  ${std.text.join(lines, ",\n$deep  ")}\n$deep]") }
     if o.kids.len() > 0 {
         out.push(",\n$deep\"children\": [\n")
-        for i in 0..o.kids.len() { if i > 0 { out.push(",\n") }; Object.write(s, k, o.kids[i], "$deep  ", mut out) }
+        for i in 0..o.kids.len() { if i > 0 { out.push(",\n") }; Object.write(s, k, o.kids[i], "$deep  ", mut out, shelf, here) }
         out.push("\n$deep]")
     }
     out.push("\n$indent}")
 }
 
-/// The whole scene as a file. `engine` is the version that writes it.
-pub fn Scene.save(s: Scene, k: Kinds, engine: str) -> str {
+priv fn numbers(list: Vec<u64>) -> str { "[${std.text.join(["$x" for x in list], ", ")}]" }
+
+/// The whole scene as a file, or a prefab. `engine` is the version that writes it, and `shelf` holds the
+/// prefabs that it uses.
+pub fn Scene.save(s: Scene, k: Kinds, engine: str, shelf: Shelf = Shelf {}) -> str {
     let out = "{\n  \"engine\": ${std.json.encode(engine)},\n"
     let light = k.write(s.light)
     if !light.is_empty() { out.push("  \"lighting\": {${light[2..light.len()]}},\n") }
     out.push("  \"objects\": ")
-    out.push(s.save_some(k, s.roots, "  "))
+    out.push(s.list(k, s.roots, "  ", .Some(shelf.clone())))
     out.push("\n}\n")
     out
 }
 
 /// Some objects with everything inside them, as a list. Also what the clipboard holds.
-pub fn Scene.save_some(s: Scene, k: Kinds, ids: Vec<u64>, indent: str = "") -> str {
+pub fn Scene.save_some(s: Scene, k: Kinds, ids: Vec<u64>, indent: str = "") -> str { s.list(k, ids, indent, .None) }
+priv fn Scene.list(s: Scene, k: Kinds, ids: Vec<u64>, indent: str, move shelf: Option<Shelf>) -> str {
     if ids.is_empty() { return "[]" }
     let out = "[\n"
-    for i in 0..ids.len() { if i > 0 { out.push(",\n") }; Object.write(s, k, ids[i], "$indent  ", mut out) }
+    for i in 0..ids.len() { if i > 0 { out.push(",\n") }; Object.write(s, k, ids[i], "$indent  ", mut out, shelf, Beside {}) }
     out.push("\n$indent]")
     out
 }
 
 /// What goes on while objects are read.
-struct Reading { problems: Vec<str> = [], ids: Map<u64, u64> = Map.new(), made: Vec<u64> = [], most: u64 = 0, keep_ids: bool }
+struct Reading {
+    problems: Vec<str> = []
+    ids: Map<u64, u64> = Map.new()
+    made: Vec<u64> = []
+    most: u64 = 0
+    /// A file keeps its numbers, and of copies of prefabs it says only what differs.
+    is_file: bool
+    shelf: Shelf = Shelf {}
+    /// How many copies of prefabs were read.
+    copies: u64 = 0
+    /// Objects of prefabs that the file does not mention. They come last, so that they take no number of another.
+    more: Vec<(Copied, u64, u64)> = []
+}
+/// The copy of a prefab that is read: its file, which copy it is, and the objects that it left out.
+struct Copied { file: str = "", n: u64 = 0, without: Vec<u64> = [] }
+/// While a file is read, an object of a prefab goes by its number there plus this much for each copy.
+priv const APART: u64 = 1 << 40
 
-/// Reads a scene file. Mistakes that leave the rest readable are listed, each with its place.
-pub fn Scene.load(k: Kinds, text: str, mut problems: Vec<str>) -> Scene fails { Trouble } {
+/// Reads a scene file or a prefab. Mistakes that leave the rest readable are listed, each with its place.
+/// `shelf` holds the prefabs that it uses; `prefabs_in` says which these are.
+pub fn Scene.load(k: Kinds, text: str, mut problems: Vec<str>, shelf: Shelf = Shelf {}) -> Scene fails { Trouble } {
     let bytes = std.bytes.of_str(text)
     let c = std.json.Cursor.new(bytes)
     check(bytes)?
     if (c.kind() ?? .Null) != .Object { fail Trouble { why: "A scene file holds a JSON object." } }
     let s = Scene { light: k.make("Lighting") }
-    let r = Reading { keep_ids: true }
+    let r = Reading { is_file: true, shelf: shelf.clone() }
     while (c.next_field() ?? .None) is .Some(f) {
         match f.key_str() ?? "" {
             "engine" => {}
             "lighting" => { let p: Vec<str> = []; s.light = k.read_part("Lighting", f.value, mut p); for x in p { r.problems.push("lighting: $x") } }
-            "objects" => { if (f.value.kind() ?? .Null) != .Array { fail Trouble { why: "\"objects\" must be a list." } }; s.read_objects(k, f.value, 0, "objects", mut r) }
+            "objects" => { if (f.value.kind() ?? .Null) != .Array { fail Trouble { why: "\"objects\" must be a list." } }; s.read_objects(k, f.value, 0, "objects", mut r, Copied {}) }
             key => r.problems.push("\"$key\" is not a part of a scene${near(key, ["engine", "lighting", "objects"])}")
         }
     }
+    for (c, id, parent) in std.mem.take(mut r.more) { s.add_rest(c, id, parent, mut r) }
     s.mend(k, mut r)
     for p in r.problems { problems.push(p.clone()) }
     s.forget()
@@ -95,23 +149,63 @@ pub fn Scene.load_some(mut s: Scene, k: Kinds, text: str, parent: u64, mut probl
     check(bytes)?
     let c = std.json.Cursor.new(bytes)
     if (c.kind() ?? .Null) != .Array { fail Trouble { why: "These are no objects of a scene." } }
-    let r = Reading { keep_ids: false }
+    let r = Reading { is_file: false }
     let before = s.kids(parent).len()
-    s.read_objects(k, c, parent, "objects", mut r)
+    s.read_objects(k, c, parent, "objects", mut r, Copied {})
     s.mend(k, mut r)
     for p in r.problems { problems.push(p.clone()) }
     s.kids(parent).slice(before, s.kids(parent).len())
 }
 
-priv fn Scene.read_objects(mut s: Scene, k: Kinds, c: std.json.Cursor, parent: u64, place: str, mut r: Reading) {
+priv fn Scene.read_objects(mut s: Scene, k: Kinds, c: std.json.Cursor, parent: u64, place: str, mut r: Reading, copied: Copied) {
     let list = c
     let n: u64 = 0
-    while (list.next_elem() ?? .None) is .Some(e) { s.read_object(k, e, parent, "$place[$n]", mut r); n += 1 }
+    while (list.next_elem() ?? .None) is .Some(e) { s.read_object(k, e, parent, "$place[$n]", mut r, copied); n += 1 }
 }
 
-priv fn Scene.read_object(mut s: Scene, k: Kinds, c: std.json.Cursor, parent: u64, place: str, mut r: Reading) {
+/// Adds an object of a prefab, and what is inside it there, as the prefab has it.
+priv fn Scene.add_rest(mut s: Scene, c: Copied, id: u64, parent: u64, mut r: Reading) {
+    let key = c.n * APART + id
+    if c.without.contains(id) || r.ids.contains(key) { return }
+    let (o, kids) = if r.shelf.at.get_view(c.file) is .Some(p) { (p.part_of(c.file, id, c.n * APART), p.kids(id)) } else { return }
+    s.next = r.most + 1
+    let new = s.add(move o, parent)
+    r.ids.insert(key, new)
+    r.made.push(new)
+    r.most = new
+    for x in kids { s.add_rest(c, x, new, mut r) }
+    s.next = r.most + 1
+}
+
+priv fn Scene.read_object(mut s: Scene, k: Kinds, c: std.json.Cursor, parent: u64, place: str, mut r: Reading, around: Copied) {
     if (c.kind() ?? .Null) != .Object { r.problems.push("$place must be an object in braces"); return }
-    let o = Object { name: (c.opt_str("name") ?? .None) ?? "GameObject" }
+    let o = Object { name: "GameObject" }
+    // A copy of a prefab starts as what the prefab says, so this must be known before everything else.
+    let copied = around.clone()
+    let source: u64 = 0
+    let look = c
+    while (look.next_field() ?? .None) is .Some(f) {
+        if (f.key_str() ?? "") != "prefab" || (f.value.kind() ?? .Null) != .Object { continue }
+        let v = f.value
+        let (file, id) = (v.str_or("file", "") ?? "", v.u64_or("id", 0) ?? 0)
+        if !r.is_file || (v.bool_or("whole", false) ?? false) { o.link = .Some(Link { file, id }); continue }
+        if !file.is_empty() {
+            r.copies += 1
+            copied = Copied { file, n: r.copies }
+            look_without(v, mut copied.without)
+            id = 0
+        } else if copied.file.is_empty() || id == 0 { r.problems.push("$place: its \"prefab\" needs a \"file\""); continue }
+        if r.shelf.at.get_view(copied.file) is .Some(p) {
+            source = if id == 0 { p.root() } else { id }
+            // The prefab has lost this object since, and so the copy loses it too.
+            if !p.has(source) { return }
+            o = p.part_of(copied.file, source, copied.n * APART)
+        } else {
+            if id == 0 { r.problems.push("$place: the prefab ${copied.file} is missing, so this shows only what the scene itself says") }
+            o.link = .Some(Link { file: copied.file.clone(), id, lost: true, without: copied.without.clone() })
+        }
+    }
+    o.name = (c.opt_str("name") ?? .None) ?? o.name
     let where = "$place \"${o.name}\""
     let id: u64 = 0
     let kids: Option<std.json.Cursor> = .None
@@ -128,12 +222,31 @@ priv fn Scene.read_object(mut s: Scene, k: Kinds, c: std.json.Cursor, parent: u6
             "position" => if Type.Vector(3).read(v) is .Some(.Vector(x)) { o.place.position = x.vec3(); .None } else { .Some("\"position\" must be ${Type.Vector(3).says()}") }
             "rotation" => if Type.Vector(3).read(v) is .Some(.Vector(x)) { o.place.set_euler(x.vec3()); .None } else { .Some("\"rotation\" must be ${Type.Vector(3).says()} in degrees") }
             "scale" => if Type.Vector(3).read(v) is .Some(.Vector(x)) { o.place.scale = x.vec3(); .None } else { .Some("\"scale\" must be ${Type.Vector(3).says()}") }
-            "prefab" => { o.link = .Some(Link { file: v.str_or("file", "") ?? "", id: v.u64_or("id", 0) ?? 0 }); .None }
+            "prefab" => if (v.kind() ?? .Null) == .Object { .None } else { .Some("\"prefab\" must be an object in braces with a \"file\"") }
             "components" => {
                 let list = v
                 let n: u64 = 0
                 if (v.kind() ?? .Null) != .Array { .Some("\"components\" must be a list") } else {
-                    while (list.next_elem() ?? .None) is .Some(e) { o.parts.push(read_component(k, e, "$where > components[$n]", mut r)); n += 1 }
+                    let start = std.mem.take(mut o.parts)
+                    let done: Vec<bool> = [false for _ in start]
+                    let drop: Vec<bool> = done.clone()
+                    let new: Vec<Part> = []
+                    while (list.next_elem() ?? .None) is .Some(e) {
+                        let type = (e.opt_str("component") ?? .None) ?? ""
+                        let kind = k.find(type) ?? 0
+                        let at: Option<u64> = .None
+                        for i in 0..start.len() { if at.is_none() && !done[i] && start[i].kind == kind && (kind != 0 || start[i].name == type) { at = .Some(i) } }
+                        if at is .Some(i) {
+                            done[i] = true
+                            if e.bool_or("removed", false) ?? false { drop[i] = true } else { start[i] = read_component(k, e, "$where > components[$n]", mut r, .Some(start[i].clone())) }
+                        } else if !(e.bool_or("removed", false) ?? false) { new.push(read_component(k, e, "$where > components[$n]", mut r, .None)) } else if o.link is .Some(l) && l.lost {
+                            // Nothing shows it, but the file must not forget it.
+                            new.push(Part { name: type, rest: [("removed", "true")] })
+                        }
+                        n += 1
+                    }
+                    for i in 0..start.len() { if !drop[i] { o.parts.push(start[i].clone()) } }
+                    o.parts.append_move(move new)
                     .None
                 }
             }
@@ -145,7 +258,7 @@ priv fn Scene.read_object(mut s: Scene, k: Kinds, c: std.json.Cursor, parent: u6
         }
         if bad is .Some(why) { r.problems.push("$where: $why") }
     }
-    if r.keep_ids && id != 0 {
+    if r.is_file && id != 0 {
         if s.has(id) { r.problems.push("$where: the number $id belongs to \"${s.name(id)}\" too, so this object got a new one") } else { s.next = id }
     }
     let new = s.add(move o, parent)
@@ -153,10 +266,18 @@ priv fn Scene.read_object(mut s: Scene, k: Kinds, c: std.json.Cursor, parent: u6
     r.made.push(new)
     r.most = std.num.max(r.most, new)
     s.next = r.most + 1
-    if kids is .Some(list) { s.read_objects(k, list, new, "$where > children", mut r) }
+    if source != 0 { r.ids.insert(copied.n * APART + source, new) }
+    if kids is .Some(list) { s.read_objects(k, list, new, "$where > children", mut r, copied) }
+    if source != 0 { if r.shelf.at.get_view(copied.file) is .Some(p) { for x in p.kids(source) { if !r.ids.contains(copied.n * APART + x) { r.more.push((copied.clone(), x, new)) } } } }
 }
 
-priv fn read_component(k: Kinds, c: std.json.Cursor, place: str, mut r: Reading) -> Part {
+priv fn look_without(v: std.json.Cursor, mut out: Vec<u64>) {
+    let all = v
+    while (all.next_field() ?? .None) is .Some(f) { if (f.key_str() ?? "") == "without" { let list = f.value; while (list.next_elem() ?? .None) is .Some(e) { out.push(e.as_u64() ?? 0) } } }
+}
+
+/// `start` is the component of a prefab that this one changes.
+priv fn read_component(k: Kinds, c: std.json.Cursor, place: str, mut r: Reading, move start: Option<Part>) -> Part {
     let type = (c.opt_str("component") ?? .None) ?? ""
     let .Some(kind) = k.find(type) else {
         let names = [x.name.clone() for x in k.list if !x.menu.is_empty()]
@@ -166,7 +287,7 @@ priv fn read_component(k: Kinds, c: std.json.Cursor, place: str, mut r: Reading)
         while (all.next_field() ?? .None) is .Some(f) { match f.key_str() ?? "" { "component" => {}, "enabled" => p.on = f.value.as_bool() ?? true, key => p.rest.push((key, (f.value.raw() ?? std.bytes.of_str("null")).to_str() ?? "null")) } }
         return p
     }
-    let p = k.make_at(kind)
+    let p = start ?? k.make_at(kind)
     let found: Vec<str> = []
     let all = c
     while (all.next_field() ?? .None) is .Some(f) { match f.key_str() ?? "" { "component" => {}, "enabled" => p.on = f.value.as_bool() ?? true, key => k.take(mut p, key, f.value, mut found) } }
@@ -179,7 +300,7 @@ priv fn Scene.mend(mut s: Scene, k: Kinds, mut r: Reading) {
     for id in r.made {
         let o = s.copy_of(id)
         let changed = false
-        for p in mut o.parts { for v in mut p.values { if v.follow(r.ids) { changed = true } } }
+        for p in mut o.parts { for v in mut p.values { if v.follow(r.ids) { changed = true }; if v.lose({ id => id >= APART }) { changed = true } } }
         if changed { s.change(id, { mut x => x.parts = o.parts.clone() }) }
     }
 }
@@ -189,6 +310,38 @@ fn Value.follow(mut v: Value, ids: Map<u64, u64>) -> bool {
         .Object(id) => { if ids.get_cloned(id) is .Some(new) { if new != id { v = .Object(new); return true } }; false }
         .List(items) => { let out = items.clone(); let changed = false; for x in mut out { if x.follow(ids) { changed = true } }; if changed { v = .List(out) }; changed }
         _ => false
+    }
+}
+
+/// Empties the fields that point to objects which `gone` names.
+fn Value.lose(mut v: Value, gone: (u64) -> bool) -> bool {
+    match v {
+        .Object(id) => { if id != 0 && gone(id) { v = .Object(0); true } else { false } }
+        .List(items) => { let out = items.clone(); let changed = false; for x in mut out { if x is .Object(id) { if id != 0 && gone(id) { x = .Object(0); changed = true } } }; if changed { v = .List(out) }; changed }
+        _ => false
+    }
+}
+
+/// The prefabs that a scene or a prefab names, each once.
+pub fn prefabs_in(text: str) -> Vec<str> {
+    let out: Vec<str> = []
+    let bytes = std.bytes.of_str(text)
+    let c = std.json.Cursor.new(bytes)
+    if (try c.skip_value()) is .Err(_) { return out }
+    find_prefabs(std.json.Cursor.new(bytes), mut out)
+    out
+}
+priv fn find_prefabs(c: std.json.Cursor, mut out: Vec<str>) {
+    let all = c
+    match c.kind() ?? .Null {
+        .Object => {
+            while (all.next_field() ?? .None) is .Some(f) {
+                let key = f.key_str() ?? ""
+                if key == "prefab" { if (f.value.kind() ?? .Null) == .Object { let file = f.value.str_or("file", "") ?? ""; if !file.is_empty() && !out.contains(file) { out.push(file) } } } else if key == "objects" || key == "children" { find_prefabs(f.value, mut out) }
+            }
+        }
+        .Array => { while (all.next_elem() ?? .None) is .Some(e) { find_prefabs(e, mut out) } }
+        _ => {}
     }
 }
 
