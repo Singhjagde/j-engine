@@ -7,6 +7,8 @@ struct Program {
     app: editor.App
     g: gfx.Gpu
     robot: editor.Robot
+    /// Whether the page waits to hear that the robot is done.
+    working: bool = false
     /// What happened since the last frame.
     events: Vec<gui.Event> = []
     words: Vec<u32> = []
@@ -88,7 +90,7 @@ pub fn web_save(h: u64, files: u64) {
 /// Uses the editor from written steps, as `editor.STEPS` lists them. `page_steps_done` tells the end.
 @export("web_steps")
 pub fn web_steps(h: u64, steps: [u8]) {
-    std.hot.with_box_mut<Program, ()>(h) { mut p => { p.robot = editor.Robot.new(text_of(steps)); p.app.ui.listen = true } }
+    std.hot.with_box_mut<Program, ()>(h) { mut p => { p.robot = editor.Robot.new(text_of(steps)); p.working = true; p.app.ui.listen = true } }
 }
 
 /// Where something on the screen reads like this: pixels from the left times 65536, plus pixels from
@@ -110,18 +112,17 @@ pub fn web_frame(h: u64, files: u64, time: f64, width: u32, height: u32, scale: 
 
 priv fn Program.frame(mut p: Program, time: f64, width: u32, height: u32, scale: f32) -> f64 needs { editor.Desk, Page } {
     let events = std.mem.take(mut p.events)
-    let busy = !p.robot.is_done(time)
-    if busy { for e in move p.robot.act(mut p.app, time) { events.push(move e) } }
+    if p.working { for e in move p.robot.act(mut p.app, time) { events.push(move e) } }
     p.app.frame(mut p.g, events, time, width, height, scale)
     p.words.clear()
     p.g.encode(mut p.words)
     Page.draw(p.words, p.g.bytes)
     p.g.clear()
     p.answer()
-    if busy && p.robot.is_done(time) { Page.steps_done(p.robot.trouble) }
+    if p.working && p.robot.is_done(time) { p.working = false; Page.steps_done(p.robot.trouble) }
     // The next frame gives the picture's texture back.
     if p.app.picture.id != 0 { Page.picture(p.app.picture.id, p.robot.picture_file); return 0.0 }
-    if busy { 0.0 } else { p.app.ui.wake }
+    if p.working { 0.0 } else { p.app.ui.wake }
 }
 
 /// Does what the editor asked of its window.

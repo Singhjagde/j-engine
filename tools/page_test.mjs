@@ -120,6 +120,22 @@ try {
     await see('enemy.txt')
     await gone('player.txt')
   })
+  await check('written steps say when they are done, and people can go on', async () => {
+    const steps = (text, quick) => Promise.race([
+      run(`jengine.steps(${JSON.stringify(text)}, ${quick})`),
+      new Promise((resolve, reject) => setTimeout(() => reject(Error(`the steps "${text}" never ended`)), 20000).unref())
+    ])
+    for (const quick of [false, true, false]) {
+      expect(await steps('', quick) === '', 'no steps at all are trouble')
+      expect(await steps('click "Filter Files"\ntype icon\nwait 0.2', quick) === '', 'the steps did not work')
+      await see('icon.svg')
+      await gone('AGENTS.md')
+      expect((await steps('key Escape\nfly "away"', quick)).startsWith('Step 2, fly "away": there is no such step.'), 'a wrong step is not named')
+      await see('AGENTS.md')
+    }
+    const both = await Promise.all([steps('click "Filter Files"\ntype icon\nwait 0.1', true), steps('see "icon.svg"\nkey Escape\nsee "AGENTS.md"', false)])
+    expect(both.join('') === '', `steps that wait for others: ${both}`)
+  })
   await check('the path of a file goes to the clipboard', async () => {
     await send('Browser.grantPermissions', { permissions: ['clipboardReadWrite', 'clipboardSanitizedWrite'], origin: site.address.slice(0, -1) })
     await click('enemy.txt', 2)

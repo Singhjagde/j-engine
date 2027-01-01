@@ -27,6 +27,8 @@ let files = null
 let app = 0n
 let desk = 0n
 let broken = false
+/** Tells whoever wrote the steps that they are done. */
+let stepsDone = null
 
 // ---- trouble ------------------------------------------------------------------------------------
 
@@ -43,6 +45,8 @@ function stop (why, button = 'Reload', action = () => location.reload()) {
   again.hidden = false
   note.hidden = false
   document.exitPointerLock?.()
+  stepsDone?.(why)
+  stepsDone = null
 }
 
 /** Tells people inside the editor, which goes on. */
@@ -113,11 +117,16 @@ const page = {
 
 let asked = 0
 let timer = 0
-let ownClock = 0
+/** True while quick steps draw frames on a clock of their own. */
+let hurried = false
+/** How many seconds quick steps have put the editor's clock ahead of the page's. */
+let ahead = 0
 let size = { width: 0, height: 0 }
 
-/** Asks for a frame at the browser's next chance. Steps with a clock of their own draw their own frames. */
-function ask () { if (!asked && !broken && !ownClock) asked = requestAnimationFrame(() => frame(performance.now() / 1000)) }
+const clock = () => performance.now() / 1000 + ahead
+
+/** Asks for a frame at the browser's next chance. */
+function ask () { if (!asked && !broken && !hurried) asked = requestAnimationFrame(() => frame(clock())) }
 
 function frame (time) {
   cancelAnimationFrame(asked)
@@ -126,7 +135,7 @@ function frame (time) {
   if (view.width !== size.width || view.height !== size.height) { view.width = size.width; view.height = size.height }
   if (!view.width || !view.height) return
   const wake = call('web_frame', app, desk, time, view.width, view.height, devicePixelRatio)
-  if (wake === undefined || ownClock) return
+  if (wake === undefined || hurried) return
   if (wake <= 0) ask(); else timer = setTimeout(ask, wake * 1000)
 }
 
@@ -142,7 +151,7 @@ function watchSize () {
   const observer = new ResizeObserver(entries => {
     fit(entries[0])
     // Drawing at once keeps the old picture from being stretched.
-    if (app && !broken && !ownClock) frame(performance.now() / 1000)
+    if (app && !broken && !hurried) frame(clock())
   })
   try { observer.observe(view, { box: 'device-pixel-content-box' }) } catch { observer.observe(view) }
 }
@@ -285,24 +294,38 @@ async function savePicture (texture, name) {
 
 // ---- written steps ------------------------------------------------------------------------------
 
-let stepsDone = null
+/** The end of the steps before, or of the start. */
+let before = null
 
 /**
  * Uses the editor from written steps, one on each line, and resolves to why they stopped early, or to
- * an empty text. With `quick` the steps run on a clock of their own, 60 frames for each second, as
+ * an empty text. Steps wait for the steps before them. Browsers stop the frames of a tab that nobody
+ * sees; with `quick` the steps work there too, on a clock of their own, 60 frames for each second, as
  * fast as the computer can draw.
  */
-async function steps (text, quick = false) {
+function steps (text, quick = false) {
+  const take = () => takeSteps(text, quick)
+  return before = before.then(take, take)
+}
+
+async function takeSteps (text, quick) {
+  if (broken) return troubles.at(-1)
   const done = new Promise(resolve => { stepsDone = resolve })
   withBytes(encoder.encode(text), (at, size) => call('web_steps', app, at, size))
   if (!quick) { ask(); return done }
-  ownClock ||= 1
-  while (stepsDone && !broken) {
-    frame(ownClock++ / 60)
+  hurried = true
+  // The same steps see the same times whenever they start, so that their pictures repeat.
+  const from = Math.ceil(clock() / 1024) * 1024
+  let n = 0
+  while (stepsDone) {
+    frame(from + ++n / 60)
     // Now and then the card has to catch up.
-    if (ownClock % 20 === 0) await gpu.device.queue.onSubmittedWorkDone()
+    if (n % 20 === 0) await gpu.device.queue.onSubmittedWorkDone()
   }
-  return broken ? troubles.at(-1) : done
+  ahead = from + n / 60 - performance.now() / 1000
+  hurried = false
+  ask()
+  return done
 }
 
 /** Where words are on the screen, in the page's points, or nothing. `n` 2 is the second from the front. */
@@ -383,9 +406,10 @@ async function start () {
   addEventListener('visibilitychange', () => { if (document.hidden) call('web_save', app, desk) })
   addEventListener('pagehide', () => call('web_save', app, desk))
   call('web_focus', app, document.hasFocus() ? 1 : 0)
-  if (!inMemory) frame(performance.now() / 1000); else frame(0)
+  frame(inMemory ? 0 : clock())
   note.hidden = true
   if (warning) say(warning)
 }
 
-globalThis.jengine = { steps, find, pictures, troubles, ready: start().catch(error => { if (!broken) stop(String(error?.message ?? error), 'Try Again') }) }
+const ready = before = start().catch(error => { if (!broken) stop(String(error?.message ?? error), 'Try Again') })
+globalThis.jengine = { steps, find, pictures, troubles, ready }

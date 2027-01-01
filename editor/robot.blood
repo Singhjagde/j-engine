@@ -112,7 +112,12 @@ priv fn Robot.start(mut r: Robot, mut a: App, step: str, time: f64) fails { Trou
         "wait" => { let (seconds, _) = number(rest)?; r.until = time + seconds }
         "see" => { let (text, _) = quoted(rest); if !a.ui.shows(text) { fail Missing { why: "these words are not on the screen" } } }
         "gone" => { let (text, _) = quoted(rest); if a.ui.shows(text) { fail Missing { why: "these words are still on the screen" } } }
-        "size" => { let (w, more) = number(rest)?; let (h, _) = number(more)?; r.size = .Some((w.to_f32(), h.to_f32())) }
+        "size" => {
+            if a.web { fail stop("a page cannot change the size of its window") }
+            let (w, more) = number(rest)?
+            let (h, _) = number(more)?
+            r.size = .Some((w.to_f32(), h.to_f32()))
+        }
         "shot" => { let (file, _) = quoted(rest); r.picture_file = file; a.shot = true }
         _ => fail stop("there is no such step. The steps are:\n$STEPS")
     }
