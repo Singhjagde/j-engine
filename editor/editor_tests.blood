@@ -261,6 +261,19 @@ test "a closed folder is chosen instead of what it hides, and favorites follow t
     }
 }
 
+test "after a search the tree shows what was found, or what was chosen before" {
+    provide { std.sys.Host, editor.Desk.InMemory } {
+        let s = session()?
+        assert s.does("$MAKE\nright \"scripts\"\nclick \"New Text File\"\ntype ape.txt\nkey Enter\nwait 0.1")
+        assert s.does("click \"Filter Files\"\ntype icon\nwait 0.1") && s.app.work.files.chosen.is_empty()
+        assert s.does("key Escape\nwait 0.1") && s.app.work.files.chosen == ["scripts/ape.txt"]
+        // A found file shows in its folder, which was closed.
+        assert s.does("double \"scripts\"\nwait 0.1\ngone \"ape.txt\"\nclick \"Filter Files\"\ntype ape\nwait 0.1\nclick \"scripts/ape.txt\"\nwait 0.1")
+        assert s.does("click \"Empty the field\"\nwait 0.1") && s.app.work.files.chosen == ["scripts/ape.txt"]
+        assert s.app.work.files.rows.any({ r => r.path == "scripts/ape.txt" && r.depth == 2 })
+    }
+}
+
 test "damaged files of the editor are kept, and the rest still works" {
     provide { std.sys.Host, editor.Desk.InMemory } {
         let names = ["editor_settings.json", "shortcuts.json", "editor_layout.json", "saved_layouts.json", "projects.json"]

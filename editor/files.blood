@@ -18,6 +18,9 @@ struct Files {
     stars: Vec<str> = []
     starred: Vec<Star> = []
     search: str = ""
+    /// The rows are what a search found, and what was chosen before it.
+    searching: bool = false
+    before: Vec<str> = []
     /// 0 by name, 1 by name backwards, 2 by kind, 3 newest first.
     sort: u64 = 0
     next_look: f64 = 0.0
@@ -118,7 +121,11 @@ fn Files.look_everywhere(mut f: Files, root: str) needs { Desk } {
 fn Files.look(mut f: Files, root: str) needs { Desk } {
     f.rows.clear()
     let find = std.text.lower(f.search.trim())
-    if find.is_empty() { add_folder(mut f, root, "", 1) } else {
+    if find.is_empty() {
+        if f.searching { f.end_search() }
+        add_folder(mut f, root, "", 1)
+    } else {
+        if !f.searching { f.searching = true; f.before = f.chosen.clone() }
         f.look_everywhere(root)
         f.rows = [FileRow { path: p.clone(), name: p.clone(), folder: false, depth: 0 } for p in f.all if std.text.lower(p).contains(find)]
     }
@@ -141,13 +148,29 @@ priv fn Files.choose_what_shows(mut f: Files, root: str, tree: bool) needs { Des
     }
 }
 
-/// Opens the folders above a file and chooses it.
-fn Files.reveal(mut f: Files, path: str) {
+/// Shows the chosen find in the tree. Without one, what was chosen before the search is chosen again.
+priv fn Files.end_search(mut f: Files) {
+    f.searching = false
+    let old = std.mem.take(mut f.before)
+    if f.chosen.is_empty() { f.chosen = move old }
+    for p in f.chosen.clone() {
+        f.open_above(p)
+        f.anchor = p.clone()
+        f.show_chosen = true
+    }
+}
+
+priv fn Files.open_above(mut f: Files, path: str) {
     let at = path.clone()
     while at.contains("/") {
         at = parent(at)
         if !f.open.contains(at) { f.open.push(at.clone()) }
     }
+}
+
+/// Opens the folders above a file and chooses it.
+fn Files.reveal(mut f: Files, path: str) {
+    f.open_above(path)
     f.search = ""
     f.chosen = [path.clone()]
     f.anchor = path.clone()
