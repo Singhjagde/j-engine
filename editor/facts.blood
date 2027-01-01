@@ -9,6 +9,7 @@ fn App.show_asset(mut a: App, path: str) needs { Desk } {
     if !Desk.exists(full) { a.ui.notice("file", "The file is gone", "$path was deleted, moved or renamed."); return }
     let folder = !a.work.files.all.contains(path)
     let kind = if folder { "folder" } else { asset_kind(path) }
+    let title = asset_title(if folder { "folder" } else { a.work.files.kind_of(path) })
     let area = a.ui.area("file", gui.Style { pad: gui.Edges { b: 12.0 } })
 
     // The head: a picture of the file, its name and what it is.
@@ -18,19 +19,25 @@ fn App.show_asset(mut a: App, path: str) needs { Desk } {
         a.ui.icon(if !picture.is_empty() { picture } else if folder { "folder" } else { asset_icon(kind) }, if folder { folder_color(t) } else { gui.WHITE }, 32.0 * z)
     }
     a.ui.group(dir: .Column, w: gui.GROW, gap: 3.0)
-    a.ui.text("${stem(base_name(path))} (${if folder { "Folder" } else { asset_title(kind) }})", font: .Strong, color: .Some(t.text_strong), w: gui.GROW)
+    a.ui.text("${stem(base_name(path))} ($title)", font: .Strong, color: .Some(t.text_strong), w: gui.GROW)
     a.ui.group(w: gui.GROW, gap: 5.0, y: .Middle)
     if kind == "material" && a.stage.assets.contains_str(path) { a.ui.text("Shader"); a.shader_choice(path) } else { a.ui.fill() }
-    if kind != "material" && kind != "physics" { if a.ui.button("Open", off: !folder && kind != "scene" && a.web, tip: if !folder && kind != "scene" && a.web { IN_BROWSER } else { "" }) { a.open_file(path) } }
+    if kind != "material" && kind != "physics" && kind != "data" { if a.ui.button("Open", off: !folder && kind != "scene" && a.web, tip: if !folder && kind != "scene" && a.web { IN_BROWSER } else { "" }) { a.open_file(path) } }
     a.ui.close()
     a.ui.close()
     a.ui.close()
     a.ui.group(w: gui.GROW, h: .Px(1.0), fill: t.heading_line)
     a.ui.close()
 
-    if kind == "material" || kind == "physics" {
+    if kind == "material" || kind == "physics" || kind == "data" {
         a.want_asset(path)
-        if a.stage.assets.contains_str(path) { a.asset_fields(path) } else { a.ui.group(w: gui.GROW, pad: gui.edges(8.0)); a.ui.help_box("This file cannot be read. The Console says what is wrong with it.", .Error); a.ui.close() }
+        let lost: Option<str> = .None
+        if a.stage.assets.get_view(path) is .Some(x) { if kind == "data" && x.part.kind == 0 { lost = .Some(x.part.name.clone()) } }
+        if lost is .Some(type) {
+            a.ui.group(w: gui.GROW, pad: gui.edges(8.0))
+            a.ui.help_box(if type.is_empty() { "This file does not say what it holds. Its first lines need \"data_type\" with the name of a Data Type of this project." } else { "No script describes the data type \"$type\" any more. The file keeps what it says until there is one: $type.blood with `// data` above `pub struct $type`." }, .Warning)
+            a.ui.close()
+        } else if a.stage.assets.contains_str(path) { a.asset_fields(path) } else { a.ui.group(w: gui.GROW, pad: gui.edges(8.0)); a.ui.help_box("This file cannot be read. The Console says what is wrong with it.", .Error); a.ui.close() }
     }
     if kind == "texture" { a.show_texture(full) }
     if kind == "script" { a.script_facts(path) }

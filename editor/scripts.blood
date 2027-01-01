@@ -50,11 +50,11 @@ fn Scripts.is_busy(s: Scripts) -> bool { s.compiler != 0 || s.due }
 /// Whether Blood works on the scripts, or is about to.
 pub fn App.is_compiling(a: App) -> bool { a.scripts.compiler != 0 || a.scripts.due && !a.playing() && !a.work.path.is_empty() }
 
-/// The scripts that can be components, without those that have the name of another or of something else.
-priv fn App.good_scripts(a: App) -> Vec<play.Script> {
+/// The scripts of the project, without those that have the name of another or of something else.
+fn App.good_scripts(a: App) -> Vec<play.Script> {
     let out: Vec<play.Script> = []
     for f in a.scripts.files { if f.script is .Some(s) { if a.name_taken(f) is .None { out.push(s.clone()) } } }
-    out
+    play.know_data(out)
 }
 /// Why a script cannot have its name, or nothing.
 priv fn App.name_taken(a: App, f: ScriptFile) -> Option<str> {
@@ -115,6 +115,7 @@ fn App.use_scripts(mut a: App) {
     for s in a.good_scripts() { table.push(s.table()); table.push("\n") }
     let changed = a.kinds.set_scripts(table) catch { e => { a.log.add(.Error, "A script cannot be a component. ${e.line}: ${e.why}"); return } }
     if !changed { return }
+    a.stage.renew(a.kinds)
     a.renew_scripts()
     for d in mut a.under { let _ = d.scene.renew(a.kinds) }
     for path in a.shelf.at.keys_view().to_vec() { if a.shelf.at.get_cloned_str(path) is .Some(s) { if s.renew(a.kinds) { a.shelf.at.insert(path.clone(), s) } } }
@@ -251,10 +252,12 @@ priv fn App.scripts_done(mut a: App, move found: Vec<Mistake>) {
 /// What we find in scripts ourselves, before or beside the compiler.
 priv fn App.own_mistakes(a: App) -> Vec<Mistake> {
     let out: Vec<Mistake> = []
+    let good = a.good_scripts()
     for f in a.scripts.files {
         if f.script is .Some(s) {
-            if a.name_taken(f) is .Some(why) { out.push(Mistake { path: f.path.clone(), line: 1, text: why }) }
-            for p in s.problems { out.push(Mistake { path: f.path.clone(), line: p.line, text: p.text.clone(), kind: match p.tone { .Message => .Message, .Warning => .Warning, .Error => .Error } }) }
+            if a.name_taken(f) is .Some(why) { out.push(Mistake { path: f.path.clone(), line: 1, text: why }); continue }
+            let problems = if good.find_index({ x => x.name == s.name }) is .Some(i) { good[i].problems.clone() } else { s.problems.clone() }
+            for p in problems { out.push(Mistake { path: f.path.clone(), line: p.line, text: p.text.clone(), kind: match p.tone { .Message => .Message, .Warning => .Warning, .Error => .Error } }) }
         }
     }
     out
@@ -419,9 +422,9 @@ fn script_name_problem(name: str) -> str {
 }
 
 /// Makes a new script that does nothing yet. Returns its file.
-fn App.write_script(mut a: App, folder: str, name: str) -> Option<str> needs { Desk } {
+fn App.write_script(mut a: App, folder: str, name: str, data: bool = false) -> Option<str> needs { Desk } {
     let path = join(folder, "$name.blood")
-    if (try write_text(join(a.work.path, path), play.new_script(name))) is .Err(e) { a.say(.Error, "$name.blood could not be made: ${e.why}"); return .None }
+    if (try write_text(join(a.work.path, path), if data { play.new_data_script(name) } else { play.new_script(name) })) is .Err(e) { a.say(.Error, "$name.blood could not be made: ${e.why}"); return .None }
     a.scripts_moved()
     .Some(path)
 }
@@ -437,7 +440,8 @@ priv fn App.scripts_moved(mut a: App) needs { Desk } {
 fn App.script_renamed(mut a: App, from: str, to: str) needs { Desk } {
     let (old, new) = (stem(base_name(from)), stem(base_name(to)))
     let full = join(a.work.path, to)
-    if (read_text(full) ?? "") == play.new_script(old) { let _ = try write_text(full, play.new_script(new)) } else if a.scripts.files.any({ f => f.path == from && f.script.is_some() }) {
+    let text = read_text(full) ?? ""
+    if text == play.new_script(old) { let _ = try write_text(full, play.new_script(new)) } else if text == play.new_data_script(old) { let _ = try write_text(full, play.new_data_script(new)) } else if a.scripts.files.any({ f => f.path == from && f.script.is_some() }) {
         a.say(.Warning, "$new.blood still holds `pub struct $old`. Please write $new there and before its functions too: a script is a component only when both names are the same.")
     }
     a.scripts_moved()
@@ -446,7 +450,10 @@ fn App.script_renamed(mut a: App, from: str, to: str) needs { Desk } {
 /// Puts a script on objects, as soon as it is a component.
 fn App.add_script(mut a: App, objects: Vec<u64>, path: str) {
     let name = stem(base_name(path))
-    if a.kinds.find(name) is .Some(k) { if a.kinds.list[k].script { a.add_part(objects, k); return } }
+    if a.kinds.find(name) is .Some(k) {
+        if a.kinds.list[k].data { a.say(.Warning, "Can't add the script $name: it describes data. Make files of this type with Assets > Create > Data, and give them to fields of other scripts."); return }
+        if a.kinds.list[k].script { a.add_part(objects, k); return }
+    }
     let why = match a.scripts.files.find_index({ f => f.path == path }) {
         .Some(i) => if a.scripts.files[i].script.is_none() { "it holds no `pub struct $name`. The names of the file and the struct must be the same" } else { a.name_taken(a.scripts.files[i]) ?? "" }
         .None => "its file cannot be read"

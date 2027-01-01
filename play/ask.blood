@@ -143,6 +143,9 @@ pub fn Game.find_child(mut g: Game, name: str, of: GameObject = ME) -> GameObjec
     NONE
 }
 
+/// What a file with text says: a .txt, .md, .json or .csv file of the project.
+pub fn Game.text_of(g: Game, asset: TextAsset) -> str { g.texts.get_cloned_str(asset.path) ?? "" }
+
 /// Makes a copy of a prefab in the world.
 pub fn Game.instantiate(mut g: Game, prefab: Prefab, position: math.DVec3, rotation: math.DQuat = math.DQuat.IDENTITY) -> GameObject {
     if prefab.path.is_empty() { g.complain("A script makes a copy of a prefab that is not set. Choose one for its field in the Inspector."); return NONE }

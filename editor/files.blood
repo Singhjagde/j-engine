@@ -24,6 +24,8 @@ struct Files {
     tree: Vec<FileRow> = []
     rows: Vec<FileRow> = []
     all: Vec<str> = []
+    /// The files of data: when each was read, and its type.
+    data: Map<str, (i64, str)> = Map.new()
     /// When to look at the disk again.
     next_look: f64 = 0.0
     /// The file whose name is typed, and the name so far.
@@ -71,6 +73,23 @@ priv fn list_sorted(root: str, folder: str) -> Vec<Entry> needs { Desk } {
     list
 }
 
+/// What a file is, and for files of data their type as well: `data Item`.
+fn Files.kind_of(f: Files, path: str) -> str {
+    let kind = asset_kind(path)
+    if kind == "data" { if f.data.get_view(path) is .Some(x) { if !x.1.is_empty() { return "data ${x.1}" } } }
+    kind
+}
+/// Reads the types of new files of data and of those that changed.
+priv fn Files.look_at_data(mut f: Files, root: str) needs { Desk } {
+    let old = std.mem.replace(mut f.data, Map.new())
+    for path in f.all {
+        if asset_kind(path) != "data" { continue }
+        let time = Desk.info(join(root, path)).1
+        if old.get_cloned_str(path) is .Some(x) { if x.0 == time { f.data.insert(path.clone(), x); continue } }
+        f.data.insert(path.clone(), (time, scene.data_type(read_text(join(root, path)) ?? "")))
+    }
+}
+
 /// Every file below a folder. Very large projects would make the editor wait, so there is an end to it.
 priv fn add_all(mut out: Vec<str>, root: str, folder: str, depth: u64) needs { Desk } {
     if depth > 20 || out.len() > 20000 { return }
@@ -97,6 +116,7 @@ fn Files.look(mut f: Files, root: str) needs { Desk } {
     if f.open.contains(ASSETS) { f.add_tree(root, ASSETS, 1, !f.two) }
     f.all.clear()
     add_all(mut f.all, root, ASSETS, 0)
+    f.look_at_data(root)
     let find = std.text.lower(f.search.trim())
     if find.is_empty() && f.kind.is_empty() {
         f.rows = [FileRow { path: join(f.folder, e.name), name: e.name.clone(), folder: e.folder } for e in list_sorted(root, f.folder)]
@@ -106,8 +126,8 @@ fn Files.look(mut f: Files, root: str) needs { Desk } {
 
 /// Whether a file passes the search: words of its name, and `t:Material` for a kind.
 priv fn Files.fits(f: Files, path: str, find: str) -> bool {
-    let kind = asset_kind(path)
-    if !f.kind.is_empty() && kind != f.kind { return false }
+    let kind = f.kind_of(path)
+    if !f.kind.is_empty() && kind != f.kind && !kind.starts_with("${f.kind} ") { return false }
     let name = std.text.lower(base_name(path))
     for w in find.split(" ") {
         if w.is_empty() { continue }
@@ -203,7 +223,7 @@ priv fn App.file_bar(mut a: App) needs { Desk } {
     if a.ui.popup_shows(create) { if a.ui.menu(create, a.new_file_items()) is .Some(act) { a.want(act) } }
     if a.ui.popup_shows(kinds) {
         let items: Vec<gui.Item<str>> = [gui.Item { text: "All", act: .Some(""), on: .Some(a.work.files.kind.is_empty()) }, gui.Item { line: true }]
-        for k in ["material", "physics", "prefab", "scene", "script", "sound", "texture", "mesh", "text"] { items.push(gui.Item { text: asset_title(k), icon: asset_icon(k), color: gui.WHITE, act: .Some(k.clone()), on: .Some(a.work.files.kind == k) }) }
+        for k in ["material", "physics", "prefab", "scene", "script", "sound", "texture", "mesh", "text", "data"] { items.push(gui.Item { text: asset_title(k), icon: asset_icon(k), color: gui.WHITE, act: .Some(k.clone()), on: .Some(a.work.files.kind == k) }) }
         if a.ui.menu(kinds, move items) is .Some(k) { a.work.files.kind = k; a.work.files.next_look = 0.0; a.ui.again = true }
     }
     let _ = t
@@ -509,7 +529,7 @@ priv fn App.follow_file(mut a: App, from: str, to: str) needs { Desk } {
     for d in mut a.under { moved_scene(mut d.scene, from, to) }
     for path in a.work.files.all.clone() {
         let kind = asset_kind(path)
-        if kind != "scene" && kind != "material" && kind != "prefab" { continue }
+        if kind != "scene" && kind != "material" && kind != "prefab" && kind != "data" { continue }
         let now = join(root, moved_path(path, from, to))
         let text = read_text(now) catch { _ => continue }
         let new = moved_in_text(text, from, to)
@@ -546,7 +566,10 @@ fn moved_value(mut v: scene.Value, from: str, to: str) -> bool {
 
 /// Everything that can be made in a folder.
 fn App.new_file_items(a: App) -> Vec<gui.Item<Act>> {
-    let out = [a.item(.NewFolder), line(), a.item(.NewScript), line(), a.item(.NewSceneFile), a.item(.NewPrefab), line(), a.item(.NewMaterial), a.item(.NewPhysics)]
+    let data: Vec<gui.Item<Act>> = []
+    for i in 1..a.kinds.list.len() { let k = a.kinds.list.view_of()[i]; if k.data && k.newer == 0 && !k.gone { data.push(gui.Item { text: k.label.clone(), icon: k.icon.clone(), color: gui.WHITE, act: .Some(.NewData(i)), tip: k.about.clone() }) } }
+    let none = data.is_empty()
+    let out = [a.item(.NewFolder), line(), a.item(.NewScript), a.item(.NewDataType), gui.Item { text: "Data", icon: "c-data", color: gui.WHITE, more: move data, off: none, tip: if none { "Make a Data Type first: a script that says what items, enemies or levels have." } else { "" } }, line(), a.item(.NewSceneFile), a.item(.NewPrefab), line(), a.item(.NewMaterial), a.item(.NewPhysics)]
     out.push(gui.Item { text: "Animation", icon: "c-animation", color: gui.WHITE, off: true, tip: later(6) })
     out.push(gui.Item { text: "Audio Mixer", icon: "c-audio", color: gui.WHITE, off: true, tip: later(6) })
     out.push(gui.Item { text: "Shader Graph", icon: "c-shader", color: gui.WHITE, off: true, tip: later(4) })
@@ -566,11 +589,12 @@ fn App.asset_items(a: App) -> Vec<gui.Item<Act>> {
 fn App.new_file(mut a: App, kind: str) needs { Desk } {
     let root = a.work.path.clone()
     let folder = a.folder_here()
-    if kind == "script" {
+    if kind == "script" || kind == "type" {
         // The name is a word of the language, so it holds no space.
-        let (name, n) = ("NewScript", 1u64)
-        while a.work.files.all.any({ x => stem(base_name(x)) == name }) || Desk.exists(join(root, join(folder, "$name.blood"))) { name = "NewScript$n"; n += 1 }
-        if a.write_script(folder, name) is .Some(path) { a.show_file(path); a.start_file_name(path) }
+        let first = if kind == "type" { "NewData" } else { "NewScript" }
+        let (name, n) = (first.clone(), 1u64)
+        while a.work.files.all.any({ x => stem(base_name(x)) == name }) || Desk.exists(join(root, join(folder, "$name.blood"))) { name = "$first$n"; n += 1 }
+        if a.write_script(folder, name, kind == "type") is .Some(path) { a.show_file(path); a.start_file_name(path) }
         return
     }
     let (name, end) = match kind { "folder" => ("New Folder", ""), "scene" => ("New Scene", SCENE_END), "physics" => ("New Physics Material", ".physics"), "prefab" => ("New Prefab", PREFAB_END), _ => ("New Material", ".mat") }
@@ -584,6 +608,15 @@ fn App.new_file(mut a: App, kind: str) needs { Desk } {
         }
     }
     if done is .Err(e) { a.say(.Error, "${base_name(path)} could not be made: ${e.why}"); return }
+    a.show_file(path)
+    a.start_file_name(path)
+}
+
+/// Makes a file of data of one type, and lets people type its name at once.
+fn App.new_data(mut a: App, kind: u64) needs { Desk } {
+    let k = a.kinds.list[kind]
+    let path = a.free_path(a.folder_here(), "New ${k.label}", ".asset")
+    if (try write_text(join(a.work.path, path), write_asset(a.kinds, a.kinds.make_at(kind)))) is .Err(e) { a.say(.Error, "${base_name(path)} could not be made: ${e.why}"); return }
     a.show_file(path)
     a.start_file_name(path)
 }

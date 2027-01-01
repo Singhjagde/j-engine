@@ -6,7 +6,7 @@ pub enum Act {
     NewScene, OpenScene, Recent(u64), Save, SaveAs, SaveTemplate, NewProject, OpenProject, SaveProject, Build, BuildRun, Exit
     Undo, Redo, SelectAll, DeselectAll, SelectChildren, SelectRoot, MakePrefab, OpenPrefab, PrefabFile, Unpack, UnpackAll, Invert, Cut, Copy, Paste, PasteInside, Duplicate, Rename, Delete
     Frame, LockView, Search, Play, Pause, Step
-    NewFolder, NewScript, NewSceneFile, NewMaterial, NewPhysics, NewPrefab, ShowInExplorer, OpenFile, CopyPath, Import, Dependencies, Refresh, Properties
+    NewFolder, NewScript, NewSceneFile, NewMaterial, NewPhysics, NewPrefab, NewDataType, NewData(u64), ShowInExplorer, OpenFile, CopyPath, Import, Dependencies, Refresh, Properties
     Make(New), MakeParent, Later(u64), Center, ClearParent, First, Last, MoveToView, AlignWithView, AlignView, FlipActive
     AddPart, AddKind(u64)
     NextWin, LastWin, Show(Win), Use(u64), UseOwn(u64), SaveLayout, DropLayout(u64), ResetLayouts, Maximize, FullScreen, Shot
@@ -106,6 +106,7 @@ pub fn all_acts() -> Vec<ActInfo> {
     row(mut a, .NewFolder, "create_folder", "Assets", "Folder", "folder", 0, .None)
     row(mut a, .NewSceneFile, "create_scene", "Assets", "Scene", "c-scene", 0, .None)
     row(mut a, .NewScript, "create_script", "Assets", "Blood Script", "c-script", 0, .None)
+    row(mut a, .NewDataType, "create_data_type", "Assets", "Data Type", "c-script", 0, .None)
     row(mut a, .NewPrefab, "create_prefab", "Assets", "Prefab", "prefab", 0, .None)
     row(mut a, .NewMaterial, "create_material", "Assets", "Material", "material", 0, .None)
     row(mut a, .NewPhysics, "create_physics_material", "Assets", "Physics Material", "c-physic", 0, .None)

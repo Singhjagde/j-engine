@@ -190,6 +190,9 @@ pub fn start_piece(k: scene.Kinds, s: scene.Scene, g: Game) -> Out {
     for (key, v) in g.prefs.entries() { o.text(key); o.text(v) }
     o.count(g.prefabs.len())
     for (key, v) in g.prefabs.entries() { o.text(key); o.text(v) }
+    o.data(k, g, g.data.keys_view().to_vec())
+    o.count(g.texts.len())
+    for (key, v) in g.texts.entries() { o.text(key); o.text(v) }
     o.count(g.surfaces.len())
     for (key, v) in g.surfaces.entries() { o.text(key); o.number(v.sliding); o.number(v.resting); o.number(v.bounce); o.byte(mix_number(v.rub_by)); o.byte(mix_number(v.bounce_by)) }
     o.count(g.meshes.len())
@@ -203,6 +206,10 @@ pub fn start_piece(k: scene.Kinds, s: scene.Scene, g: Game) -> Out {
     o.count(s.objects.len())
     for id in s.objects.keys_view() { if s.objects.get_view(id) is .Some(x) { o.object(k, x) } }
     o
+}
+priv fn Out.data(mut o: Out, k: scene.Kinds, g: Game, paths: Vec<str>) {
+    o.count(paths.len())
+    for p in paths { o.text(p); o.text(if g.data.get_view(p) is .Some(d) { k.save_part(d, "") } else { "" }) }
 }
 priv fn mix_number(m: physics.Mix) -> u8 { match m { .Average => 0, .Smallest => 1, .Product => 2, .Largest => 3 } }
 priv fn mix_at(n: u8) -> physics.Mix { match n { 1 => .Smallest, 2 => .Product, 3 => .Largest, _ => .Average } }
@@ -221,6 +228,7 @@ pub fn frame_piece(k: scene.Kinds, s: scene.Scene, g: Game, time: f64, chosen: u
     o.flag(i.inside)
     o.flag(i.locked)
     o.big(chosen)
+    o.data(k, g, g.stale_data)
     o.changes(k, s, touched, moved, !touched.is_empty())
     o
 }
@@ -253,6 +261,8 @@ pub fn Game.serve(mut g: Game, move bytes: Vec<u8>, f: (mut Game, Call) -> ()) -
             g.input.inside = i.flag()
             g.input.locked = i.flag()
             let chosen = i.big()
+            let n = i.count()
+            for _ in 0..n { let path = i.text(); let text = i.text(); g.take_data(path, text) }
             i.changes(g.kinds, mut g.scene, Map.new(), Map.new())
             g.frame(time, f)
             if chosen != 0 { g.show_scripts(chosen, f); g.hear() }
@@ -291,6 +301,12 @@ priv fn Game.read_start(mut g: Game, mut i: In) {
     g.models.clear()
     let n = i.count()
     for _ in 0..n { let key = i.text(); let v = i.text(); g.prefabs.insert(key, v) }
+    g.data.clear()
+    let n = i.count()
+    for _ in 0..n { let key = i.text(); let v = i.text(); g.take_data(key, v) }
+    g.texts.clear()
+    let n = i.count()
+    for _ in 0..n { let key = i.text(); let v = i.text(); g.texts.insert(key, v) }
     g.surfaces.clear()
     let n = i.count()
     for _ in 0..n { let key = i.text(); let sliding = i.number(); let resting = i.number(); let bounce = i.number(); let rub_by = mix_at(i.byte()); let bounce_by = mix_at(i.byte()); g.surfaces.insert(key, physics.Rough { sliding, resting, bounce, rub_by, bounce_by }) }

@@ -45,6 +45,8 @@ fn App.run(mut a: App, act: Act) needs { Desk } {
 
         .NewFolder => a.new_file("folder")
         .NewScript => a.new_file("script")
+        .NewDataType => a.new_file("type")
+        .NewData(k) => a.new_data(k)
         .NewSceneFile => a.new_file("scene")
         .NewPrefab => a.new_file("prefab")
         .NewMaterial => a.new_file("material")

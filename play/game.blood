@@ -43,6 +43,10 @@ pub struct Game {
     meshes: Map<str, render.Shape> = Map.new()
     surfaces: Map<str, physics.Rough> = Map.new()
     prefabs: Map<str, str> = Map.new()
+    /// The files of data and those with text, and the files of data that changed since the last frame.
+    data: Map<str, scene.Part> = Map.new()
+    texts: Map<str, str> = Map.new()
+    stale_data: Vec<str> = []
 
     /// Seconds since the game started, as the game counts them and as a clock does.
     time: f64 = 0.0

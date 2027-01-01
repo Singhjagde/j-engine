@@ -711,3 +711,38 @@ test "the settings of scripts reach the game" {
         assert editor.order_of(s.app.work.project) == [("Spawner", 100.0)]
     }
 }
+
+test "files of data are made, filled in and given to scripts" {
+    provide { std.sys.Host, editor.Desk.InMemory } {
+        let s = started()?
+        // A type of data from the menu, and a file of that type.
+        assert s.does("click 100 10\nmove \"Create\"\nclick \"Data Type\"\nwait 0.2\nkey Ctrl+A\ntype item\nkey Enter\nwait 0.2")
+        assert editor.read_text("${s.app.work.path}/Assets/Item.blood")?.contains("// data\npub struct Item {")
+        assert s.does("click 100 10\nmove \"Create\"\nmove \"Data\"\nclick \"Item\"\nwait 0.2\nkey Ctrl+A\ntype Sword\nkey Enter\nwait 0.3\nsee \"Sword (Item)\"\nsee \"Title\"")
+        let (x, y) = s.app.ui.find("Title") ?? (0.0, 0.0)
+        assert s.does("click ${x + 130.0} $y\nkey Ctrl+A\ntype Long sword\nkey Enter\nwait 1.5")
+        let text = editor.read_text("${s.app.work.path}/Assets/Sword.asset")?
+        assert text.contains("\"data_type\": \"Item\"") && text.contains("Long sword")
+        // Undo takes it back, and the list of kinds finds it by its type.
+        assert s.does("key Ctrl+Z\nwait 1.5") && !editor.read_text("${s.app.work.path}/Assets/Sword.asset")?.contains("Long sword") && s.does("key Ctrl+Y\nwait 1.5")
+        assert s.app.work.files.kind_of("Assets/Sword.asset") == "data Item"
+        // A script has a field for it, and only files of the type fit there.
+        s.puts("Assets/Chest.blood", "namespace game\npub struct Chest {\n    item: Item\n}\n")
+        s.puts("Assets/Other.asset", "{ \"data_type\": \"Gone\", \"x\": 1 }")
+        let id = s.makes("3D Object", "Cube")
+        assert s.does("click \"Component\"\nmove \"Scripts\"\nclick \"Chest\"\nwait 0.2\nsee \"None (Item)\"")
+        let k = s.app.kinds.find("Chest") ?? 0
+        s.app.start_pick(editor.Pick { target: .Field { objects: [id], kind: k, n: 0, field: 0, at: 0 }, type: .Asset("data Item"), start: .Asset("") })
+        assert s.does("wait 0.1\nsee \"Select Item\"\ngone \"Assets/Other.asset\"\ndouble \"Assets/Sword.asset\"\nwait 0.2")
+        assert s.held(id, "Chest", "item") == .Asset("Assets/Sword.asset")
+        // No component can be made of data, and a file without its type keeps what it says.
+        s.app.add_script([id], "Assets/Item.blood")
+        assert s.app.log.lines.any({ l => l.text.contains("it describes data") })
+        s.app.choose_files(["Assets/Other.asset"])
+        assert s.does("wait 0.2\nsee \"Other (Gone)\"") && !s.app.log.lines.any({ l => l.kind == .Error })
+        // Other fields in the script: the file follows.
+        s.puts("Assets/Item.blood", "namespace game\n// data\npub struct Item {\n    title: str\n    worth: u64 = 3\n}\n")
+        s.app.choose_files(["Assets/Sword.asset"])
+        assert s.does("wait 0.2\nsee \"Worth\"\nsee \"Long sword\"")
+    }
+}

@@ -250,7 +250,7 @@ priv fn App.show_order(mut a: App) {
     a.ui.close()
     if a.ui.popup_shows(menu) {
         let items: Vec<gui.Item<str>> = []
-        for f in a.scripts.files { if f.script is .Some(s) { if !all.any({ x => x.0 == s.name }) { items.push(gui.Item { text: s.name.clone(), icon: "c-script", color: gui.WHITE, act: .Some(s.name.clone()) }) } } }
+        for f in a.scripts.files { if f.script is .Some(s) { if !s.data && !all.any({ x => x.0 == s.name }) { items.push(gui.Item { text: s.name.clone(), icon: "c-script", color: gui.WHITE, act: .Some(s.name.clone()) }) } } }
         if items.is_empty() { items.push(gui.Item { text: "No other scripts", off: true }) }
         if a.ui.menu(menu, move items) is .Some(name) { all.push((name, 100.0)); changed = true }
     }

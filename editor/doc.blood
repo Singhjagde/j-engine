@@ -107,7 +107,7 @@ fn App.after_undo(mut a: App) { a.renew_scripts(); a.restore_files(); a.doc.mend
 priv fn App.restore_files(mut a: App) {
     for (path, part) in std.mem.take(mut a.doc.history.restored) {
         let .Some(x) = a.stage.assets.get_cloned_str(path) else { continue }
-        x.part = part.clone()
+        x.part = a.kinds.renew(part) ?? part.clone()
         x.changed = true
         x.stale = true
         a.stage.assets.insert(path.clone(), x)

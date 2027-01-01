@@ -18,6 +18,8 @@ pub const ME: GameObject = GameObject { id: 0xffff_ffff_ffff_ffff }
 @derive(Eq, Show) pub struct AudioClip { path: str = "" }
 @derive(Eq, Show) pub struct Material { path: str = "" }
 @derive(Eq, Show) pub struct Mesh { path: str = "" }
+/// A file with text, such as a list of levels. `g.text_of(asset)` tells what it says.
+@derive(Eq, Show) pub struct TextAsset { path: str = "" }
 
 /// What a script is asked to do. The first four are our own, and the others are named as in Unity.
 @derive(Copy, Eq) pub enum What {
@@ -131,9 +133,9 @@ fn Game.settle(mut g: Game, f: (mut Game, Call) -> ()) {
     if g.types.is_empty() { g.letters.clear(); return }
     for _ in 0..1000 {
         g.hear()
-        if g.fresh.is_empty() && g.letters.is_empty() { return }
+        if g.fresh.is_empty() && g.letters.is_empty() && g.stale_data.is_empty() { return }
         let fresh = std.mem.take(mut g.fresh)
-        if !fresh.is_empty() { g.look_at_scripts(fresh); g.wake_scripts(f) }
+        if !fresh.is_empty() || !g.stale_data.is_empty() { g.look_at_scripts(fresh); g.wake_scripts(f) }
         let letters = std.mem.take(mut g.letters)
         for l in move letters {
             if g.runs[l.run].gone { continue }
@@ -179,6 +181,7 @@ priv fn Game.wake_scripts(mut g: Game, f: (mut Game, Call) -> ()) {
     for r in std.mem.take(mut g.leaving) { g.end_script(f, r) }
     let from = 0u64
     while from < g.runs.len() { let end = g.runs.len(); for run in g.in_line(from, end) { g.wake_script(f, run) }; from = end }
+    g.stale_data.clear()
 }
 priv fn Game.wake_script(mut g: Game, f: (mut Game, Call) -> (), run: u64) {
     if g.runs[run].gone { return }
@@ -192,8 +195,8 @@ priv fn Game.wake_script(mut g: Game, f: (mut Game, Call) -> (), run: u64) {
         g.news = [i for i in 0..values.len() if values[i] != fields[i].start]
         g.runs[run].values = values
         g.ask(f, run, .Make)
-    } else if g.runs[run].values != values {
-        g.news = [i for i in 0..values.len() if values[i] != g.runs[run].values[i]]
+    } else if g.runs[run].values != values || !g.stale_data.is_empty() && values.any({ v => names_any(v, g.stale_data) }) {
+        g.news = [i for i in 0..values.len() if values[i] != g.runs[run].values[i] || names_any(values[i], g.stale_data)]
         g.runs[run].values = values
         g.ask(f, run, .Take)
     }
@@ -201,6 +204,38 @@ priv fn Game.wake_script(mut g: Game, f: (mut Game, Call) -> (), run: u64) {
     if active && !g.runs[run].awake { g.runs[run].awake = true; g.ask(f, run, .Awake) }
     let on = active && ticked
     if on != g.runs[run].on && !g.runs[run].gone { g.runs[run].on = on; g.ask(f, run, if on { .OnEnable } else { .OnDisable }) }
+}
+
+priv fn names_any(v: scene.Value, paths: Vec<str>) -> bool { match v { .Asset(p) => paths.contains(p), .List(x) => x.any({ y => names_any(y, paths) }), _ => false } }
+
+/// Takes over what a file of data says. Scripts that use it get the new values in the next frame.
+pub fn Game.take_data(mut g: Game, path: str, text: str) {
+    let problems: Vec<str> = []
+    let .Ok(part) = try g.kinds.load_part(scene.data_type(text), text, mut problems) else { return }
+    g.data.insert(path.clone(), part)
+    // Files that name this one have changed as well.
+    let news: Vec<str> = [path.clone()]
+    while !news.is_empty() {
+        for p in news { if !g.stale_data.contains(p) { g.stale_data.push(p.clone()) } }
+        let found: Vec<str> = []
+        for p in g.data.keys_view() { if g.data.get_view(p) is .Some(d) { if !g.stale_data.contains(p) && d.values.any({ v => names_any(v, news) }) { found.push(p.clone()) } } }
+        news = found
+    }
+}
+/// For the code that the engine writes: what the files of data say.
+pub fn Game.has_data(g: Game, path: str, type: str) -> bool { if g.data.get_view(path) is .Some(p) { g.kinds.of(p).name == type } else { false } }
+pub fn Game.data_field(g: Game, path: str, key: str) -> Option<scene.Value> {
+    let .Some(p) = g.data.get_view(path) else { return .None }
+    let i = g.kinds.field(p, key)
+    let fields = g.kinds.list[p.kind].fields
+    // Start values are in the script already, perhaps more exactly than the table can say them.
+    if i < p.values.len() { if p.values[i] != fields[i].start { return .Some(p.values[i].clone()) } }
+    .None
+}
+pub fn Game.data_paths(g: Game, type: str) -> Vec<str> { let out = [p.clone() for p in g.data.keys_view() if g.has_data(p, type)]; out.sort(); out }
+pub fn Game.data_named(g: Game, type: str, name: str) -> str {
+    for p in g.data_paths(type) { if p.ends_with("/$name.asset") { return p.clone() } }
+    ""
 }
 
 /// Says goodbye to a script.

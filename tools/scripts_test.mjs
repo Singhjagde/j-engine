@@ -40,7 +40,7 @@ async function play (title, project, steps, wanted) {
 const begin = ['ready', 'key Ctrl+P', 'wait 0.2']
 const plain = copy(path.join(home, 'tests', 'scripts'), 'plain')
 await play('a game with scripts, keys, prefabs, triggers, timers and two scenes', plain, [...begin, 'key Space', 'wait 1.5', 'hold D 1', 'wait 1', 'gone "Ending"'], [
-  'Player is ready and ran 0.0 times before', 'Landed on Ground', 'Jump', 'Shot flies', 'Landed on Shot', 'Landed on Ground', 'Collected 5', 'The coin is gone', 'The second scene', 'Goodbye'
+  'Player is ready and ran 0.0 times before', 'Landed on Ground', 'Jump', 'Shot flies', 'Landed on Shot', 'Landed on Ground', 'Gold, and then Silver for 2, of 2', 'Collected 5', 'The coin is gone', 'The second scene', 'Goodbye'
 ])
 // These start from what is compiled already.
 await Promise.all([
@@ -48,13 +48,13 @@ await Promise.all([
   play('mistakes with their places, which keep Play away', copy(plain, 'mistakes', {
     'Coin.blood': t => t.replace('g.destroy()', 'g.destory()'), 'Ending.blood': t => t.replace('"leave", 0.5', '"leave", "soon"')
   }), ['ready', 'key Ctrl+P', 'wait 0.2', 'see "All compiler errors have to be fixed"'], [
-    'Error: Assets/Scripts/Coin.blood(10,5): error: ', 'Error: Assets/Scripts/Ending.blood(6,'
+    'Error: Assets/Scripts/Coin.blood(12,5): error: ', 'Error: Assets/Scripts/Ending.blood(6,'
   ]),
   play('a script that asks for too much', copy(plain, 'broken', {
     'Player.blood': t => t.replace('g.log("Jump")', 'let list: Vec<u64> = []; g.log("${list[me.coins + 2]}")')
   }), [...begin, 'key Space', 'wait 0.5', 'see "Play"'], ['ran 1.0 times', 'Landed on Ground', 'Error: Assets/Scripts/Player.blood(18): error: Player.update made the game stop: it asks a list']),
   play('a script that never ends, and Stop', copy(plain, 'endless', {
-    'Ending.blood': t => t, 'Coin.blood': t => t + '\npub fn Coin.start(mut me: Coin, mut g: play.Game) { while me.worth > 0 { me.worth += 1 } }\n'
+    'Ending.blood': t => t, 'Coin.blood': t => t + '\npub fn Coin.start(mut me: Coin, mut g: play.Game) { while me.treasure.worth > 0 { me.treasure.worth += 1 } }\n'
   }), ['ready', 'key Ctrl+P', 'wait 6', 'see "The game has not answered"', 'key Ctrl+P', 'wait 0.2'], ['Warning: The game has not answered for 5 seconds.'])
 ])
 // Windows lets go of programs a moment after they ended.

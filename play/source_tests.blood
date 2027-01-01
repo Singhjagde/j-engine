@@ -53,7 +53,8 @@ test "a script is read as a component with fields and functions" {
 test "what is wrong with a script is said before the compiler sees it" {
     let text = "namespace player\npub struct A {\n    x: f64\n    y: play.GameObject\n    z: Map<str, f64>\n}\npriv fn A.update(mut me: A, mut g: play.Game) {}\npub fn A.start(mut me: A, n: f64) -> bool { true }\n"
     let .Some(s) = Script.read("A", text) else { assert false; return }
-    assert std.text.join(["${p.line} ${p.text}" for p in s.problems], "\n") == "1 A script starts with `namespace game`.\n5 The field z needs a start value: z: Map<str, f64> = ...\n7 A.update is `priv`, so the engine cannot call it. Write `pub fn`.\n8 A.start wants a f64, which the engine does not give it. It gives play.Game, Scripts, and after a collision play.Collision or play.GameObject.\n8 A.start is called by the engine, so it cannot return or fail with anything."
+    s = know_data([s])[0].clone()
+    assert std.text.join(["${p.line} ${p.text}" for p in s.problems], "\n") == "1 A script starts with `namespace game`.\n7 A.update is `priv`, so the engine cannot call it. Write `pub fn`.\n8 A.start wants a f64, which the engine does not give it. It gives play.Game, Scripts, and after a collision play.Collision or play.GameObject.\n8 A.start is called by the engine, so it cannot return or fail with anything.\n5 The field z needs a start value: z: Map<str, f64> = ..."
     assert glue([s]).contains(".Make => { let x = A { x: 0.0, y: play.NONE };")
     assert Script.read("B", text).is_none()
     assert Script.read("New", new_script("New")).is_some()
@@ -74,4 +75,64 @@ test "the joining code calls every function with what it wants" {
         "if g.takes(c, \"lives\") { x.lives = play.as_number(g.field_of(c, \"lives\")).to_u64() }"
     ] { assert out.contains(line) }
     assert culprit(list, "s.all_player[c.slot].hurt(mut g, v1)") == .Some(("Player", 30))
+}
+
+test "scripts read files of data" {
+    let item = "namespace game\n\n/// What lies in a chest.\n// data\npub struct Item {\n    title: str = \"Thing\"\n    worth: u64 = 10 / 2\n    icon: play.Texture\n    parts: Vec<Item> = []\n}\npub fn Item.named(name: str) -> bool { true }\n"
+    let chest = "namespace game\npub struct Chest {\n    item: Item\n    extra: Option<Item>\n    more: Vec<Item> = []\n    odd: Thing\n}\n"
+    let (.Some(a), .Some(b)) = (Script.read("Item", item), Script.read("Chest", chest)) else { assert false; return }
+    let all = know_data([a, b])
+    assert all[0].data && !all[1].data && all[0].problems.is_empty()
+    assert ["${p.line} ${p.text}" for p in all[1].problems] == ["6 The field odd needs a start value: odd: Thing = ..."]
+    assert all[1].table().contains("item | asset data Item |") && all[1].table().contains("extra | asset data Item |") && all[1].table().contains("more | list asset data Item |")
+    let out = glue(all)
+    for line in [
+        "fn blank_item() -> Item { Item { icon: play.Texture {} } }"
+        ".Make => { let x = Chest { extra: .None, item: blank_item() }"
+        "if g.takes(c, \"item\") { x.item = read_item(g, play.as_text(g.field_of(c, \"item\")), 0) }"
+        "x.extra = find_item(g, play.as_text(g.field_of(c, \"extra\")), 0)"
+        "x.more = [read_item(g, play.as_text(v), 0) for v in play.as_list(g.field_of(c, \"more\"))]"
+        "x.parts = [read_item(g, play.as_text(v), deep + 1) for v in play.as_list(v0)]"
+        "pub fn Item.all(g: play.Game) -> Vec<Item>"
+    ] { assert out.contains(line) }
+    // Only the chest is a script, and functions that the file has itself stay.
+    assert out.contains("        0 => match c.what {") && !out.contains("        1 => match") && !out.contains("all_item") && !out.contains("pub fn Item.named") && !out.contains("show_field(c, \"item\"")
+    // The table knows both, and a file keeps what it says even without its script.
+    let k = scene.Kinds.standard() ?? (scene.Kinds { list: [], at: Map.new() })
+    assert (try k.set_scripts("${all[0].table()}\n${all[1].table()}")) is .Ok(true)
+    let p = k.make("Item")
+    k.set(mut p, "title", .Text("Sword"))
+    let text = k.save_part(p, "1")
+    assert text.contains("\"data_type\": \"Item\"") && scene.data_type(text) == "Item" && scene.data_type("[]").is_empty()
+    let wrong: Vec<str> = []
+    assert (k.load_part("Item", text, mut wrong) ?? scene.Part {}) == p
+    let bare = scene.Kinds.standard() ?? (scene.Kinds { list: [], at: Map.new() })
+    let lost = bare.load_part(scene.data_type(text), text, mut wrong) ?? scene.Part {}
+    assert lost.kind == 0 && lost.name == "Item" && scene.data_type(bare.save_part(lost, "1")) == "Item" && bare.save_part(lost, "1").contains("Sword") && wrong.is_empty()
+}
+
+priv fn hear(mut out: Vec<str>, g: Game, c: Call) { if c.what == .Make || c.what == .Take { out.push("${if c.what == .Make { "made" } else { "took" }} ${g.takes(c, "item")}") } }
+
+test "files of data reach the scripts that use them" {
+    let k = scene.Kinds.standard() ?? (scene.Kinds { list: [], at: Map.new() })
+    let _ = try k.set_scripts("# Item | | c-data | | script, data\nworth | number | 5 |\nnext | asset data Item | |\n# Chest | Scripts | c-script | | script\nitem | asset data Item | |\n")
+    let s = scene.Scene {}
+    let p = k.make("Chest")
+    k.set(mut p, "item", .Asset("Assets/A.asset"))
+    let _ = s.add(scene.Object { name: "Box", parts: [p] })
+    let g = Game.new(k, Rules {})
+    g.take_data("Assets/B.asset", "{ \"data_type\": \"Item\", \"worth\": 7 }")
+    g.take_data("Assets/A.asset", "{ \"data_type\": \"Item\", \"next\": \"Assets/B.asset\" }")
+    g.take_data("Assets/C.asset", "nonsense")
+    assert g.data_paths("Item") == ["Assets/A.asset", "Assets/B.asset"] && g.data_named("Item", "B") == "Assets/B.asset" && g.data_named("Item", "C").is_empty()
+    assert g.data_field("Assets/B.asset", "worth") == .Some(.Number(7.0)) && g.data_field("Assets/A.asset", "worth").is_none() && !g.has_data("Assets/A.asset", "Other")
+    g.know([Type { name: "Chest", calls: 0 }])
+    g.begin(s)
+    let heard: Vec<str> = []
+    for _ in 0..2 { g.frame(0.02) { mut g, c => hear(mut heard, g, c) } }
+    assert heard == ["made true"]
+    // What changes in a file reaches the scripts, also through another file.
+    g.take_data("Assets/B.asset", "{ \"data_type\": \"Item\", \"worth\": 9 }")
+    for _ in 0..2 { g.frame(0.02) { mut g, c => hear(mut heard, g, c) } }
+    assert heard == ["made true", "took true"]
 }

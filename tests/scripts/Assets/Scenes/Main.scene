@@ -8,6 +8,6 @@
       {"component": "MeshFilter", "mesh": "Cube"}, {"component": "MeshRenderer"}, {"component": "BoxCollider"}, {"component": "Rigidbody"}
       , {"component": "Player", "speed": 4, "shot": "Assets/Prefabs/Shot.prefab"}
     ]},
-    {"id": 5, "name": "Coin", "tag": "Finish", "position": [3, 0.5, 0], "components": [{"component": "MeshFilter", "mesh": "Sphere"}, {"component": "MeshRenderer"}, {"component": "SphereCollider", "is_trigger": true}, {"component": "Coin", "worth": 5}]}
+    {"id": 5, "name": "Coin", "tag": "Finish", "position": [3, 0.5, 0], "components": [{"component": "MeshFilter", "mesh": "Sphere"}, {"component": "MeshRenderer"}, {"component": "SphereCollider", "is_trigger": true}, {"component": "Coin", "treasure": "Assets/Data/Gold.asset", "words": "Assets/Data/words.txt"}]}
   ]
 }

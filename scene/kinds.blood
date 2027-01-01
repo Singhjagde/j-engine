@@ -27,6 +27,8 @@ pub struct Kind {
     stage: u64 = 0
     /// It comes from a script of the project, which may change or go away at any time.
     script: bool = false
+    /// It is no component, but what files of data hold.
+    data: bool = false
     /// The place of its newer form, after the script got other fields. 0 for the newest one.
     newer: u64 = 0
     gone: bool = false
@@ -138,7 +140,7 @@ pub fn Kinds.add(mut k: Kinds, text: str) fails { BadTable } {
             kind.label = name_words(kind.name)
             for o in cells[4].split(",") {
                 let option = o.trim()
-                if option == "one" { kind.single = true } else if option == "script" { kind.script = true } else if option.starts_with("needs ") { kind.needs.push(option[6..option.len()].clone()) } else if option.starts_with("stage ") { kind.stage = std.num.parse_u64(option[6..option.len()]) ?? 99 } else if option.starts_with("label ") { kind.label = option[6..option.len()].clone() } else if !option.is_empty() { fail BadTable { line: l.clone(), why: "no option \"$option\"" } }
+                if option == "one" { kind.single = true } else if option == "script" { kind.script = true } else if option == "data" { kind.data = true } else if option.starts_with("needs ") { kind.needs.push(option[6..option.len()].clone()) } else if option.starts_with("stage ") { kind.stage = std.num.parse_u64(option[6..option.len()]) ?? 99 } else if option.starts_with("label ") { kind.label = option[6..option.len()].clone() } else if !option.is_empty() { fail BadTable { line: l.clone(), why: "no option \"$option\"" } }
             }
             at = k.at.get_cloned_str(kind.name) ?? k.list.len()
             k.at.insert(kind.name.clone(), at)

@@ -61,6 +61,9 @@ fn rough_of(k: scene.Kinds, p: scene.Part) -> physics.Rough {
     physics.Rough { sliding: k.number(p, "dynamic_friction"), resting: k.number(p, "static_friction"), bounce: k.number(p, "bounciness"), rub_by: mix_of(k.picked(p, "friction_combine")), bounce_by: mix_of(k.picked(p, "bounce_combine")) }
 }
 
+/// Texts that are larger than this do not go to scripts.
+priv const TEXT_MOST: u64 = 1 << 20
+
 fn App.begin_play(mut a: App) needs { Desk } {
     a.run = play.Game.new(a.kinds, a.rules())
     for name in a.stage.shapes.keys_view() { a.run.meshes.insert(name.clone(), a.draw.shape(a.stage.shape(name)).to_owned()) }
@@ -73,6 +76,15 @@ fn App.begin_play(mut a: App) needs { Desk } {
     a.run.prefs = std.json.decode<Map<str, str>>(read_text(join(a.work.path, PREFS_FILE)) ?? "{}") ?? Map.new()
     a.runner = Runner {}
     if a.scripts.good {
+        for path in a.work.files.all.clone() {
+            let full = join(a.work.path, path)
+            match asset_kind(path) {
+                // What was changed a moment ago may not be in the file yet.
+                "data" => { let text = if a.stage.assets.get_view(path) is .Some(x) { write_asset(a.kinds, x.part) } else { read_text(full) ?? "" }; a.run.take_data(path, text) }
+                "text" => { if Desk.info(full).0 <= TEXT_MOST { a.run.texts.insert(path.clone(), read_text(full) ?? "") } else { a.log.add(.Warning, "$path is larger than 1 MB, so scripts cannot read it.") } }
+                _ => {}
+            }
+        }
         for path in [x.clone() for x in a.work.files.all if asset_kind(x) == "prefab"] { a.read_prefab(path); if a.shelf.at.get_view(path) is .Some(p) { a.run.prefabs.insert(path.clone(), p.save_some(a.kinds, p.roots)) } }
         match try Desk.start(a.scripts.program, [], join(a.work.path, SCRIPT_WORK)) {
             .Ok(id) => a.runner.id = id
@@ -97,6 +109,7 @@ priv fn App.begin_scene(mut a: App) needs { Desk } {
     a.doc.scene.forget()
     let _ = a.doc.scene.take_news()
     let first = play.start_piece(a.kinds, a.doc.scene, a.run)
+    a.run.stale_data.clear()
     a.doc.scene.next = OWN_NUMBERS
     a.runner.touched = []
     a.runner.moved = []
@@ -155,6 +168,7 @@ priv fn App.play_apart(mut a: App, time: f64) needs { Desk } {
     if !a.runner.waits && (!a.game.paused || a.game.step) {
         if a.game.paused { a.game.step = false; a.runner.late = a.run.rules.every / std.f64.max(a.run.rules.pace, 0.000_001) }
         let o = play.frame_piece(a.kinds, a.doc.scene, a.run, a.runner.late, a.doc.active(), a.runner.touched, a.runner.moved)
+        a.run.stale_data.clear()
         a.runner.late = 0.0
         a.runner.touched = []
         a.runner.moved = []

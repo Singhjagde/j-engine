@@ -6,6 +6,8 @@ struct Around {
     layers: Vec<str> = []
     /// What is being dragged from the Hierarchy or the Project window, and whether it is dropped now.
     files: Vec<str> = []
+    /// What the dragged file is, when it is only one.
+    kind: str = ""
     objects: Vec<u64> = []
     dropped: bool = false
     /// Nothing can be changed.
@@ -130,7 +132,7 @@ priv fn show_value(mut ui: gui.Ui, k: scene.Kinds, key: str, type: scene.Type, m
         }
         .Asset(kind) => {
             let x = if v is .Asset(a) { a.clone() } else { "" }
-            let fits = around.files.len() == 1 && asset_kind(around.files[0]) == kind
+            let fits = around.files.len() == 1 && around.kind == kind
             let words = if many { "—" } else if x.is_empty() { if kind == "material" { "Default-Material (Material)" } else { "None (${asset_title(kind)})" } } else { stem(base_name(x)) }
             let e = reference(mut ui, ui.key_at(key, at), words, if x.is_empty() && kind != "material" { "" } else { asset_icon(kind) }, off, fits)
             if e == .Pick { return .Pick(at) }
