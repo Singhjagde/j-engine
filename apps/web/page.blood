@@ -62,4 +62,10 @@ pub layer Files(files: u64): editor.Desk needs { Page } {
     fn show(path: str) {}
     fn open_page(url: str) { if url.starts_with("https://") { Page.open_page(url) } }
     fn now() -> (i64, i64) { (Page.seconds().to_i64(), Page.zone().to_i64()) }
+    fn edit(path: str, line: u64, program: str) fails { editor.Trouble } { fail editor.Trouble { why: "A browser cannot open files in other programs." } }
+    fn find_program(name: str) -> str { "" }
+    fn start(program: str, args: Vec<str>, folder: str) -> u64 fails { editor.Trouble } { fail editor.Trouble { why: "A browser cannot start other programs." } }
+    fn send(id: u64, bytes: [u8]) fails { editor.Trouble } {}
+    fn hear(id: u64, wait: f64) -> editor.Said { editor.Said { ended: .Some(1) } }
+    fn stop(id: u64) {}
 }
