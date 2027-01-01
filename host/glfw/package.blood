@@ -1,0 +1,92 @@
+/// Windows, keyboard and mouse on computers, through GLFW 3.4 (C, zlib license, in `vendor/`).
+Package {
+    name: "glfw"
+    ffi: Ffi {
+        symbols: ["glfw*", "jengine_*"]
+        common: Link { include_dirs: ["vendor/include"], c_flags: ["-O2"] }
+        windows: Link {
+            c_flags: ["-D_GLFW_WIN32", "-DUNICODE", "-D_UNICODE"]
+            libs: ["gdi32", "user32", "shell32"]
+            c_sources: [
+                "vendor/src/context.c",
+                "vendor/src/init.c",
+                "vendor/src/input.c",
+                "vendor/src/monitor.c",
+                "vendor/src/platform.c",
+                "vendor/src/vulkan.c",
+                "vendor/src/window.c",
+                "vendor/src/egl_context.c",
+                "vendor/src/osmesa_context.c",
+                "vendor/src/null_init.c",
+                "vendor/src/null_monitor.c",
+                "vendor/src/null_window.c",
+                "vendor/src/null_joystick.c",
+                "vendor/src/win32_module.c",
+                "vendor/src/win32_time.c",
+                "vendor/src/win32_thread.c",
+                "vendor/src/win32_init.c",
+                "vendor/src/win32_joystick.c",
+                "vendor/src/win32_monitor.c",
+                "vendor/src/win32_window.c",
+                "vendor/src/wgl_context.c",
+            ]
+        }
+        linux: Link {
+            c_flags: ["-D_GLFW_X11", "-D_DEFAULT_SOURCE"]
+            libs: ["m", "dl"]
+            ld_flags: ["-pthread"]
+            c_sources: [
+                "vendor/src/context.c",
+                "vendor/src/init.c",
+                "vendor/src/input.c",
+                "vendor/src/monitor.c",
+                "vendor/src/platform.c",
+                "vendor/src/vulkan.c",
+                "vendor/src/window.c",
+                "vendor/src/egl_context.c",
+                "vendor/src/osmesa_context.c",
+                "vendor/src/null_init.c",
+                "vendor/src/null_monitor.c",
+                "vendor/src/null_window.c",
+                "vendor/src/null_joystick.c",
+                "vendor/src/posix_time.c",
+                "vendor/src/posix_thread.c",
+                "vendor/src/posix_module.c",
+                "vendor/src/posix_poll.c",
+                "vendor/src/x11_init.c",
+                "vendor/src/x11_monitor.c",
+                "vendor/src/x11_window.c",
+                "vendor/src/xkb_unicode.c",
+                "vendor/src/glx_context.c",
+                "vendor/src/linux_joystick.c",
+            ]
+        }
+        macos: Link {
+            c_flags: ["-D_GLFW_COCOA"]
+            frameworks: ["Cocoa", "IOKit", "CoreFoundation", "QuartzCore"]
+            c_sources: [
+                "vendor/src/context.c",
+                "vendor/src/init.c",
+                "vendor/src/input.c",
+                "vendor/src/monitor.c",
+                "vendor/src/platform.c",
+                "vendor/src/vulkan.c",
+                "vendor/src/window.c",
+                "vendor/src/egl_context.c",
+                "vendor/src/osmesa_context.c",
+                "vendor/src/null_init.c",
+                "vendor/src/null_monitor.c",
+                "vendor/src/null_window.c",
+                "vendor/src/null_joystick.c",
+                "vendor/src/macos_time.c",
+                "vendor/src/posix_module.c",
+                "vendor/src/posix_thread.c",
+                "vendor/src/cocoa_init.m",
+                "vendor/src/cocoa_joystick.m",
+                "vendor/src/cocoa_monitor.m",
+                "vendor/src/cocoa_window.m",
+                "vendor/src/nsgl_context.m",
+            ]
+        }
+    }
+}

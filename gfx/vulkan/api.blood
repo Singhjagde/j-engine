@@ -1,0 +1,312 @@
+/// The parts of Vulkan the engine calls. Names and field order follow the Vulkan headers; `kind` is
+/// `sType` and `next` is `pNext`. Pointers are plain addresses into a `Scratch`.
+namespace gfx.vulkan
+
+/// Vulkan functions through the addresses the driver hands out, always passed first as `call`.
+/// Functions with the same shape share one entry.
+pub extern service Vk {
+    fn alloc(size: std.ffi.CSize) -> u64 = "malloc"
+    fn release(p: u64) = "free"
+    /// Copies bytes out of Blood's memory.
+    fn copy_out(to: u64, from: [u8]) -> u64 = "memcpy"
+    /// Copies bytes into Blood's memory.
+    fn copy_in(@ptr mut into: Option<[u8]>, from: u64, size: std.ffi.CSize) -> u64 = "memcpy"
+
+    @indirect fn address(call: u64, instance: u64, name: std.ffi.CStr) -> u64
+    @indirect fn create_instance(call: u64, info: u64, allocator: u64, out: u64) -> i32
+    @indirect fn destroy_top(call: u64, handle: u64, allocator: u64)
+    @indirect fn list(call: u64, parent: u64, count: u64, out: u64) -> i32
+    @indirect fn describe(call: u64, parent: u64, out: u64)
+    @indirect fn list_of(call: u64, parent: u64, of: u64, count: u64, out: u64) -> i32
+    @indirect fn families(call: u64, card: u64, count: u64, out: u64)
+    @indirect fn surface_support(call: u64, card: u64, family: u32, surface: u64, out: u64) -> i32
+    @indirect fn surface_state(call: u64, card: u64, surface: u64, out: u64) -> i32
+    @indirect fn queue(call: u64, device: u64, family: u32, index: u32, out: u64)
+
+    @indirect fn create(call: u64, device: u64, info: u64, allocator: u64, out: u64) -> i32
+    @indirect fn destroy(call: u64, device: u64, handle: u64, allocator: u64)
+    @indirect fn allocate(call: u64, device: u64, info: u64, out: u64) -> i32
+    @indirect fn needs_memory(call: u64, device: u64, handle: u64, out: u64)
+    @indirect fn bind_memory(call: u64, device: u64, handle: u64, memory: u64, at: u64) -> i32
+    @indirect fn map(call: u64, device: u64, memory: u64, at: u64, size: u64, flags: u32, out: u64) -> i32
+    @indirect fn create_pipelines(call: u64, device: u64, cache: u64, count: u32, infos: u64, allocator: u64, out: u64) -> i32
+    @indirect fn update_sets(call: u64, device: u64, count: u32, writes: u64, copy_count: u32, copies: u64)
+    @indirect fn free_sets(call: u64, device: u64, pool: u64, count: u32, sets: u64) -> i32
+
+    @indirect fn begin(call: u64, commands: u64, info: u64) -> i32
+    @indirect fn finish(call: u64, handle: u64) -> i32
+    @indirect fn submit(call: u64, queue: u64, count: u32, infos: u64, fence: u64) -> i32
+    @indirect fn wait(call: u64, device: u64, count: u32, fences: u64, all: u32, timeout: u64) -> i32
+    @indirect fn reset_fences(call: u64, device: u64, count: u32, fences: u64) -> i32
+    @indirect fn reset_pool(call: u64, device: u64, pool: u64, flags: u32) -> i32
+    @indirect fn acquire(call: u64, device: u64, swapchain: u64, timeout: u64, semaphore: u64, fence: u64, out: u64) -> i32
+    @indirect fn present(call: u64, queue: u64, info: u64) -> i32
+
+    @indirect fn begin_pass(call: u64, commands: u64, info: u64, contents: u32)
+    @indirect fn end_pass(call: u64, commands: u64)
+    @indirect fn use_pipeline(call: u64, commands: u64, point: u32, pipeline: u64)
+    @indirect fn use_sets(call: u64, commands: u64, point: u32, layout: u64, first: u32, count: u32, sets: u64, offset_count: u32, offsets: u64)
+    @indirect fn use_vertices(call: u64, commands: u64, first: u32, count: u32, buffers: u64, offsets: u64)
+    @indirect fn use_indices(call: u64, commands: u64, buffer: u64, at: u64, kind: u32)
+    /// Sets viewports or scissor rectangles.
+    @indirect fn set_area(call: u64, commands: u64, first: u32, count: u32, areas: u64)
+    @indirect fn draw(call: u64, commands: u64, vertices: u32, instances: u32, first_vertex: u32, first_instance: u32)
+    @indirect fn draw_indexed(call: u64, commands: u64, indices: u32, instances: u32, first_index: u32, base_vertex: i32, first_instance: u32)
+    @indirect fn copy_buffer(call: u64, commands: u64, from: u64, to: u64, count: u32, areas: u64)
+    @indirect fn copy_to_image(call: u64, commands: u64, from: u64, to: u64, layout: u32, count: u32, areas: u64)
+    @indirect fn copy_from_image(call: u64, commands: u64, from: u64, layout: u32, to: u64, count: u32, areas: u64)
+    @indirect fn clear_image(call: u64, commands: u64, image: u64, layout: u32, color: u64, count: u32, areas: u64)
+    @indirect fn barrier(
+        call: u64, commands: u64, before: u32, after: u32, flags: u32,
+        memory_count: u32, memory: u64, buffer_count: u32, buffers: u64, image_count: u32, images: u64,
+    )
+}
+
+/// The addresses of the functions, looked up once.
+@derive(Copy)
+pub struct Calls {
+    destroy_instance: u64, list_cards: u64, card_properties: u64, card_features: u64, card_memory: u64
+    card_families: u64, card_extensions: u64, create_device: u64, destroy_device: u64
+    surface_support: u64, surface_state: u64, surface_formats: u64, destroy_surface: u64
+    get_queue: u64, wait_idle: u64
+    create_swapchain: u64, destroy_swapchain: u64, swapchain_images: u64, acquire: u64, present: u64
+    allocate_memory: u64, free_memory: u64, map_memory: u64
+    create_buffer: u64, destroy_buffer: u64, buffer_needs: u64, bind_buffer: u64
+    create_image: u64, destroy_image: u64, image_needs: u64, bind_image: u64, create_view: u64, destroy_view: u64
+    create_sampler: u64, destroy_sampler: u64, create_shader: u64, destroy_shader: u64
+    create_set_layout: u64, destroy_set_layout: u64, create_set_pool: u64, destroy_set_pool: u64
+    allocate_sets: u64, free_sets: u64, update_sets: u64
+    create_pipeline_layout: u64, destroy_pipeline_layout: u64, create_pipelines: u64, destroy_pipeline: u64
+    create_render_pass: u64, destroy_render_pass: u64, create_framebuffer: u64, destroy_framebuffer: u64
+    create_command_pool: u64, destroy_command_pool: u64, reset_command_pool: u64, allocate_commands: u64
+    begin_commands: u64, end_commands: u64, submit: u64
+    create_fence: u64, destroy_fence: u64, wait_fences: u64, reset_fences: u64, create_semaphore: u64, destroy_semaphore: u64
+    begin_pass: u64, end_pass: u64, use_pipeline: u64, use_sets: u64, use_vertices: u64, use_indices: u64
+    set_viewport: u64, set_scissor: u64, draw: u64, draw_indexed: u64
+    copy_buffer: u64, copy_to_image: u64, copy_from_image: u64, clear_color: u64, barrier: u64
+}
+
+@derive(Copy) priv struct Finder { get: u64, instance: u64 }
+
+priv fn Finder.find(f: Finder, name: std.ffi.CStr) -> u64 needs { Vk } { Vk.address(f.get, f.instance, name) }
+
+/// Looks every function up through the driver's `vkGetInstanceProcAddr`. Functions that belong to
+/// an extension the driver lacks get the address 0.
+pub fn Calls.load(get: u64, instance: u64) -> Calls needs { Vk } {
+    let f = Finder { get, instance }
+    Calls {
+        destroy_instance: f.find(c"vkDestroyInstance")
+        list_cards: f.find(c"vkEnumeratePhysicalDevices")
+        card_properties: f.find(c"vkGetPhysicalDeviceProperties")
+        card_features: f.find(c"vkGetPhysicalDeviceFeatures")
+        card_memory: f.find(c"vkGetPhysicalDeviceMemoryProperties")
+        card_families: f.find(c"vkGetPhysicalDeviceQueueFamilyProperties")
+        card_extensions: f.find(c"vkEnumerateDeviceExtensionProperties")
+        create_device: f.find(c"vkCreateDevice")
+        destroy_device: f.find(c"vkDestroyDevice")
+        surface_support: f.find(c"vkGetPhysicalDeviceSurfaceSupportKHR")
+        surface_state: f.find(c"vkGetPhysicalDeviceSurfaceCapabilitiesKHR")
+        surface_formats: f.find(c"vkGetPhysicalDeviceSurfaceFormatsKHR")
+        destroy_surface: f.find(c"vkDestroySurfaceKHR")
+        get_queue: f.find(c"vkGetDeviceQueue")
+        wait_idle: f.find(c"vkDeviceWaitIdle")
+        create_swapchain: f.find(c"vkCreateSwapchainKHR")
+        destroy_swapchain: f.find(c"vkDestroySwapchainKHR")
+        swapchain_images: f.find(c"vkGetSwapchainImagesKHR")
+        acquire: f.find(c"vkAcquireNextImageKHR")
+        present: f.find(c"vkQueuePresentKHR")
+        allocate_memory: f.find(c"vkAllocateMemory")
+        free_memory: f.find(c"vkFreeMemory")
+        map_memory: f.find(c"vkMapMemory")
+        create_buffer: f.find(c"vkCreateBuffer")
+        destroy_buffer: f.find(c"vkDestroyBuffer")
+        buffer_needs: f.find(c"vkGetBufferMemoryRequirements")
+        bind_buffer: f.find(c"vkBindBufferMemory")
+        create_image: f.find(c"vkCreateImage")
+        destroy_image: f.find(c"vkDestroyImage")
+        image_needs: f.find(c"vkGetImageMemoryRequirements")
+        bind_image: f.find(c"vkBindImageMemory")
+        create_view: f.find(c"vkCreateImageView")
+        destroy_view: f.find(c"vkDestroyImageView")
+        create_sampler: f.find(c"vkCreateSampler")
+        destroy_sampler: f.find(c"vkDestroySampler")
+        create_shader: f.find(c"vkCreateShaderModule")
+        destroy_shader: f.find(c"vkDestroyShaderModule")
+        create_set_layout: f.find(c"vkCreateDescriptorSetLayout")
+        destroy_set_layout: f.find(c"vkDestroyDescriptorSetLayout")
+        create_set_pool: f.find(c"vkCreateDescriptorPool")
+        destroy_set_pool: f.find(c"vkDestroyDescriptorPool")
+        allocate_sets: f.find(c"vkAllocateDescriptorSets")
+        free_sets: f.find(c"vkFreeDescriptorSets")
+        update_sets: f.find(c"vkUpdateDescriptorSets")
+        create_pipeline_layout: f.find(c"vkCreatePipelineLayout")
+        destroy_pipeline_layout: f.find(c"vkDestroyPipelineLayout")
+        create_pipelines: f.find(c"vkCreateGraphicsPipelines")
+        destroy_pipeline: f.find(c"vkDestroyPipeline")
+        create_render_pass: f.find(c"vkCreateRenderPass")
+        destroy_render_pass: f.find(c"vkDestroyRenderPass")
+        create_framebuffer: f.find(c"vkCreateFramebuffer")
+        destroy_framebuffer: f.find(c"vkDestroyFramebuffer")
+        create_command_pool: f.find(c"vkCreateCommandPool")
+        destroy_command_pool: f.find(c"vkDestroyCommandPool")
+        reset_command_pool: f.find(c"vkResetCommandPool")
+        allocate_commands: f.find(c"vkAllocateCommandBuffers")
+        begin_commands: f.find(c"vkBeginCommandBuffer")
+        end_commands: f.find(c"vkEndCommandBuffer")
+        submit: f.find(c"vkQueueSubmit")
+        create_fence: f.find(c"vkCreateFence")
+        destroy_fence: f.find(c"vkDestroyFence")
+        wait_fences: f.find(c"vkWaitForFences")
+        reset_fences: f.find(c"vkResetFences")
+        create_semaphore: f.find(c"vkCreateSemaphore")
+        destroy_semaphore: f.find(c"vkDestroySemaphore")
+        begin_pass: f.find(c"vkCmdBeginRenderPass")
+        end_pass: f.find(c"vkCmdEndRenderPass")
+        use_pipeline: f.find(c"vkCmdBindPipeline")
+        use_sets: f.find(c"vkCmdBindDescriptorSets")
+        use_vertices: f.find(c"vkCmdBindVertexBuffers")
+        use_indices: f.find(c"vkCmdBindIndexBuffer")
+        set_viewport: f.find(c"vkCmdSetViewport")
+        set_scissor: f.find(c"vkCmdSetScissor")
+        draw: f.find(c"vkCmdDraw")
+        draw_indexed: f.find(c"vkCmdDrawIndexed")
+        copy_buffer: f.find(c"vkCmdCopyBuffer")
+        copy_to_image: f.find(c"vkCmdCopyBufferToImage")
+        copy_from_image: f.find(c"vkCmdCopyImageToBuffer")
+        clear_color: f.find(c"vkCmdClearColorImage")
+        barrier: f.find(c"vkCmdPipelineBarrier")
+    }
+}
+
+// Structures the functions read, in the order of the Vulkan headers.
+
+@repr(C) @derive(Copy) pub struct AppInfo { kind: u32 = 0, next: u64 = 0, app_name: u64 = 0, app_version: u32 = 1, engine_name: u64 = 0, engine_version: u32 = 1, api: u32 }
+@repr(C) @derive(Copy) pub struct InstanceInfo { kind: u32 = 1, next: u64 = 0, flags: u32, app: u64, layer_count: u32 = 0, layers: u64 = 0, extension_count: u32, extensions: u64 }
+@repr(C) @derive(Copy) pub struct QueueInfo { kind: u32 = 2, next: u64 = 0, flags: u32 = 0, family: u32, count: u32 = 1, priorities: u64 }
+@repr(C) @derive(Copy) pub struct DeviceInfo { kind: u32 = 3, next: u64 = 0, flags: u32 = 0, queue_count: u32 = 1, queues: u64, layer_count: u32 = 0, layers: u64 = 0, extension_count: u32, extensions: u64, features: u64 }
+@repr(C) @derive(Copy) pub struct SubmitInfo { kind: u32 = 4, next: u64 = 0, wait_count: u32, waits: u64, wait_stages: u64, command_count: u32 = 1, commands: u64, signal_count: u32, signals: u64 }
+@repr(C) @derive(Copy) pub struct MemoryInfo { kind: u32 = 5, next: u64 = 0, size: u64, memory_type: u32 }
+@repr(C) @derive(Copy) pub struct FenceInfo { kind: u32 = 8, next: u64 = 0, flags: u32 }
+@repr(C) @derive(Copy) pub struct SemaphoreInfo { kind: u32 = 9, next: u64 = 0, flags: u32 = 0 }
+@repr(C) @derive(Copy) pub struct BufferInfo { kind: u32 = 12, next: u64 = 0, flags: u32 = 0, size: u64, usage: u32, sharing: u32 = 0, family_count: u32 = 0, families: u64 = 0 }
+@repr(C) @derive(Copy) pub struct ImageInfo {
+    kind: u32 = 14, next: u64 = 0, flags: u32 = 0, dimensions: u32 = 1, format: u32, width: u32, height: u32, depth: u32 = 1
+    mips: u32 = 1, layers: u32 = 1, samples: u32 = 1, tiling: u32 = 0, usage: u32, sharing: u32 = 0, family_count: u32 = 0, families: u64 = 0, layout: u32 = 0
+}
+@repr(C) @derive(Copy) pub struct Range { aspect: u32, mip: u32 = 0, mips: u32 = 1, layer: u32 = 0, layers: u32 = 1 }
+@repr(C) @derive(Copy) pub struct ViewInfo { kind: u32 = 15, next: u64 = 0, flags: u32 = 0, image: u64, view_kind: u32, format: u32, r: u32 = 0, g: u32 = 0, b: u32 = 0, a: u32 = 0, range: Range }
+@repr(C) @derive(Copy) pub struct ShaderInfo { kind: u32 = 16, next: u64 = 0, flags: u32 = 0, size: u64, code: u64 }
+@repr(C) @derive(Copy) pub struct StageInfo { kind: u32 = 18, next: u64 = 0, flags: u32 = 0, stage: u32, shader: u64, name: u64, constants: u64 = 0 }
+@repr(C) @derive(Copy) pub struct VertexSlot { slot: u32, stride: u32, per_instance: u32 }
+@repr(C) @derive(Copy) pub struct VertexField { location: u32, slot: u32, format: u32, at: u32 }
+@repr(C) @derive(Copy) pub struct VertexInfo { kind: u32 = 19, next: u64 = 0, flags: u32 = 0, slot_count: u32, slots: u64, field_count: u32, fields: u64 }
+@repr(C) @derive(Copy) pub struct AssemblyInfo { kind: u32 = 20, next: u64 = 0, flags: u32 = 0, topology: u32, restart: u32 = 0 }
+@repr(C) @derive(Copy) pub struct AreaInfo { kind: u32 = 22, next: u64 = 0, flags: u32 = 0, viewport_count: u32 = 1, viewports: u64 = 0, scissor_count: u32 = 1, scissors: u64 = 0 }
+@repr(C) @derive(Copy) pub struct RasterInfo {
+    kind: u32 = 23, next: u64 = 0, flags: u32 = 0, clamp_depth: u32 = 0, discard: u32 = 0, polygon: u32 = 0, cull: u32, front: u32 = 0
+    bias: u32, bias_constant: f32, bias_clamp: f32 = 0.0, bias_slope: f32, line_width: f32 = 1.0
+}
+@repr(C) @derive(Copy) pub struct SampleInfo { kind: u32 = 24, next: u64 = 0, flags: u32 = 0, samples: u32, shading: u32 = 0, least: f32 = 0.0, mask: u64 = 0, alpha_to_coverage: u32 = 0, alpha_to_one: u32 = 0 }
+@repr(C) @derive(Copy) pub struct Stencil { fail: u32 = 0, pass: u32 = 0, depth_fail: u32 = 0, compare: u32 = 0, read: u32 = 0, write: u32 = 0, reference: u32 = 0 }
+@repr(C) @derive(Copy) pub struct DepthInfo {
+    kind: u32 = 25, next: u64 = 0, flags: u32 = 0, on: u32, write: u32, compare: u32, bounds: u32 = 0, stencil: u32 = 0
+    front: Stencil, back: Stencil, least: f32 = 0.0, most: f32 = 1.0
+}
+@repr(C) @derive(Copy) pub struct BlendTarget { on: u32, from: u32, to: u32, op: u32 = 0, from_alpha: u32, to_alpha: u32, alpha_op: u32 = 0, write: u32 = 15 }
+@repr(C) @derive(Copy) pub struct BlendInfo { kind: u32 = 26, next: u64 = 0, flags: u32 = 0, logic: u32 = 0, op: u32 = 0, count: u32, targets: u64, r: f32 = 0.0, g: f32 = 0.0, b: f32 = 0.0, a: f32 = 0.0 }
+@repr(C) @derive(Copy) pub struct DynamicInfo { kind: u32 = 27, next: u64 = 0, flags: u32 = 0, count: u32, states: u64 }
+@repr(C) @derive(Copy) pub struct PipelineInfo {
+    kind: u32 = 28, next: u64 = 0, flags: u32 = 0, stage_count: u32, stages: u64, vertex: u64, assembly: u64, tessellation: u64 = 0, area: u64
+    raster: u64, sample: u64, depth: u64, blend: u64, dynamic: u64, layout: u64, pass: u64, subpass: u32 = 0, base: u64 = 0, base_index: i32 = -1
+}
+@repr(C) @derive(Copy) pub struct PipelineLayoutInfo { kind: u32 = 30, next: u64 = 0, flags: u32 = 0, set_count: u32, sets: u64, constant_count: u32 = 0, constants: u64 = 0 }
+@repr(C) @derive(Copy) pub struct SamplerInfo {
+    kind: u32 = 31, next: u64 = 0, flags: u32 = 0, larger: u32, smaller: u32, mip: u32, u: u32, v: u32, w: u32, mip_bias: f32 = 0.0
+    anisotropic: u32, anisotropy: f32, compares: u32, compare: u32, least: f32 = 0.0, most: f32, border: u32 = 0, pixels: u32 = 0
+}
+@repr(C) @derive(Copy) pub struct SetSlot { binding: u32, kind: u32, count: u32 = 1, stages: u32, samplers: u64 = 0 }
+@repr(C) @derive(Copy) pub struct SetLayoutInfo { kind: u32 = 32, next: u64 = 0, flags: u32 = 0, count: u32, slots: u64 }
+@repr(C) @derive(Copy) pub struct PoolSize { kind: u32, count: u32 }
+@repr(C) @derive(Copy) pub struct SetPoolInfo { kind: u32 = 33, next: u64 = 0, flags: u32 = 1, sets: u32, size_count: u32, sizes: u64 }
+@repr(C) @derive(Copy) pub struct SetInfo { kind: u32 = 34, next: u64 = 0, pool: u64, count: u32 = 1, layouts: u64 }
+@repr(C) @derive(Copy) pub struct SetWrite { kind: u32 = 35, next: u64 = 0, set: u64, binding: u32, element: u32 = 0, count: u32 = 1, slot_kind: u32, image: u64 = 0, buffer: u64 = 0, texel: u64 = 0 }
+@repr(C) @derive(Copy) pub struct SetImage { sampler: u64 = 0, view: u64 = 0, layout: u32 = 0 }
+@repr(C) @derive(Copy) pub struct SetBuffer { buffer: u64, at: u64, size: u64 }
+@repr(C) @derive(Copy) pub struct FramebufferInfo { kind: u32 = 37, next: u64 = 0, flags: u32 = 0, pass: u64, count: u32, views: u64, width: u32, height: u32, layers: u32 = 1 }
+@repr(C) @derive(Copy) pub struct Attachment { flags: u32 = 0, format: u32, samples: u32, load: u32, store: u32, stencil_load: u32 = 2, stencil_store: u32 = 1, before: u32, after: u32 }
+@repr(C) @derive(Copy) pub struct AttachmentUse { index: u32, layout: u32 }
+@repr(C) @derive(Copy) pub struct Subpass { flags: u32 = 0, point: u32 = 0, input_count: u32 = 0, inputs: u64 = 0, color_count: u32, colors: u64, resolves: u64, depth: u64, preserve_count: u32 = 0, preserves: u64 = 0 }
+@repr(C) @derive(Copy) pub struct Dependency { from: u32, to: u32, from_stages: u32, to_stages: u32, from_access: u32, to_access: u32, flags: u32 = 0 }
+@repr(C) @derive(Copy) pub struct PassInfo { kind: u32 = 38, next: u64 = 0, flags: u32 = 0, attachment_count: u32, attachments: u64, subpass_count: u32 = 1, subpasses: u64, dependency_count: u32, dependencies: u64 }
+@repr(C) @derive(Copy) pub struct CommandPoolInfo { kind: u32 = 39, next: u64 = 0, flags: u32 = 0, family: u32 }
+@repr(C) @derive(Copy) pub struct CommandsInfo { kind: u32 = 40, next: u64 = 0, pool: u64, level: u32 = 0, count: u32 = 1 }
+@repr(C) @derive(Copy) pub struct BeginInfo { kind: u32 = 42, next: u64 = 0, flags: u32 = 1, inherits: u64 = 0 }
+@repr(C) @derive(Copy) pub struct PassBegin { kind: u32 = 43, next: u64 = 0, pass: u64, framebuffer: u64, x: i32 = 0, y: i32 = 0, width: u32, height: u32, clear_count: u32, clears: u64 }
+@repr(C) @derive(Copy) pub struct ImageBarrier {
+    kind: u32 = 45, next: u64 = 0, before: u32, after: u32, from: u32, to: u32, from_family: u32 = 0xffff_ffff, to_family: u32 = 0xffff_ffff, image: u64, range: Range
+}
+@repr(C) @derive(Copy) pub struct MemoryBarrier { kind: u32 = 46, next: u64 = 0, before: u32, after: u32 }
+@repr(C) @derive(Copy) pub struct Copy { from: u64, to: u64, size: u64 }
+@repr(C) @derive(Copy) pub struct ImageCopy {
+    from: u64, row: u32 = 0, rows: u32 = 0, aspect: u32, mip: u32 = 0, layer: u32 = 0, layers: u32 = 1, x: i32 = 0, y: i32 = 0, z: i32 = 0, width: u32, height: u32, depth: u32 = 1
+}
+@repr(C) @derive(Copy) pub struct Viewport { x: f32, y: f32, width: f32, height: f32, least: f32 = 0.0, most: f32 = 1.0 }
+@repr(C) @derive(Copy) pub struct Rect { x: i32, y: i32, width: u32, height: u32 }
+@repr(C) @derive(Copy) pub struct SwapchainInfo {
+    kind: u32 = 1000001000, next: u64 = 0, flags: u32 = 0, surface: u64, images: u32, format: u32, space: u32, width: u32, height: u32, layers: u32 = 1
+    usage: u32, sharing: u32 = 0, family_count: u32 = 0, families: u64 = 0, turn: u32, alpha: u32, mode: u32 = 2, clipped: u32 = 1, old: u64
+}
+@repr(C) @derive(Copy) pub struct PresentInfo { kind: u32 = 1000001001, next: u64 = 0, wait_count: u32 = 1, waits: u64, count: u32 = 1, swapchains: u64, images: u64, results: u64 = 0 }
+
+/// Room for the structures one command needs. It is used again for the next command.
+pub struct Scratch { priv base: u64, priv used: u64 = 0, priv size: u64 }
+
+pub fn Scratch.open(size: u64) -> Scratch needs { Vk } { Scratch { base: Vk.alloc(std.ffi.CSize.from_u64(size)), size } }
+pub fn Scratch.close(mut s: Scratch) needs { Vk } { Vk.release(s.base); s.base = 0; s.size = 0 }
+pub fn Scratch.clear(mut s: Scratch) { s.used = 0 }
+
+/// Room for `count` values. Returns its address, a multiple of 16.
+pub fn Scratch.room<T: std.Copy>(mut s: Scratch, count: u64) -> u64 {
+    let at = (s.used + 15) / 16 * 16
+    s.used = at + std.mem.size_of<T>() * count
+    // Every caller asks for a few small structures; more than the scratch holds is a mistake here.
+    assert s.used <= s.size
+    s.base + at
+}
+
+pub fn Scratch.put<T: std.Copy>(mut s: Scratch, value: T) -> u64 needs { std.Unsafe } {
+    let at = s.room<T>(1)
+    std.ffi.MutPtr.from_raw<T>(at).write(value)
+    at
+}
+
+pub fn Scratch.list<T: std.Copy>(mut s: Scratch, values: [T]) -> u64 needs { std.Unsafe } {
+    let at = s.room<T>(values.len())
+    let p = std.ffi.MutPtr.from_raw<T>(at)
+    for i in 0..values.len() { p.write_at(i, values[i]) }
+    at
+}
+
+/// Text that ends in a zero, as C wants it.
+pub fn Scratch.text(mut s: Scratch, value: str) -> u64 needs { std.Unsafe } {
+    let at = s.room<u8>(value.len() + 1)
+    let p = std.ffi.MutPtr.from_raw<u8>(at)
+    for i in 0..value.len() { p.write_at(i, value.byte(i)) }
+    p.write_at(value.len(), 0)
+    at
+}
+
+pub fn read_u32(address: u64, index: u64) -> u32 needs { std.Unsafe } { std.ffi.MutPtr.from_raw<u32>(address).read_at(index) }
+pub fn read_u64(address: u64, index: u64) -> u64 needs { std.Unsafe } { std.ffi.MutPtr.from_raw<u64>(address).read_at(index) }
+
+/// Text at an address, up to its zero or `most` bytes.
+pub fn read_text(address: u64, most: u64) -> str needs { std.Unsafe } {
+    let p = std.ffi.MutPtr.from_raw<u8>(address)
+    let out = std.bytes.Bytes.new()
+    for i in 0..most {
+        let b = p.read_at(i)
+        if b == 0 { break }
+        out.push_byte(b)
+    }
+    out.to_str() ?? "?"
+}

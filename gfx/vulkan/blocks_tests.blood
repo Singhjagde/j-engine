@@ -1,0 +1,31 @@
+namespace gfx.vulkan_tests
+
+priv fn one_block() -> gfx.vulkan.Blocks {
+    let b = gfx.vulkan.Blocks {}
+    b.add(7, 1000, 2, false, 0)
+    b
+}
+
+test "places start at the step the card asks for" {
+    let b = one_block()
+    assert b.take(2, false, 10, 1) == .Some(gfx.vulkan.Place { block: 0, at: 0, size: 10 })
+    assert b.take(2, false, 10, 256) == .Some(gfx.vulkan.Place { block: 0, at: 256, size: 10 })
+    // The gap before the second place is still used.
+    assert b.take(2, false, 100, 2) == .Some(gfx.vulkan.Place { block: 0, at: 10, size: 100 })
+}
+
+test "a place needs the right kind of memory" {
+    let b = one_block()
+    assert b.take(3, false, 10, 1).is_none()
+    assert b.take(2, true, 10, 1).is_none()
+    assert b.take(2, false, 1001, 1).is_none()
+}
+
+test "a block is free again after everything is given back in any order" {
+    let b = one_block()
+    let places: Vec<gfx.vulkan.Place> = []
+    for i in 0u64..10u64 { places.push(b.take(2, false, 30 + i, 16) ?? gfx.vulkan.Place { block: 9, at: 0, size: 0 }) }
+    let order: Vec<u64> = [3, 0, 9, 4, 1, 8, 2, 7, 5, 6]
+    for i in 0..order.len() { assert b.give(places[order[i]]) == (i == 9) }
+    assert b.take(2, false, 1000, 1).is_some()
+}

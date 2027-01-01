@@ -1,0 +1,80 @@
+/// Shares big blocks of card memory between many things, because drivers allow only a few thousand
+/// separate allocations.
+namespace gfx.vulkan
+
+const BLOCK: u64 = 33554432
+
+@derive(Copy, Eq, Show) pub struct Span { at: u64, size: u64 }
+
+/// Where a thing lies: `block` is an index into `Blocks.list`.
+@derive(Copy, Eq, Show) pub struct Place { block: u64, at: u64, size: u64 }
+
+pub struct Block {
+    memory: u64
+    size: u64
+    memory_type: u32
+    /// Pictures and buffers may not share a block: some cards need a gap between them.
+    pictures: bool
+    /// Address of the memory for the processor, or 0 when it cannot reach it.
+    address: u64
+    free: Vec<Span>
+}
+
+pub struct Blocks { list: Vec<Block> = [] }
+
+/// How big a new block for this must be.
+pub fn block_size(size: u64) -> u64 { if size > BLOCK / 2 { size } else { BLOCK } }
+
+/// Finds room in a block that fits, or `None` when a new block is needed.
+pub fn Blocks.take(mut b: Blocks, memory_type: u32, pictures: bool, size: u64, step: u64) -> Option<Place> {
+    for i in 0..b.list.len() {
+        if b.list[i].memory == 0 || b.list[i].memory_type != memory_type || b.list[i].pictures != pictures { continue }
+        if take_span(mut b.list[i].free, size, step) is .Some(at) { return .Some(Place { block: i, at, size }) }
+    }
+    .None
+}
+
+/// Adds a block that is completely free.
+pub fn Blocks.add(mut b: Blocks, memory: u64, size: u64, memory_type: u32, pictures: bool, address: u64) {
+    b.list.push(Block { memory, size, memory_type, pictures, address, free: [Span { at: 0, size }] })
+}
+
+/// Gives a place back. Returns true when its whole block is free again.
+pub fn Blocks.give(mut b: Blocks, p: Place) -> bool {
+    give_span(mut b.list[p.block].free, Span { at: p.at, size: p.size })
+    b.list[p.block].free[0].size == b.list[p.block].size
+}
+
+priv fn take_span(mut free: Vec<Span>, size: u64, step: u64) -> Option<u64> {
+    for i in 0..free.len() {
+        let s = free[i]
+        let at = (s.at + step - 1) / step * step
+        let end = s.at + s.size
+        if at + size > end { continue }
+        // What is left before and after the place stays free.
+        let after = Span { at: at + size, size: end - at - size }
+        free[i] = Span { at: s.at, size: at - s.at }
+        if free[i].size == 0 {
+            if after.size > 0 { free[i] = after } else { let _ = free.try_remove(i) }
+        } else if after.size > 0 {
+            let _ = try { free.insert(i + 1, after)? }
+        }
+        return .Some(at)
+    }
+    .None
+}
+
+priv fn give_span(mut free: Vec<Span>, s: Span) {
+    let i = 0u64
+    while i < free.len() && free[i].at < s.at { i += 1 }
+    let _ = try { free.insert(i, s)? }
+    // Join it with the free room right after and right before it.
+    if i + 1 < free.len() && s.at + s.size == free[i + 1].at {
+        free[i].size += free[i + 1].size
+        let _ = free.try_remove(i + 1)
+    }
+    if i > 0 && free[i - 1].at + free[i - 1].size == free[i].at {
+        free[i - 1].size += free[i].size
+        let _ = free.try_remove(i)
+    }
+}

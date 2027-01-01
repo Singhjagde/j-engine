@@ -1,0 +1,516 @@
+/// Carries out the commands of one frame.
+namespace gfx.vulkan
+
+/// Draws a frame. `width` and `height` are the window's size in pixels.
+pub fn Card.draw(mut c: Card, g: gfx.Gpu, width: u32, height: u32) needs { Vk, std.Unsafe } fails { Error } {
+    let slot = c.turn
+    let done = c.slots[slot].done
+    c.scratch.clear()
+    check("wait for the last frame", Vk.wait(c.calls.wait_fences, c.device, 1, c.scratch.put(done), 1, FOREVER))?
+    c.destroy_old(slot)
+    let shows = g.commands.any { x => if x is .Begin(p) { draws_to_screen(p) } else { false } }
+    let screen = shows && c.next_picture(width, height)?
+
+    c.scratch.clear()
+    check("start a frame", Vk.reset_pool(c.calls.reset_command_pool, c.device, c.slots[slot].pool, 0))?
+    let commands = c.slots[slot].commands
+    check("start a frame", Vk.begin(c.calls.begin_commands, commands, c.scratch.put(BeginInfo {})))?
+    c.load_staging(g.bytes)?
+    // Everything the last frame did ends before this one changes memory.
+    c.wait_between(commands, 0x10000, 0x18000, 0x1000, 0x1800)
+    let written: Vec<(u64, u64, u64)> = []
+    for x in g.commands { c.prepare(commands, x, g.bytes, mut written)? }
+    c.wait_between(commands, 0x1000, 0x1000, 0x10000, 0x18000)
+    let skip = false
+    let layout = 0u64
+    for x in g.commands {
+        if x is .Begin(p) { skip = !screen && draws_to_screen(p) }
+        if !skip { c.carry_out(commands, x, mut layout)? }
+    }
+    check("end a frame", Vk.finish(c.calls.end_commands, commands))?
+
+    c.scratch.clear()
+    check("send a frame", Vk.reset_fences(c.calls.reset_fences, c.device, 1, c.scratch.put(done)))?
+    let window = screen && c.screen.surface != 0
+    let flags = if window { 1u32 } else { 0 }
+    let finished = if window { c.screen.finished[c.screen.now.to_u64()] } else { 0 }
+    let info = c.scratch.put(SubmitInfo {
+        wait_count: flags, waits: c.scratch.put(c.slots[slot].ready), wait_stages: c.scratch.put(0x400u32)
+        commands: c.scratch.put(commands), signal_count: flags, signals: c.scratch.put(finished)
+    })
+    check("send a frame", Vk.submit(c.calls.submit, c.queue, 1, info, done))?
+    if window {
+        let shown = Vk.present(c.calls.present, c.queue, c.scratch.put(PresentInfo {
+            waits: c.scratch.put(finished), swapchains: c.scratch.put(c.screen.chain), images: c.scratch.put(c.screen.now)
+        }))
+        if shown == OUT_OF_DATE || shown == SUBOPTIMAL { c.screen.stale = true } else { check("show a frame", shown)? }
+    }
+    c.turn = (slot + 1) % FRAMES
+}
+
+priv fn draws_to_screen(p: gfx.Pass) -> bool {
+    if p.color is .Some(t) { t.texture.id == 0 || (t.resolve ?? gfx.Texture { id: 1 }).id == 0 } else { false }
+}
+
+/// Gets the picture the window shows next. Returns false when there is nothing to draw on.
+priv fn Card.next_picture(mut c: Card, width: u32, height: u32) -> bool needs { Vk, std.Unsafe } fails { Error } {
+    for _ in 0u64..3u64 {
+        if !c.fit_screen(width, height)? { return false }
+        if c.screen.surface == 0 { c.screen.now = 0; return true }
+        c.scratch.clear()
+        let out = c.scratch.put(0u32)
+        let got = Vk.acquire(c.calls.acquire, c.device, c.screen.chain, FOREVER, c.slots[c.turn].ready, 0, out)
+        if got == OUT_OF_DATE { c.screen.stale = true; continue }
+        check("get the window's next picture", got)?
+        c.screen.now = read_u32(out, 0)
+        return true
+    }
+    false
+}
+
+/// Copies the frame's bytes to where the card can read them.
+priv fn Card.load_staging(mut c: Card, bytes: Vec<u8>) needs { Vk, std.Unsafe } fails { Error } {
+    if bytes.is_empty() { return }
+    let slot = c.turn
+    if bytes.len() > c.slots[slot].staging_size {
+        let old = c.slots[slot].staging
+        if old.handle != 0 {
+            Vk.destroy(c.calls.destroy_buffer, c.device, old.handle, 0)
+            c.give_memory(old.place)
+        }
+        let size = std.num.max(bytes.len() * 3 / 2, 1048576)
+        c.slots[slot].staging = c.make_buffer(size, 1, 6)?
+        c.slots[slot].staging_size = size
+    }
+    let p = c.slots[slot].staging.place
+    let _ = Vk.copy_out(c.blocks.list[p.block].address + p.at, bytes)
+}
+
+/// Makes everything in `after` wait for everything in `before`.
+priv fn Card.wait_between(mut c: Card, commands: u64, before: u32, before_access: u32, after: u32, after_access: u32) needs { Vk, std.Unsafe } {
+    let b = c.scratch.put(MemoryBarrier { before: before_access, after: after_access })
+    Vk.barrier(c.calls.barrier, commands, before, after, 0, 1, b, 0, 0, 0, 0)
+}
+
+priv fn aspect(f: gfx.Format) -> u32 { if f == .Depth32 { 2 } else { 1 } }
+priv fn resting(f: gfx.Format) -> u32 { if f == .Depth32 { LAYOUT_DEPTH_READ } else { LAYOUT_READ } }
+
+priv fn Card.change_layout(mut c: Card, commands: u64, image: u64, range: Range, from: u32, to: u32) needs { Vk, std.Unsafe } {
+    let b = c.scratch.put(ImageBarrier { before: 0x18000, after: 0x18000, from, to, image, range })
+    Vk.barrier(c.calls.barrier, commands, 0x10000, 0x10000, 0, 0, 0, 0, 0, 1, b)
+}
+
+priv fn Card.keep(mut c: Card, id: u32, move thing: Thing) {
+    while c.things.len() <= id.to_u64() { c.things.push(.None) }
+    c.things[id.to_u64()] = move thing
+}
+
+priv fn Card.buffer(c: Card, id: u32) -> u64 { if c.things[id.to_u64()] is .Buffer { handle, .. } { handle } else { 0 } }
+
+/// Makes things and fills them; runs before the first pass.
+priv fn Card.prepare(mut c: Card, commands: u64, what: gfx.Command, bytes: Vec<u8>, mut written: Vec<(u64, u64, u64)>) needs { Vk, std.Unsafe } fails { Error } {
+    c.scratch.clear()
+    match what {
+        .MakeBuffer { buffer, kind, size } => {
+            let usage = match kind { .Vertex => 0x80u32, .Index => 0x40, .Uniform => 0x10, .Storage => 0x20 }
+            let m = c.make_buffer(size.to_u64(), usage + 2, 1)?
+            c.keep(buffer.id, .Buffer { handle: m.handle, place: m.place })
+        }
+        .MakeTexture { texture, info } => c.make_texture(commands, texture.id, info)?
+        .MakeSampler { sampler, info } => {
+            let on = fn_flag(info.smooth)
+            let turn = if info.repeat { 0u32 } else { 2 }
+            let handle = c.make("make a sampler", c.calls.create_sampler, c.scratch.put(SamplerInfo {
+                larger: on, smaller: on, mip: on, u: turn, v: turn, w: turn
+                anisotropic: fn_flag(c.anisotropy && info.anisotropy > 1), anisotropy: std.f32.clamp(info.anisotropy.to_f32(), 1.0, 16.0)
+                compares: fn_flag(info.compare), compare: 3, most: if info.mips { 1000.0 } else { 0.25 }
+            }))?
+            c.keep(sampler.id, .Sampler { handle })
+        }
+        .MakeShader { shader, from, size } => {
+            let slot = c.slots[c.turn].staging.place
+            let code = c.blocks.list[slot.block].address + slot.at + from.to_u64()
+            let handle = c.make("read a shader", c.calls.create_shader, c.scratch.put(ShaderInfo { size: size.to_u64(), code }))?
+            c.keep(shader.id, .Shader { handle })
+        }
+        .MakeLayout { layout, slots } => {
+            let list = [SetSlot { binding: i.to_u32(), kind: slot_kind(slots[i].kind), stages: fn_flag(slots[i].vertex) + 16 * fn_flag(slots[i].fragment) } for i in 0..slots.len()]
+            let handle = c.make("make a layout", c.calls.create_set_layout, c.scratch.put(SetLayoutInfo { count: slots.len().to_u32(), slots: c.scratch.list(list) }))?
+            c.keep(layout.id, .Layout { handle, slots: slots.clone() })
+        }
+        .MakeGroup { group, layout, binds } => c.make_group(group.id, layout.id, binds)?
+        .MakePipeline { pipeline, info } => c.make_pipeline(pipeline.id, info.view())?
+        .Write { buffer, at, from, size } => {
+            let to = c.buffer(buffer.id)
+            let (a, b) = (at.to_u64(), at.to_u64() + size.to_u64())
+            // Copies to the same bytes must stay in order.
+            if written.any({ w => w.0 == to && w.1 < b && a < w.2 }) {
+                c.wait_between(commands, 0x1000, 0x1000, 0x1000, 0x1000)
+                written.clear()
+            }
+            written.push((to, a, b))
+            let area = c.scratch.put(Copy { from: from.to_u64(), to: a, size: size.to_u64() })
+            Vk.copy_buffer(c.calls.copy_buffer, commands, c.slots[c.turn].staging.handle, to, 1, area)
+        }
+        .Paint { texture, mip, layer, x, y, width, height, from, .. } => {
+            let .Texture { image, info, .. } = c.things[texture.id.to_u64()] else { return }
+            let image = image
+            let range = Range { aspect: aspect(info.format), mip, layer }
+            c.change_layout(commands, image, range, LAYOUT_READ, LAYOUT_COPY_TO)
+            let area = c.scratch.put(ImageCopy { from: from.to_u64(), aspect: range.aspect, mip, layer, x: x.to_i32(), y: y.to_i32(), width, height })
+            Vk.copy_to_image(c.calls.copy_to_image, commands, c.slots[c.turn].staging.handle, image, LAYOUT_COPY_TO, 1, area)
+            c.change_layout(commands, image, range, LAYOUT_COPY_TO, LAYOUT_READ)
+        }
+        _ => ()
+    }
+}
+
+priv fn fn_flag(b: bool) -> u32 { if b { 1 } else { 0 } }
+
+priv fn slot_kind(k: gfx.SlotKind) -> u32 {
+    match k { .Uniform => 6, .UniformOffset => 8, .Storage => 7, .Sampler | .CompareSampler => 0, _ => 2 }
+}
+
+priv fn Card.make_texture(mut c: Card, commands: u64, id: u32, info: gfx.TextureInfo) needs { Vk, std.Unsafe } fails { Error } {
+    let depth = info.format == .Depth32
+    let target = if !info.target { 0u32 } else if depth { 0x20 } else { 0x10 }
+    let m = c.make_image(ImageInfo {
+        flags: if info.cube { 16 } else { 0 }, format: vk_format(info.format), width: info.width, height: info.height
+        mips: info.mips, layers: info.layers, samples: info.samples, usage: 7 + target
+    })?
+    let all = Range { aspect: aspect(info.format), mips: info.mips, layers: info.layers }
+    if depth {
+        c.change_layout(commands, m.handle, all, 0, LAYOUT_DEPTH_READ)
+    } else {
+        // New textures are black and clear, as in the browser.
+        c.change_layout(commands, m.handle, all, 0, LAYOUT_COPY_TO)
+        Vk.clear_image(c.calls.clear_color, commands, m.handle, LAYOUT_COPY_TO, c.scratch.list([0u32, 0, 0, 0]), 1, c.scratch.put(all))
+        c.change_layout(commands, m.handle, all, LAYOUT_COPY_TO, LAYOUT_READ)
+    }
+    c.keep(id, .Texture { image: m.handle, place: m.place, info })
+}
+
+/// A way to look at a texture: kind 1 is one flat layer, 3 a cube, 5 all layers. `mip` 99 means all sizes.
+priv fn Card.view(mut c: Card, id: u32, kind: u32, mip: u32, layer: u32) -> u64 needs { Vk, std.Unsafe } fails { Error } {
+    if id == 0 { return c.screen.views[c.screen.now.to_u64()] }
+    for v in c.views { if v.texture == id && v.kind == kind && v.mip == mip && v.layer == layer { return v.handle } }
+    let .Texture { image, info, .. } = c.things[id.to_u64()] else { return 0 }
+    let all = mip == 99
+    let range = Range {
+        aspect: aspect(info.format), mip: if all { 0 } else { mip }, mips: if all { info.mips } else { 1 }
+        layer, layers: if kind == 1 { 1 } else { info.layers }
+    }
+    let request = ViewInfo { image, view_kind: kind, format: vk_format(info.format), range }
+    let handle = c.make("look at a picture", c.calls.create_view, c.scratch.put(request))?
+    c.views.push(View { texture: id, kind, mip, layer, handle })
+    handle
+}
+
+priv fn Card.make_group(mut c: Card, id: u32, layout: u32, binds: Vec<gfx.Bind>) needs { Vk, std.Unsafe } fails { Error } {
+    let .Layout { handle, slots } = c.things[layout.to_u64()].clone() else { return }
+    let layouts = c.scratch.put(handle)
+    let out = c.scratch.put(0u64)
+    let pool = 0u64
+    for p in c.set_pools {
+        if Vk.allocate(c.calls.allocate_sets, c.device, c.scratch.put(SetInfo { pool: p, layouts }), out) == 0 { pool = p; break }
+    }
+    if pool == 0 {
+        let sizes = [PoolSize { kind, count: 512 } for kind in [0u32, 2, 6, 7, 8]]
+        pool = c.make("make room for groups", c.calls.create_set_pool, c.scratch.put(SetPoolInfo { sets: 256, size_count: 5, sizes: c.scratch.list(sizes) }))?
+        c.set_pools.push(pool)
+        check("make a group", Vk.allocate(c.calls.allocate_sets, c.device, c.scratch.put(SetInfo { pool, layouts }), out))?
+    }
+    let set = read_u64(out, 0)
+    let writes: Vec<SetWrite> = []
+    for i in 0..binds.len() {
+        let w = SetWrite { set, binding: i.to_u32(), slot_kind: slot_kind(slots[i].kind) }
+        match binds[i] {
+            .Buffer { buffer, at, size } => { w.buffer = c.scratch.put(SetBuffer { buffer: c.buffer(buffer.id), at: at.to_u64(), size: size.to_u64() }) }
+            .Texture(t) => {
+                let kind = match slots[i].kind { .Cube => 3u32, .TextureArray | .DepthArray => 5, _ => 1 }
+                let depth = slots[i].kind is .Depth | .DepthArray
+                w.image = c.scratch.put(SetImage { view: c.view(t.id, kind, 99, 0)?, layout: if depth { LAYOUT_DEPTH_READ } else { LAYOUT_READ } })
+            }
+            .Sampler(s) => {
+                let sampler = if c.things[s.id.to_u64()] is .Sampler { handle } { handle } else { 0 }
+                w.image = c.scratch.put(SetImage { sampler })
+            }
+        }
+        writes.push(w)
+    }
+    Vk.update_sets(c.calls.update_sets, c.device, writes.len().to_u32(), c.scratch.list(writes), 0, 0)
+    c.keep(id, .Group { pool, set })
+}
+
+/// The kind of pass a frame needs, made once for each kind.
+priv fn Card.pass(mut c: Card, key: PassKey) -> u64 needs { Vk, std.Unsafe } fails { Error } {
+    for p in c.passes { if p.key == key { return p.handle } }
+    let screen = if c.screen.surface == 0 { LAYOUT_COPY_FROM } else { LAYOUT_PRESENT }
+    let attachments: Vec<Attachment> = []
+    let rest = if key.screen { screen } else { LAYOUT_READ }
+    if key.color != 0 {
+        attachments.push(Attachment {
+            format: key.color, samples: key.samples, load: if key.keep { 0 } else { 1 }, store: if key.resolve { 1 } else { 0 }
+            before: if !key.keep { 0 } else if key.resolve { LAYOUT_READ } else { rest }, after: if key.resolve { LAYOUT_READ } else { rest }
+        })
+    }
+    let depth_at = attachments.len().to_u32()
+    if key.depth != 0 {
+        attachments.push(Attachment {
+            format: key.depth, samples: key.samples, load: if key.keep_depth { 0 } else { 1 }, store: 0
+            before: if key.keep_depth { LAYOUT_DEPTH_READ } else { 0 }, after: LAYOUT_DEPTH_READ
+        })
+    }
+    let resolve_at = attachments.len().to_u32()
+    if key.resolve { attachments.push(Attachment { format: key.color, samples: 1, load: 2, store: 0, before: 0, after: rest }) }
+    let subpass = Subpass {
+        color_count: fn_flag(key.color != 0), colors: c.scratch.put(AttachmentUse { index: 0, layout: 2 })
+        resolves: if key.resolve { c.scratch.put(AttachmentUse { index: resolve_at, layout: 2 }) } else { 0 }
+        depth: if key.depth != 0 { c.scratch.put(AttachmentUse { index: depth_at, layout: 3 }) } else { 0 }
+    }
+    // Wait for whoever read or drew these pictures before, and make later passes wait for this one.
+    let around = [
+        Dependency { from: 0xffff_ffff, to: 0, from_stages: 0x1788, to_stages: 0x700, from_access: 0x520, to_access: 0x780 },
+        Dependency { from: 0, to: 0xffff_ffff, from_stages: 0x700, to_stages: 0x1788, from_access: 0x500, to_access: 0xfa0 },
+    ]
+    let handle = c.make("make a pass", c.calls.create_render_pass, c.scratch.put(PassInfo {
+        attachment_count: attachments.len().to_u32(), attachments: c.scratch.list(attachments), subpasses: c.scratch.put(subpass)
+        dependency_count: 2, dependencies: c.scratch.list(around)
+    }))?
+    c.passes.push(MadePass { key, handle })
+    handle
+}
+
+priv fn field_format(k: gfx.FieldKind) -> u32 {
+    match k { .F32 => 100, .F32x2 => 103, .F32x3 => 106, .F32x4 => 109, .Color => 37, .U32 => 98, .U16x4 => 95 }
+}
+
+priv fn compare_op(x: gfx.Compare) -> u32 {
+    match x { .Less => 1, .Equal => 2, .LessEqual => 3, .Greater => 4, .GreaterEqual => 6, .Always => 7 }
+}
+
+priv fn Card.make_pipeline(mut c: Card, id: u32, p: gfx.PipelineInfo) needs { Vk, std.Unsafe } fails { Error } {
+    let layouts: Vec<u64> = []
+    for l in p.layouts { if c.things[l.id.to_u64()] is .Layout { handle, .. } { layouts.push(handle) } }
+    let layout = c.make("make a pipeline's layout", c.calls.create_pipeline_layout, c.scratch.put(PipelineLayoutInfo { set_count: layouts.len().to_u32(), sets: c.scratch.list(layouts) }))?
+    let color = vk_format(p.color)
+    let depth = vk_format(p.depth)
+    let pass = c.pass(PassKey { color, depth, samples: p.samples })?
+    let shader = if c.things[p.shader.id.to_u64()] is .Shader { handle } { handle } else { 0 }
+    let stages: Vec<StageInfo> = [StageInfo { stage: 1, shader, name: c.scratch.text(p.vertex) }]
+    if p.fragment.len() > 0 { stages.push(StageInfo { stage: 16, shader, name: c.scratch.text(p.fragment) }) }
+    let slots: Vec<VertexSlot> = []
+    let fields: Vec<VertexField> = []
+    for i in 0..p.buffers.len() {
+        slots.push(VertexSlot { slot: i.to_u32(), stride: p.buffers[i].stride, per_instance: fn_flag(p.buffers[i].per_instance) })
+        for f in p.buffers[i].fields { fields.push(VertexField { location: fields.len().to_u32(), slot: i.to_u32(), format: field_format(f.kind), at: f.at }) }
+    }
+    let blend = match p.blend {
+        .Opaque => BlendTarget { on: 0, from: 1, to: 0, from_alpha: 1, to_alpha: 0 }
+        .Over => BlendTarget { on: 1, from: 1, to: 7, from_alpha: 1, to_alpha: 7 }
+        .Add => BlendTarget { on: 1, from: 1, to: 1, from_alpha: 1, to_alpha: 1 }
+    }
+    let info = c.scratch.put(PipelineInfo {
+        stage_count: stages.len().to_u32(), stages: c.scratch.list(stages)
+        vertex: c.scratch.put(VertexInfo { slot_count: slots.len().to_u32(), slots: c.scratch.list(slots), field_count: fields.len().to_u32(), fields: c.scratch.list(fields) })
+        assembly: c.scratch.put(AssemblyInfo { topology: match p.topology { .Triangles => 3, .TriangleStrip => 4, .Lines => 1 } })
+        area: c.scratch.put(AreaInfo {})
+        raster: c.scratch.put(RasterInfo {
+            cull: match p.cull { .None => 0, .Front => 1, .Back => 2 }
+            bias: fn_flag(p.depth_bias != 0 || p.depth_bias_slope != 0.0), bias_constant: p.depth_bias.to_f32(), bias_slope: p.depth_bias_slope
+        })
+        sample: c.scratch.put(SampleInfo { samples: p.samples })
+        depth: c.scratch.put(DepthInfo { on: fn_flag(depth != 0), write: fn_flag(depth != 0 && p.depth_write), compare: compare_op(p.depth_test), front: Stencil {}, back: Stencil {} })
+        blend: c.scratch.put(BlendInfo { count: fn_flag(color != 0), targets: c.scratch.put(blend) })
+        dynamic: c.scratch.put(DynamicInfo { count: 2, states: c.scratch.list([0u32, 1]) })
+        layout, pass
+    })
+    let out = c.scratch.room<u64>(1)
+    check("make a pipeline", Vk.create_pipelines(c.calls.create_pipelines, c.device, 0, 1, info, 0, out))?
+    c.keep(id, .Pipeline { handle: read_u64(out, 0), layout })
+}
+
+/// Draws; runs after everything is prepared.
+priv fn Card.carry_out(mut c: Card, commands: u64, what: gfx.Command, mut layout: u64) needs { Vk, std.Unsafe } fails { Error } {
+    c.scratch.clear()
+    match what {
+        .Begin(p) => c.begin(commands, p)?
+        .End => Vk.end_pass(c.calls.end_pass, commands)
+        .UsePipeline(p) => {
+            let .Pipeline { handle, layout: its } = c.things[p.id.to_u64()] else { return }
+            layout = its
+            Vk.use_pipeline(c.calls.use_pipeline, commands, 0, handle)
+        }
+        .UseGroup { index, group, offset } => {
+            let .Group { set, .. } = c.things[group.id.to_u64()] else { return }
+            let set = c.scratch.put(set)
+            Vk.use_sets(c.calls.use_sets, commands, 0, layout, index, 1, set, fn_flag(offset.is_some()), c.scratch.put(offset ?? 0))
+        }
+        .UseVertices { slot, buffer, at } => Vk.use_vertices(c.calls.use_vertices, commands, slot, 1, c.scratch.put(c.buffer(buffer.id)), c.scratch.put(at.to_u64()))
+        .UseIndices { buffer, at } => Vk.use_indices(c.calls.use_indices, commands, c.buffer(buffer.id), at.to_u64(), 1)
+        .Viewport { x, y, width, height } => Vk.set_area(c.calls.set_viewport, commands, 0, 1, c.scratch.put(Viewport { x, y, width, height }))
+        .Clip { x, y, width, height } => Vk.set_area(c.calls.set_scissor, commands, 0, 1, c.scratch.put(Rect { x: x.to_i32(), y: y.to_i32(), width, height }))
+        .Draw { vertices, instances, first_vertex, first_instance } => Vk.draw(c.calls.draw, commands, vertices, instances, first_vertex, first_instance)
+        .DrawIndexed { indices, instances, first_index, base_vertex, first_instance } => Vk.draw_indexed(c.calls.draw_indexed, commands, indices, instances, first_index, base_vertex, first_instance)
+        .Free { id } => c.free_thing(id)
+        _ => ()
+    }
+}
+
+priv fn Card.begin(mut c: Card, commands: u64, p: gfx.Pass) needs { Vk, std.Unsafe } fails { Error } {
+    let key = PassKey {}
+    let views: [u64; 3] = [0, 0, 0]
+    let count = 0u64
+    let width = 0u32
+    let height = 0u32
+    let clears: Vec<[f32; 4]> = []
+    if p.color is .Some(t) {
+        let (w, h, format, samples) = c.size_of(t.texture.id, t.mip)
+        width = w
+        height = h
+        key = PassKey { color: format, samples, resolve: t.resolve.is_some(), keep: t.clear.is_none(), screen: draws_to_screen(p) }
+        views[0] = c.view(t.texture.id, 1, t.mip, t.layer)?
+        count = 1
+        let clear = t.clear ?? gfx.Color {}
+        clears.push([clear.r, clear.g, clear.b, clear.a])
+    }
+    if p.depth is .Some(d) {
+        let (w, h, format, samples) = c.size_of(d.texture.id, 0)
+        width = w
+        height = h
+        key.depth = format
+        key.samples = samples
+        key.keep_depth = d.clear.is_none()
+        views[count] = c.view(d.texture.id, 1, 0, d.layer)?
+        count += 1
+        clears.push([d.clear ?? 0.0, 0.0, 0.0, 0.0])
+    }
+    if p.color is .Some(t) { if t.resolve is .Some(to) { views[count] = c.view(to.id, 1, 0, 0)?; count += 1 } }
+    let pass = c.pass(key)?
+    let framebuffer = c.framebuffer(pass, views, count, width, height)?
+    Vk.begin_pass(c.calls.begin_pass, commands, c.scratch.put(PassBegin {
+        pass, framebuffer, width, height, clear_count: clears.len().to_u32(), clears: c.scratch.list(clears)
+    }), 0)
+    Vk.set_area(c.calls.set_viewport, commands, 0, 1, c.scratch.put(Viewport { x: 0.0, y: 0.0, width: width.to_f32(), height: height.to_f32() }))
+    Vk.set_area(c.calls.set_scissor, commands, 0, 1, c.scratch.put(Rect { x: 0, y: 0, width, height }))
+}
+
+/// Width, height, format and samples of what a pass draws into.
+priv fn Card.size_of(c: Card, id: u32, mip: u32) -> (u32, u32, u32, u32) {
+    if id == 0 { return (c.screen.width, c.screen.height, c.screen.format, 1) }
+    let .Texture { info, .. } = c.things[id.to_u64()] else { return (0, 0, 0, 1) }
+    (std.num.max(info.width >> mip, 1), std.num.max(info.height >> mip, 1), vk_format(info.format), info.samples)
+}
+
+priv fn Card.framebuffer(mut c: Card, pass: u64, views: [u64; 3], count: u64, width: u32, height: u32) -> u64 needs { Vk, std.Unsafe } fails { Error } {
+    for f in c.framebuffers { if f.pass == pass && f.views[0] == views[0] && f.views[1] == views[1] && f.views[2] == views[2] { return f.handle } }
+    let handle = c.make("make a drawing target", c.calls.create_framebuffer, c.scratch.put(FramebufferInfo { pass, count: count.to_u32(), views: c.scratch.list(views), width, height }))?
+    c.framebuffers.push(Framebuffer { pass, views, width, height, handle })
+    handle
+}
+
+/// Forgets the drawing targets that use a view: now, or when the card is done with this frame.
+fn Card.drop_framebuffers(mut c: Card, view: u64, now: bool) needs { Vk } {
+    let i = 0u64
+    while i < c.framebuffers.len() {
+        let f = c.framebuffers[i]
+        if f.views[0] != view && f.views[1] != view && f.views[2] != view { i += 1; continue }
+        if now { Vk.destroy(c.calls.destroy_framebuffer, c.device, f.handle, 0) } else { c.throw(.Handle { call: c.calls.destroy_framebuffer, handle: f.handle }) }
+        let _ = try { c.framebuffers.swap_remove(i)? }
+    }
+}
+
+priv fn Card.free_thing(mut c: Card, id: u32) needs { Vk } {
+    let thing = std.mem.replace(mut c.things[id.to_u64()], .None)
+    match thing {
+        .None => ()
+        .Buffer { handle, place } => { c.throw(.Handle { call: c.calls.destroy_buffer, handle }); c.throw(.Memory { place }) }
+        .Texture { image, place, .. } => {
+            let gone = [v.handle for v in c.views if v.texture == id]
+            c.views.retain { v => v.texture != id }
+            for view in gone {
+                c.drop_framebuffers(view, false)
+                c.throw(.Handle { call: c.calls.destroy_view, handle: view })
+            }
+            c.throw(.Handle { call: c.calls.destroy_image, handle: image })
+            c.throw(.Memory { place })
+        }
+        .Sampler { handle } => c.throw(.Handle { call: c.calls.destroy_sampler, handle })
+        .Shader { handle } => c.throw(.Handle { call: c.calls.destroy_shader, handle })
+        .Layout { handle, .. } => c.throw(.Handle { call: c.calls.destroy_set_layout, handle })
+        .Group { pool, set } => c.throw(.Set { pool, set })
+        .Pipeline { handle, layout } => {
+            c.throw(.Handle { call: c.calls.destroy_pipeline, handle })
+            c.throw(.Handle { call: c.calls.destroy_pipeline_layout, handle: layout })
+        }
+    }
+}
+
+/// The last frame as RGBA pixels, for a card opened without a window.
+pub fn Card.picture(mut c: Card) -> Vec<u8> needs { Vk, std.Unsafe } fails { Error } {
+    if c.screen.surface != 0 || c.screen.images.is_empty() { return [] }
+    c.pixels(c.screen.images[0], LAYOUT_COPY_FROM, c.screen.width, c.screen.height, c.screen.format)?
+}
+
+/// A texture with four bytes per pixel as RGBA pixels. Waits until every frame so far is drawn.
+pub fn Card.read(mut c: Card, texture: gfx.Texture) -> Vec<u8> needs { Vk, std.Unsafe } fails { Error } {
+    if texture.id.to_u64() >= c.things.len() { return [] }
+    if c.things[texture.id.to_u64()] is .Texture { image, info, .. } && info.format.size() == 4 && info.format != .Depth32 && info.samples == 1 {
+        return c.pixels(image, LAYOUT_READ, info.width, info.height, vk_format(info.format))?
+    }
+    []
+}
+
+/// Copies a picture off the card.
+priv fn Card.pixels(mut c: Card, image: u64, layout: u32, width: u32, height: u32, format: u32) -> Vec<u8> needs { Vk, std.Unsafe } fails { Error } {
+    let size = width.to_u64() * height.to_u64() * 4
+    if size == 0 { return [] }
+    check("wait for the card", Vk.finish(c.calls.wait_idle, c.device))?
+    c.scratch.clear()
+    let to = c.make_buffer(size, 2, 6)?
+    let slot = c.turn
+    let commands = c.slots[slot].commands
+    let all = Range { aspect: 1 }
+    check("read the picture", Vk.reset_pool(c.calls.reset_command_pool, c.device, c.slots[slot].pool, 0))?
+    check("read the picture", Vk.begin(c.calls.begin_commands, commands, c.scratch.put(BeginInfo {})))?
+    if layout != LAYOUT_COPY_FROM { c.change_layout(commands, image, all, layout, LAYOUT_COPY_FROM) }
+    let area = c.scratch.put(ImageCopy { from: 0, aspect: 1, width, height })
+    Vk.copy_from_image(c.calls.copy_from_image, commands, image, LAYOUT_COPY_FROM, to.handle, 1, area)
+    if layout != LAYOUT_COPY_FROM { c.change_layout(commands, image, all, LAYOUT_COPY_FROM, layout) }
+    c.wait_between(commands, 0x1000, 0x1000, 0x4000, 0x2000)
+    check("read the picture", Vk.finish(c.calls.end_commands, commands))?
+    check("read the picture", Vk.submit(c.calls.submit, c.queue, 1, c.scratch.put(SubmitInfo { wait_count: 0, waits: 0, wait_stages: 0, commands: c.scratch.put(commands), signal_count: 0, signals: 0 }), 0))?
+    check("read the picture", Vk.finish(c.calls.wait_idle, c.device))?
+    let out = Vec.zeroed_u8(size)
+    let room: Option<[u8]> = .Some(out.view_of_mut())
+    let _ = Vk.copy_in(mut room, c.blocks.list[to.place.block].address + to.place.at, std.ffi.CSize.from_u64(size))
+    Vk.destroy(c.calls.destroy_buffer, c.device, to.handle, 0)
+    c.give_memory(to.place)
+    if format == vk_format(.Bgra8) {
+        let i = 0u64
+        while i < size { let blue = out[i]; out[i] = out[i + 2]; out[i + 2] = blue; i += 4 }
+    }
+    out
+}
+
+/// Waits for the card and gives everything back.
+pub fn Card.close(mut c: Card) needs { Vk, std.Unsafe } {
+    let _ = Vk.finish(c.calls.wait_idle, c.device)
+    for id in 0..c.things.len() { c.free_thing(id.to_u32()) }
+    for i in 0..FRAMES { c.destroy_old(i) }
+    c.drop_screen(true)
+    for f in c.framebuffers { Vk.destroy(c.calls.destroy_framebuffer, c.device, f.handle, 0) }
+    for p in c.passes { Vk.destroy(c.calls.destroy_render_pass, c.device, p.handle, 0) }
+    for p in c.set_pools { Vk.destroy(c.calls.destroy_set_pool, c.device, p, 0) }
+    for s in c.slots {
+        Vk.destroy(c.calls.destroy_buffer, c.device, s.staging.handle, 0)
+        Vk.destroy(c.calls.destroy_fence, c.device, s.done, 0)
+        Vk.destroy(c.calls.destroy_semaphore, c.device, s.ready, 0)
+        Vk.destroy(c.calls.destroy_command_pool, c.device, s.pool, 0)
+    }
+    for b in c.blocks.list { if b.memory != 0 { Vk.destroy(c.calls.free_memory, c.device, b.memory, 0) } }
+    Vk.destroy_top(c.calls.destroy_device, c.device, 0)
+    if c.screen.surface != 0 { Vk.destroy(c.calls.destroy_surface, c.start.handle, c.screen.surface, 0) }
+    Vk.destroy_top(c.calls.destroy_instance, c.start.handle, 0)
+    c.scratch.close()
+}

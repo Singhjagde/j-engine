@@ -1,0 +1,167 @@
+/// Windows, keyboard, mouse and clipboard on computers. Numbers for keys and settings are GLFW's own.
+namespace glfw
+
+/// Something that happened in a window. Keys and buttons send `action` 0 up, 1 down, 2 repeated.
+/// `mods` adds up 1 Shift, 2 Control, 4 Alt and 8 for the Windows or Command key.
+@derive(Copy, Eq, Show)
+pub enum Event {
+    Key { key: i32, code: i32, action: i32, mods: i32 }
+    Text(u32)
+    Button { button: i32, action: i32, mods: i32 }
+    Move { x: f64, y: f64 }
+    Leave
+    Scroll { x: f64, y: f64 }
+    Focus(bool)
+    /// The window needs to be drawn again.
+    Refresh
+}
+
+/// The shape of a C function that GLFW calls. GLFW checks nothing, so each `set_` function below
+/// must get the callback written for it.
+@repr(C) @derive(Copy) pub struct Callback { priv tag: u8 }
+
+pub extern service Glfw {
+    fn init() -> i32 = "glfwInit"
+    fn init_hint(name: i32, value: i32) = "glfwInitHint"
+    fn terminate() = "glfwTerminate"
+    fn error(mut text: u64) -> i32 = "glfwGetError"
+    fn hint(name: i32, value: i32) = "glfwWindowHint"
+    fn create(width: i32, height: i32, title: std.ffi.CStr, monitor: u64, share: u64) -> u64 = "glfwCreateWindow"
+    fn destroy(window: u64) = "glfwDestroyWindow"
+    fn show(window: u64) = "glfwShowWindow"
+    fn maximize(window: u64) = "glfwMaximizeWindow"
+    fn restore(window: u64) = "glfwRestoreWindow"
+    fn set_title(window: u64, title: std.ffi.CStr) = "glfwSetWindowTitle"
+    fn set_icon(window: u64, count: i32, pictures: u64) = "glfwSetWindowIcon"
+    fn set_size(window: u64, width: i32, height: i32) = "glfwSetWindowSize"
+    fn place(window: u64, mut x: i32, mut y: i32) = "glfwGetWindowPos"
+    fn set_place(window: u64, x: i32, y: i32) = "glfwSetWindowPos"
+    fn set_least_size(window: u64, width: i32, height: i32, most_width: i32, most_height: i32) = "glfwSetWindowSizeLimits"
+    fn attribute(window: u64, name: i32) -> i32 = "glfwGetWindowAttrib"
+    fn poll() = "glfwPollEvents"
+    fn wait(seconds: f64) = "glfwWaitEventsTimeout"
+    fn closing(window: u64) -> i32 = "glfwWindowShouldClose"
+    fn set_closing(window: u64, on: i32) = "glfwSetWindowShouldClose"
+    fn size(window: u64, mut width: i32, mut height: i32) = "glfwGetWindowSize"
+    fn pixels(window: u64, mut width: i32, mut height: i32) = "glfwGetFramebufferSize"
+    fn scale(window: u64, mut x: f32, mut y: f32) = "glfwGetWindowContentScale"
+    fn screen() -> u64 = "glfwGetPrimaryMonitor"
+    fn list_screens(mut count: i32) -> u64 = "glfwGetMonitors"
+    fn screen_mode(monitor: u64) -> u64 = "glfwGetVideoMode"
+    /// Fills a screen, or with `monitor` 0 becomes a normal window again.
+    fn set_screen(window: u64, monitor: u64, x: i32, y: i32, width: i32, height: i32, rate: i32) = "glfwSetWindowMonitor"
+    /// The window's own number in Windows.
+    @target(os: "windows") fn windows_window(window: u64) -> u64 = "glfwGetWin32Window"
+    fn work_area(monitor: u64, mut x: i32, mut y: i32, mut width: i32, mut height: i32) = "glfwGetMonitorWorkarea"
+    /// Shows (0x34001) or locks (0x34003) the mouse pointer when `mode` is 0x33001.
+    fn set_mode(window: u64, mode: i32, value: i32) = "glfwSetInputMode"
+    fn make_cursor(shape: i32) -> u64 = "glfwCreateStandardCursor"
+    fn set_cursor(window: u64, cursor: u64) = "glfwSetCursor"
+    /// The text on the clipboard, valid until the next call.
+    fn clipboard(window: u64) -> Option<std.ffi.Ptr<u8>> = "glfwGetClipboardString"
+    fn set_clipboard(window: u64, text: std.ffi.CStr) = "glfwSetClipboardString"
+    /// The letter a key types with this keyboard's layout, or nothing.
+    fn key_name(key: i32, code: i32) -> Option<std.ffi.Ptr<u8>> = "glfwGetKeyName"
+
+    fn vulkan_supported() -> i32 = "glfwVulkanSupported"
+    fn needed_extensions(mut count: u32) -> u64 = "glfwGetRequiredInstanceExtensions"
+    fn proc_address(instance: u64, name: std.ffi.CStr) -> u64 = "glfwGetInstanceProcAddress"
+    fn surface(instance: u64, window: u64, allocator: u64, mut surface: u64) -> i32 = "glfwCreateWindowSurface"
+
+    fn set_user(window: u64, value: u64) = "glfwSetWindowUserPointer"
+    fn user(window: u64) -> u64 = "glfwGetWindowUserPointer"
+    fn set_on_key(window: u64, f: std.ffi.CFn<Callback>) -> u64 = "glfwSetKeyCallback"
+    fn set_on_text(window: u64, f: std.ffi.CFn<Callback>) -> u64 = "glfwSetCharCallback"
+    fn set_on_button(window: u64, f: std.ffi.CFn<Callback>) -> u64 = "glfwSetMouseButtonCallback"
+    fn set_on_move(window: u64, f: std.ffi.CFn<Callback>) -> u64 = "glfwSetCursorPosCallback"
+    fn set_on_enter(window: u64, f: std.ffi.CFn<Callback>) -> u64 = "glfwSetCursorEnterCallback"
+    fn set_on_scroll(window: u64, f: std.ffi.CFn<Callback>) -> u64 = "glfwSetScrollCallback"
+    fn set_on_focus(window: u64, f: std.ffi.CFn<Callback>) -> u64 = "glfwSetWindowFocusCallback"
+    fn set_on_refresh(window: u64, f: std.ffi.CFn<Callback>) -> u64 = "glfwSetWindowRefreshCallback"
+
+    @c_symbol("jengine_key") fn on_key_symbol() -> std.ffi.CFn<Callback>
+    @c_symbol("jengine_text") fn on_text_symbol() -> std.ffi.CFn<Callback>
+    @c_symbol("jengine_button") fn on_button_symbol() -> std.ffi.CFn<Callback>
+    @c_symbol("jengine_move") fn on_move_symbol() -> std.ffi.CFn<Callback>
+    @c_symbol("jengine_enter") fn on_enter_symbol() -> std.ffi.CFn<Callback>
+    @c_symbol("jengine_scroll") fn on_scroll_symbol() -> std.ffi.CFn<Callback>
+    @c_symbol("jengine_focus") fn on_focus_symbol() -> std.ffi.CFn<Callback>
+    @c_symbol("jengine_refresh") fn on_refresh_symbol() -> std.ffi.CFn<Callback>
+}
+
+/// What a window remembers for its program.
+@derive(std.Default) priv struct Inbox { events: Vec<Event> = [], owner: u64 = 0 }
+
+/// Starts collecting what happens in a window. Returns the queue for `take_events`.
+pub fn listen(window: u64) -> u64 needs { Glfw } {
+    let queue = std.hot.box_new<Inbox>(Inbox {})
+    Glfw.set_user(window, queue)
+    let _ = Glfw.set_on_key(window, Glfw.on_key_symbol())
+    let _ = Glfw.set_on_text(window, Glfw.on_text_symbol())
+    let _ = Glfw.set_on_button(window, Glfw.on_button_symbol())
+    let _ = Glfw.set_on_move(window, Glfw.on_move_symbol())
+    let _ = Glfw.set_on_enter(window, Glfw.on_enter_symbol())
+    let _ = Glfw.set_on_scroll(window, Glfw.on_scroll_symbol())
+    let _ = Glfw.set_on_focus(window, Glfw.on_focus_symbol())
+    let _ = Glfw.set_on_refresh(window, Glfw.on_refresh_symbol())
+    queue
+}
+
+/// Everything that happened since the last call, oldest first.
+pub fn take_events(queue: u64) -> Vec<Event> {
+    std.hot.try_with_box_mut<Inbox, Vec<Event>>(queue) { mut q => std.mem.take(mut q.events) } ?? []
+}
+
+/// A number that the program keeps with a window that listens, for its own callbacks.
+pub fn set_owner(window: u64, owner: u64) needs { Glfw } {
+    let _ = std.hot.try_with_box_mut<Inbox, ()>(Glfw.user(window)) { mut q => { q.owner = owner } }
+}
+pub fn owner(window: u64) -> u64 needs { Glfw } { std.hot.try_with_box_mut<Inbox, u64>(Glfw.user(window)) { mut q => q.owner } ?? 0 }
+
+/// Why the last call did not work, in GLFW's words, or nothing.
+pub fn trouble() -> str needs { Glfw, std.Unsafe } {
+    let text = 0u64
+    if Glfw.error(mut text) == 0 || text == 0 { "" } else { read_c(std.ffi.Ptr.from_raw<u8>(text)) }
+}
+
+/// Every screen of the computer, the main one first.
+pub fn screens() -> Vec<u64> needs { Glfw, std.Unsafe } {
+    let count = 0i32
+    let list = Glfw.list_screens(mut count)
+    if list == 0 { return [] }
+    let p = std.ffi.Ptr.from_raw<u64>(list)
+    [p.read_at(i.to_u64()) for i in 0..count]
+}
+
+/// The width and height of a screen in GLFW's own units.
+pub fn screen_size(monitor: u64) -> (i32, i32) needs { Glfw, std.Unsafe } {
+    let mode = if monitor == 0 { 0 } else { Glfw.screen_mode(monitor) }
+    if mode == 0 { return (0, 0) }
+    let p = std.ffi.Ptr.from_raw<i32>(mode)
+    (p.read_at(0), p.read_at(1))
+}
+
+pub fn clipboard_text(window: u64) -> str needs { Glfw, std.Unsafe } { if Glfw.clipboard(window) is .Some(p) { read_c(p) } else { "" } }
+
+/// What a key types on its own with this keyboard's layout, or nothing.
+pub fn name_of_key(key: i32, code: i32) -> str needs { Glfw, std.Unsafe } { if Glfw.key_name(key, code) is .Some(p) { read_c(p) } else { "" } }
+
+priv fn read_c(p: std.ffi.Ptr<u8>) -> str needs { std.Unsafe } {
+    let out = std.bytes.Bytes.new()
+    let i = 0u64
+    loop { let b = p.read_at(i); if b == 0 { break }; out.push_byte(b); i += 1; continue }
+    out.to_str() ?? ""
+}
+
+priv fn add(window: u64, e: Event) needs { Glfw } {
+    let _ = std.hot.try_with_box_mut<Inbox, ()>(Glfw.user(window)) { mut q => q.events.push(e) }
+}
+
+@c_fn("jengine_key") pub fn on_key(window: u64, key: i32, code: i32, action: i32, mods: i32) needs { Glfw } { add(window, .Key { key, code, action, mods }) }
+@c_fn("jengine_text") pub fn on_text(window: u64, letter: u32) needs { Glfw } { add(window, .Text(letter)) }
+@c_fn("jengine_button") pub fn on_button(window: u64, button: i32, action: i32, mods: i32) needs { Glfw } { add(window, .Button { button, action, mods }) }
+@c_fn("jengine_move") pub fn on_move(window: u64, x: f64, y: f64) needs { Glfw } { add(window, .Move { x, y }) }
+@c_fn("jengine_enter") pub fn on_enter(window: u64, inside: i32) needs { Glfw } { if inside == 0 { add(window, .Leave) } }
+@c_fn("jengine_scroll") pub fn on_scroll(window: u64, x: f64, y: f64) needs { Glfw } { add(window, .Scroll { x, y }) }
+@c_fn("jengine_focus") pub fn on_focus(window: u64, on: i32) needs { Glfw } { add(window, .Focus(on != 0)) }
+@c_fn("jengine_refresh") pub fn on_refresh(window: u64) needs { Glfw } { add(window, .Refresh) }

@@ -1,0 +1,386 @@
+/// Opens a graphics card and keeps what every frame needs: the screen, memory and frame slots.
+namespace gfx.vulkan
+
+pub enum Error {
+    /// This computer has no graphics card that Vulkan can use.
+    NoCard
+    /// None of the cards `there` has the wanted name.
+    NoSuchCard { wanted: str, there: Vec<str> }
+    /// The driver refused `what`; `code` is its VkResult.
+    Failed { what: str, code: i32 }
+}
+
+pub fn Error.text(e: Error) -> str {
+    match e {
+        .NoCard => "No graphics card here works with Vulkan. Update the graphics driver and try again."
+        .NoSuchCard { wanted, there } => "No graphics card here has \"$wanted\" in its name. There is: ${std.text.join(there, ", ")}."
+        .Failed { what, code } => "The graphics driver could not $what (Vulkan error $code). Update the graphics driver and try again."
+    }
+}
+
+priv fn check(what: str, code: i32) fails { Error } { if code < 0 { fail .Failed { what: what.clone(), code } } }
+
+/// How many frames may be on their way at once.
+priv const FRAMES: u64 = 2
+priv const OUT_OF_DATE: i32 = -1000001004
+priv const SUBOPTIMAL: i32 = 1000001003
+priv const LAYOUT_READ: u32 = 5
+priv const LAYOUT_DEPTH_READ: u32 = 4
+priv const LAYOUT_COPY_FROM: u32 = 6
+priv const LAYOUT_COPY_TO: u32 = 7
+priv const LAYOUT_PRESENT: u32 = 1000001002
+priv const FOREVER: u64 = 0xffff_ffff_ffff_ffff
+
+/// Vulkan itself, before a card is chosen. A window needs `handle` to make its surface.
+@derive(Copy) pub struct Start { get: u64, handle: u64 }
+
+@derive(Copy) priv struct Memory { handle: u64, place: Place }
+@derive(Copy) priv struct View { texture: u32, kind: u32, mip: u32, layer: u32, handle: u64 }
+
+/// What a number in the commands stands for.
+priv enum Thing {
+    None
+    Buffer { handle: u64, place: Place }
+    Texture { image: u64, place: Place, info: gfx.TextureInfo }
+    Sampler { handle: u64 }
+    Shader { handle: u64 }
+    Layout { handle: u64, slots: Vec<gfx.Slot> }
+    Group { pool: u64, set: u64 }
+    Pipeline { handle: u64, layout: u64 }
+}
+
+/// A thing to destroy once the card has finished the frame that used it last.
+@derive(Copy) priv enum Old {
+    Handle { call: u64, handle: u64 }
+    Memory { place: Place }
+    Set { pool: u64, set: u64 }
+}
+
+priv struct Slot {
+    pool: u64
+    commands: u64
+    done: u64
+    /// Signalled when the screen's next picture may be drawn.
+    ready: u64
+    staging: Memory
+    staging_size: u64 = 0
+    old: Vec<Old> = []
+}
+
+priv struct Screen {
+    surface: u64
+    chain: u64 = 0
+    format: u32
+    space: u32 = 0
+    width: u32 = 0
+    height: u32 = 0
+    images: Vec<u64> = []
+    views: Vec<u64> = []
+    finished: Vec<u64> = []
+    place: Option<Place> = .None
+    now: u32 = 0
+    stale: bool = true
+}
+
+@derive(Copy, Eq) priv struct PassKey { color: u32 = 0, depth: u32 = 0, samples: u32 = 1, resolve: bool = false, keep: bool = false, keep_depth: bool = false, screen: bool = false }
+@derive(Copy) priv struct MadePass { key: PassKey, handle: u64 }
+@derive(Copy) priv struct Framebuffer { pass: u64, views: [u64; 3], width: u32, height: u32, handle: u64 }
+
+pub struct Card {
+    /// The name the driver gives the card.
+    name: str
+    screen: Screen
+    priv start: Start
+    priv calls: Calls
+    priv physical: u64
+    priv device: u64
+    priv queue: u64
+    priv scratch: Scratch
+    priv memory_types: Vec<u32>
+    priv anisotropy: bool
+    priv blocks: Blocks = Blocks {}
+    priv things: Vec<Thing> = []
+    priv slots: Vec<Slot> = []
+    priv turn: u64 = 0
+    priv passes: Vec<MadePass> = []
+    priv framebuffers: Vec<Framebuffer> = []
+    priv set_pools: Vec<u64> = []
+    priv views: Vec<View> = []
+}
+
+pub fn vk_format(f: gfx.Format) -> u32 {
+    match f {
+        .None => 0, .R8 => 9, .Rgba8 => 37, .Rgba8Srgb => 43, .Bgra8 => 44, .R16Float => 76
+        .Rg16Float => 83, .Rgba16Float => 97, .R32Float => 100, .Depth32 => 126
+    }
+}
+
+/// Starts Vulkan. `get` is the address of `vkGetInstanceProcAddr`; `extensions` is the address of
+/// `count` names that a window needs.
+pub fn start(get: u64, extensions: u64, count: u32) -> Start needs { Vk, std.Unsafe } fails { Error } {
+    let scratch = Scratch.open(1048576)
+    defer { scratch.close() }
+    let names: Vec<u64> = []
+    for i in 0..count.to_u64() { names.push(read_u64(extensions, i)) }
+    // macOS has Vulkan only through MoltenVK, which stays hidden unless a program asks for it.
+    let found = scratch.put(256u32)
+    let list = scratch.room<u8>(256 * 260)
+    let _ = Vk.list(Vk.address(get, 0, c"vkEnumerateInstanceExtensionProperties"), 0, found, list)
+    let portable = false
+    for i in 0..read_u32(found, 0).to_u64() {
+        if read_text(list + i * 260, 256) == "VK_KHR_portability_enumeration" { portable = true }
+    }
+    if portable { names.push(c"VK_KHR_portability_enumeration".as_ptr()) }
+    let app = scratch.put(AppInfo { app_name: c"J Engine".as_ptr(), engine_name: c"J Engine".as_ptr(), api: 0x0040_1000 })
+    let info = scratch.put(InstanceInfo {
+        flags: if portable { 1 } else { 0 }, app,
+        extension_count: names.len().to_u32(), extensions: scratch.list(names),
+    })
+    let out = scratch.room<u64>(1)
+    check("start Vulkan", Vk.create_instance(Vk.address(get, 0, c"vkCreateInstance"), info, 0, out))?
+    Start { get, handle: read_u64(out, 0) }
+}
+
+/// Opens the best card for the surface, or for pictures only when `surface` is 0. With `wanted`,
+/// only cards with these words in their name count.
+pub fn open(s: Start, surface: u64, wanted: str) -> Card needs { Vk, std.Unsafe } fails { Error } {
+    let calls = Calls.load(s.get, s.handle)
+    let scratch = Scratch.open(1048576)
+    let count = scratch.put(16u32)
+    let cards = scratch.room<u64>(16)
+    let _ = Vk.list(calls.list_cards, s.handle, count, cards)
+    let best: Option<(u64, u32, u32, str)> = .None
+    let there: Vec<str> = []
+    let best_score = 0u32
+    for i in 0..read_u32(count, 0).to_u64() {
+        let physical = read_u64(cards, i)
+        let about = scratch.room<u8>(1024)
+        Vk.describe(calls.card_properties, physical, about)
+        let name = read_text(about + 20, 256)
+        let .Some(family) = drawing_family(calls, mut scratch, physical, surface) else { continue }
+        // A separate card first, then one inside the processor, then software.
+        let score = match read_u32(about, 4) { 2 => 4u32, 1 => 3, 3 => 2, _ => 1 }
+        there.push(name.clone())
+        if !std.text.ascii_lower_str(name).contains(std.text.ascii_lower_str(wanted)) { continue }
+        if score > best_score { best_score = score; best = .Some((physical, family, read_u32(about, 0), name)) }
+    }
+    let .Some((physical, family, _, name)) = best else { scratch.close(); if there.is_empty() { fail .NoCard }; fail .NoSuchCard { wanted: wanted.clone(), there } }
+
+    scratch.clear()
+    let names: Vec<u64> = []
+    if surface != 0 { names.push(c"VK_KHR_swapchain".as_ptr()) }
+    if has_extension(calls, physical, "VK_KHR_portability_subset") { names.push(c"VK_KHR_portability_subset".as_ptr()) }
+    // Of the card's 55 optional features the engine turns on the ones it uses.
+    let can = scratch.room<u32>(64)
+    Vk.describe(calls.card_features, physical, can)
+    let anisotropy = read_u32(can, 19) != 0
+    let on: Vec<u32> = Vec.filled(55, 0)
+    if anisotropy { on[19] = 1 }
+    let queues = scratch.put(QueueInfo { family, priorities: scratch.put(1.0f32) })
+    let request = scratch.put(DeviceInfo { queues, extension_count: names.len().to_u32(), extensions: scratch.list(names), features: scratch.list(on) })
+    let out = scratch.room<u64>(1)
+    check("open the graphics card", Vk.create(calls.create_device, physical, request, 0, out))?
+    let device = read_u64(out, 0)
+    Vk.queue(calls.get_queue, device, family, 0, out)
+    let queue = read_u64(out, 0)
+    let memory = scratch.room<u32>(256)
+    Vk.describe(calls.card_memory, physical, memory)
+    let memory_types = [read_u32(memory, 1 + i * 2) for i in 0..read_u32(memory, 0).to_u64()]
+
+    let c = Card { name, start: s, calls, physical, device, queue, memory_types, anisotropy, screen: Screen { surface, format: 37 }, scratch: move scratch }
+    if surface != 0 { c.pick_screen_format()? }
+    for _ in 0..FRAMES {
+        c.scratch.clear()
+        let pool = c.make("make a command pool", c.calls.create_command_pool, c.scratch.put(CommandPoolInfo { family }))?
+        let commands = c.scratch.room<u64>(1)
+        check("make command lists", Vk.allocate(c.calls.allocate_commands, device, c.scratch.put(CommandsInfo { pool }), commands))?
+        c.slots.push(Slot {
+            pool, commands: read_u64(commands, 0)
+            done: c.make("make a fence", c.calls.create_fence, c.scratch.put(FenceInfo { flags: 1 }))?
+            ready: c.make("make a semaphore", c.calls.create_semaphore, c.scratch.put(SemaphoreInfo {}))?
+            staging: Memory { handle: 0, place: Place { block: 0, at: 0, size: 0 } }
+        })
+    }
+    c
+}
+
+/// The first queue family that can draw, and show pictures on the surface when there is one.
+priv fn drawing_family(calls: Calls, mut scratch: Scratch, physical: u64, surface: u64) -> Option<u32> needs { Vk, std.Unsafe } {
+    if surface != 0 && !has_extension(calls, physical, "VK_KHR_swapchain") { return .None }
+    let count = scratch.put(32u32)
+    let list = scratch.room<u32>(32 * 6)
+    Vk.families(calls.card_families, physical, count, list)
+    for i in 0..read_u32(count, 0) {
+        if read_u32(list, i.to_u64() * 6) & 1 == 0 { continue }
+        if surface == 0 { return .Some(i) }
+        let yes = scratch.put(0u32)
+        if Vk.surface_support(calls.surface_support, physical, i, surface, yes) == 0 && read_u32(yes, 0) != 0 { return .Some(i) }
+    }
+    .None
+}
+
+priv fn has_extension(calls: Calls, physical: u64, name: str) -> bool needs { Vk, std.Unsafe } {
+    let own = Scratch.open(300000)
+    defer { own.close() }
+    let count = own.put(1024u32)
+    let list = own.room<u8>(1024 * 260)
+    if Vk.list_of(calls.card_extensions, physical, 0, count, list) < 0 { return false }
+    for i in 0..read_u32(count, 0).to_u64() { if read_text(list + i * 260, 256) == name { return true } }
+    false
+}
+
+/// Which format the engine must draw the screen in.
+pub fn Card.screen_format(c: Card) -> gfx.Format { if c.screen.format == 44 { .Bgra8 } else { .Rgba8 } }
+
+priv fn Card.pick_screen_format(mut c: Card) needs { Vk, std.Unsafe } fails { Error } {
+    c.scratch.clear()
+    let count = c.scratch.put(128u32)
+    let list = c.scratch.room<u32>(256)
+    check("list the screen's formats", Vk.list_of(c.calls.surface_formats, c.physical, c.screen.surface, count, list))?
+    for want in [44u32, 37u32] {
+        for i in 0..read_u32(count, 0).to_u64() {
+            if read_u32(list, i * 2) == want && read_u32(list, i * 2 + 1) == 0 { c.screen.format = want; return }
+        }
+    }
+    fail .Failed { what: "show 8-bit colors on this screen", code: -11 }
+}
+
+/// Runs one of the `vkCreate...` functions and returns what it made.
+fn Card.make(mut c: Card, what: str, call: u64, info: u64) -> u64 needs { Vk, std.Unsafe } fails { Error } {
+    let out = c.scratch.room<u64>(1)
+    check(what, Vk.create(call, c.device, info, 0, out))?
+    read_u64(out, 0)
+}
+
+/// Finds memory for a thing whose needs are at `needs`. `flags`: 1 on the card, 6 where the
+/// processor can write.
+priv fn Card.take_memory(mut c: Card, needs: u64, flags: u32, pictures: bool) -> Place needs { Vk, std.Unsafe } fails { Error } {
+    let size = read_u64(needs, 0)
+    let step = read_u64(needs, 1)
+    let allowed = read_u32(needs, 4)
+    let kind = c.memory_types.len()
+    for i in 0..c.memory_types.len() {
+        let fits = (allowed >> i.to_u32()) & 1 == 1
+        if fits && c.memory_types[i] & flags == flags { kind = i; break }
+        // Any memory is better than none.
+        if fits && flags == 1 && kind == c.memory_types.len() { kind = i }
+    }
+    if kind == c.memory_types.len() { fail .Failed { what: "find graphics memory", code: -2 } }
+    if c.blocks.take(kind.to_u32(), pictures, size, step) is .Some(p) { return p }
+    let whole = block_size(size)
+    let memory = c.make("reserve graphics memory", c.calls.allocate_memory, c.scratch.put(MemoryInfo { size: whole, memory_type: kind.to_u32() }))?
+    let address = 0u64
+    if flags & 2 != 0 {
+        let out = c.scratch.room<u64>(1)
+        check("reach graphics memory", Vk.map(c.calls.map_memory, c.device, memory, 0, whole, 0, out))?
+        address = read_u64(out, 0)
+    }
+    c.blocks.add(memory, whole, kind.to_u32(), pictures, address)
+    c.blocks.take(kind.to_u32(), pictures, size, step) ?? Place { block: 0, at: 0, size: 0 }
+}
+
+fn Card.give_memory(mut c: Card, p: Place) needs { Vk } {
+    if p.size == 0 { return }
+    if !c.blocks.give(p) || c.blocks.list[p.block].size == BLOCK { return }
+    // A block made for one big thing goes away with it.
+    Vk.destroy(c.calls.free_memory, c.device, c.blocks.list[p.block].memory, 0)
+    c.blocks.list[p.block].memory = 0
+}
+
+fn Card.make_buffer(mut c: Card, size: u64, usage: u32, flags: u32) -> Memory needs { Vk, std.Unsafe } fails { Error } {
+    let handle = c.make("make a buffer", c.calls.create_buffer, c.scratch.put(BufferInfo { size, usage }))?
+    let needs = c.scratch.room<u64>(4)
+    Vk.needs_memory(c.calls.buffer_needs, c.device, handle, needs)
+    let place = c.take_memory(needs, flags, false)?
+    check("place a buffer", Vk.bind_memory(c.calls.bind_buffer, c.device, handle, c.blocks.list[place.block].memory, place.at))?
+    Memory { handle, place }
+}
+
+fn Card.make_image(mut c: Card, info: ImageInfo) -> Memory needs { Vk, std.Unsafe } fails { Error } {
+    let handle = c.make("make a picture", c.calls.create_image, c.scratch.put(info))?
+    let needs = c.scratch.room<u64>(4)
+    Vk.needs_memory(c.calls.image_needs, c.device, handle, needs)
+    let place = c.take_memory(needs, 1, true)?
+    check("place a picture", Vk.bind_memory(c.calls.bind_image, c.device, handle, c.blocks.list[place.block].memory, place.at))?
+    Memory { handle, place }
+}
+
+fn Card.throw(mut c: Card, old: Old) { c.slots[c.turn].old.push(old) }
+
+fn Card.destroy_old(mut c: Card, slot: u64) needs { Vk, std.Unsafe } {
+    let list = std.mem.take(mut c.slots[slot].old)
+    for old in list {
+        match old {
+            .Handle { call, handle } => { if handle != 0 { Vk.destroy(call, c.device, handle, 0) } }
+            .Memory { place } => c.give_memory(place)
+            .Set { pool, set } => {
+                c.scratch.clear()
+                let _ = Vk.free_sets(c.calls.free_sets, c.device, pool, 1, c.scratch.put(set))
+            }
+        }
+    }
+}
+
+/// Makes the screen's pictures again when the window has a new size. Returns false while there is
+/// nothing to draw on, such as a minimized window.
+fn Card.fit_screen(mut c: Card, width: u32, height: u32) -> bool needs { Vk, std.Unsafe } fails { Error } {
+    if width == 0 || height == 0 { return false }
+    if !c.screen.stale && c.screen.width == width && c.screen.height == height { return true }
+    check("wait for the card", Vk.finish(c.calls.wait_idle, c.device))?
+    for i in 0..FRAMES { c.destroy_old(i) }
+    c.drop_screen(false)
+    c.scratch.clear()
+    if c.screen.surface == 0 {
+        let m = c.make_image(ImageInfo { format: c.screen.format, width, height, usage: 0x11 })?
+        c.screen.place = .Some(m.place)
+        c.screen.images = [m.handle]
+        c.screen.width = width
+        c.screen.height = height
+    } else {
+        let s = c.scratch.room<u32>(16)
+        check("read the window's size", Vk.surface_state(c.calls.surface_state, c.physical, c.screen.surface, s))?
+        let free = read_u32(s, 2) == 0xffff_ffff
+        c.screen.width = if free { std.num.clamp(width, read_u32(s, 4), read_u32(s, 6)) } else { read_u32(s, 2) }
+        c.screen.height = if free { std.num.clamp(height, read_u32(s, 5), read_u32(s, 7)) } else { read_u32(s, 3) }
+        if c.screen.width == 0 || c.screen.height == 0 { return false }
+        let most = read_u32(s, 1)
+        let images = read_u32(s, 0) + 1
+        let alphas = read_u32(s, 11)
+        let old = c.screen.chain
+        c.screen.chain = c.make("make the window's pictures", c.calls.create_swapchain, c.scratch.put(SwapchainInfo {
+            surface: c.screen.surface, images: if most > 0 { std.num.min(images, most) } else { images }
+            format: c.screen.format, space: c.screen.space, width: c.screen.width, height: c.screen.height
+            usage: 0x10, turn: read_u32(s, 10), alpha: if alphas & 1 == 1 { 1 } else { alphas & ((alphas ^ 0xffff_ffff) + 1) }, old
+        }))?
+        Vk.destroy(c.calls.destroy_swapchain, c.device, old, 0)
+        let count = c.scratch.put(16u32)
+        let list = c.scratch.room<u64>(16)
+        check("list the window's pictures", Vk.list_of(c.calls.swapchain_images, c.device, c.screen.chain, count, list))?
+        c.screen.images = [read_u64(list, i) for i in 0..read_u32(count, 0).to_u64()]
+    }
+    for i in 0..c.screen.images.len() {
+        let image = c.screen.images[i]
+        let view = c.make("look at the window's pictures", c.calls.create_view, c.scratch.put(ViewInfo { image, view_kind: 1, format: c.screen.format, range: Range { aspect: 1 } }))?
+        c.screen.views.push(view)
+        c.screen.finished.push(c.make("make a semaphore", c.calls.create_semaphore, c.scratch.put(SemaphoreInfo {}))?)
+    }
+    c.screen.stale = false
+    true
+}
+
+fn Card.drop_screen(mut c: Card, all: bool) needs { Vk } {
+    for v in c.screen.views {
+        c.drop_framebuffers(v, true)
+        Vk.destroy(c.calls.destroy_view, c.device, v, 0)
+    }
+    for s in c.screen.finished { Vk.destroy(c.calls.destroy_semaphore, c.device, s, 0) }
+    if c.screen.place is .Some(p) {
+        for i in c.screen.images { Vk.destroy(c.calls.destroy_image, c.device, i, 0) }
+        c.give_memory(p)
+        c.screen.place = .None
+    }
+    c.screen.views.clear()
+    c.screen.finished.clear()
+    c.screen.images.clear()
+    if all && c.screen.chain != 0 { Vk.destroy(c.calls.destroy_swapchain, c.device, c.screen.chain, 0) }
+}
