@@ -1,0 +1,500 @@
+namespace physics
+
+/// Numbers that look like chance, the same every time.
+struct Dice { state: u64 }
+@overflow(wrap)
+fn Dice.next(mut d: Dice) -> f64 {
+    d.state = d.state * 6_364_136_223_846_793_005 + 1_442_695_040_888_963_407
+    (d.state >> 11).to_f64() / 9_007_199_254_740_992.0
+}
+fn Dice.between(mut d: Dice, low: f64, high: f64) -> f64 { low + d.next() * (high - low) }
+fn Dice.place(mut d: Dice, size: f64) -> math.DVec3 { let x = d.between(-size, size); let y = d.between(-size, size); v(x, y, d.between(-size, size)) }
+fn Dice.turn(mut d: Dice) -> math.DQuat { let (x, y) = (d.between(-1.0, 1.0), d.between(-1.0, 1.0)); let z = d.between(-1.0, 1.0); math.DQuat { x, y, z, w: d.between(-1.0, 1.0) }.normalize_or_identity() }
+
+fn near(a: f64, b: f64, by: f64) -> bool { std.f64.abs(a - b) <= by }
+fn box_hull(x: f64, y: f64, z: f64) -> Hull { Hull.block(v(x * 0.5, y * 0.5, z * 0.5), math.DVec3.ZERO, math.DMat4.IDENTITY) }
+
+/// A flat floor at the height 0.
+fn World.floor(mut w: World, rough: Rough) -> u64 {
+    let b = w.add(Body {}, v(0.0, -0.5, 0.0))
+    w.give(b, Shape { rough, ..Shape.solid(box_hull(100.0, 1.0, 100.0)) })
+    w.settle(b)
+    b
+}
+fn World.block(mut w: World, at: math.DVec3, size: math.DVec3, rough: Rough) -> u64 {
+    let b = w.add(Body { moves: .Freely, mass: size.x * size.y * size.z }, at)
+    w.give(b, Shape { rough, ..Shape.solid(box_hull(size.x, size.y, size.z)) })
+    w.settle(b)
+    b
+}
+fn World.ball(mut w: World, at: math.DVec3, radius: f64, rough: Rough) -> u64 {
+    let b = w.add(Body { moves: .Freely, spin_drag: 0.0 }, at)
+    w.give(b, Shape { rough, ..Shape.ball(math.DVec3.ZERO, radius) })
+    w.settle(b)
+    b
+}
+fn World.run(mut w: World, seconds: f64) { for _ in 0..std.f64.round(seconds * 50.0).to_u64() { w.step(0.02) } }
+
+test "a tree finds the same boxes as looking at all of them" {
+    let d = Dice { state: 7 }
+    let boxes: Vec<Bounds> = []
+    for _ in 0..300 { let p = d.place(20.0); boxes.push(Bounds { low: p, high: p.add(v(d.between(0.0, 3.0), d.between(0.0, 3.0), d.between(0.0, 3.0))) }) }
+    let t = Tree.of(boxes)
+    for _ in 0..50 {
+        let p = d.place(20.0)
+        let look = Bounds { low: p, high: p.add(v(4.0, 4.0, 4.0)) }
+        let found: Vec<u64> = []
+        t.near(look, mut found)
+        let real = [i for i in found if boxes[i].meets(look)]
+        real.sort()
+        assert real == [i for i in 0..boxes.len() if boxes[i].meets(look)]
+    }
+}
+
+test "the skin of a cube with points everywhere is a cube" {
+    let cloud: Vec<math.DVec3> = []
+    for x in 0u64..3u64 { for y in 0u64..3u64 { for z in 0u64..3u64 { cloud.push(v(x.to_f64(), y.to_f64(), z.to_f64())) } } }
+    let .Some(h) = Hull.skin(cloud) else { assert false; return }
+    assert h.points.len() == 8
+    assert h.faces.len() == 6
+    assert h.edges.len() == 12
+    let b = h.bulk()
+    assert near(b.volume, 8.0, 1.0e-9)
+    assert near(b.middle.x, 1.0, 1.0e-9) && near(b.middle.y, 1.0, 1.0e-9) && near(b.middle.z, 1.0, 1.0e-9)
+    // A cube of 2 m: m * (2 * 2 + 2 * 2) / 12 around every axis.
+    assert near(b.turning.xx, 8.0 * 8.0 / 12.0, 1.0e-9)
+    assert near(b.turning.xy, 0.0, 1.0e-9)
+    assert Hull.skin([v(0.0, 0.0, 0.0), v(1.0, 0.0, 0.0), v(1.0, 0.0, 1.0), v(0.0, 0.0, 1.0)]).is_none()
+}
+
+test "the skin of any cloud holds all of its points" {
+    let d = Dice { state: 3 }
+    for n in [5u64, 20, 60, 400] {
+        let cloud = [d.place(1.0) for _ in 0..n]
+        let .Some(h) = Hull.skin(cloud) else { assert false; return }
+        assert h.points.len() + h.faces.len() == h.edges.len() + 2
+        let most = -1.0
+        for p in cloud { for f in h.faces { most = std.f64.max(most, f.gap(p)) } }
+        // Of very many points only the outermost are kept.
+        assert most < if n > MOST_POINTS { 0.1 } else { 1.0e-5 }
+    }
+}
+
+test "two boxes are as far apart as the best direction between them tells" {
+    let d = Dice { state: 11 }
+    let pad = Pad.new()
+    let apart = 0u64
+    for _ in 0..300 {
+        let (a, b) = (box_hull(1.0, 2.0, 0.5), box_hull(0.7, 0.7, 3.0))
+        let (x, y) = (a.clone(), b.clone())
+        x.follow(a, d.turn().to_mat3(), d.place(0.6))
+        y.follow(b, d.turn().to_mat3(), d.place(1.2))
+        let (g, _) = face_gap(x, y, 1.0e30)
+        let (k, _) = face_gap(y, x, 1.0e30)
+        let most = std.f64.max(std.f64.max(g, k), edge_gap(x, y).gap)
+        let best = -1.0e30
+        for _ in 0..1500 {
+            let way = d.place(1.0).normalize_or_zero()
+            let (high, low) = (-1.0e30f64, 1.0e30f64)
+            for p in x.points { high = std.f64.max(high, p.dot(way)) }
+            for p in y.points { low = std.f64.min(low, p.dot(way)) }
+            best = std.f64.max(best, low - high)
+        }
+        // No direction keeps them farther apart than the one that was found, if they touch at all.
+        if most < 0.0 { assert best <= most + 1.0e-9; assert best > most - 0.35 } else { apart += 1 }
+        let out = Touching {}
+        hull_hull(x, y, 0.0, mut out, mut pad)
+        assert (out.spots.len() > 0) == (most <= 0.0)
+        for s in out.spots { assert s.gap >= most - 0.15 }
+    }
+    assert apart > 50
+    assert apart < 250
+}
+
+test "what falls is as fast and as far as it should be" {
+    let w = World.new()
+    let b = w.ball(v(0.0, 100.0, 0.0), 0.5, Rough {})
+    w.run(1.0)
+    assert near(w.bodies[b].speed.y, -9.81, 1.0e-6)
+    assert near(w.bodies[b].at.y, 100.0 - 4.905, 0.06)
+}
+
+test "a box comes to rest on the floor and falls asleep" {
+    let w = World.new()
+    w.floor(Rough {})
+    let b = w.block(v(0.0, 2.0, 0.0), math.DVec3.ONE, Rough {})
+    w.run(3.0)
+    assert near(w.bodies[b].at.y, 0.5, 0.01)
+    assert w.bodies[b].asleep
+    assert w.contacts.len() == 1
+    w.hit(b, v(2.0, 0.0, 0.0), w.bodies[b].at)
+    assert !w.bodies[b].asleep
+    w.run(0.1)
+    assert w.bodies[b].at.x > 0.02
+}
+
+test "a tower of ten boxes stands" {
+    let w = World.new()
+    w.floor(Rough {})
+    let tower = [w.block(v(0.0, 0.5 + i.to_f64() * 1.0, 0.0), math.DVec3.ONE, Rough {}) for i in 0u64..10u64]
+    w.run(6.0)
+    for i in 0..tower.len() { assert near(w.bodies[tower[i]].at.y, 0.5 + i.to_f64(), 0.05); assert near(w.bodies[tower[i]].at.x, 0.0, 0.02) }
+    assert w.bodies[tower[9]].asleep
+}
+
+/// A slope of one up and two along: about 26.6 degrees.
+fn World.slope(mut w: World, rough: Rough) -> u64 {
+    let b = w.add(Body { turn: math.DQuat.from_rotation_arc(math.DVec3.Y, v(-1.0, 2.0, 0.0).normalize_or_zero()) }, math.DVec3.ZERO)
+    w.give(b, Shape { rough, ..Shape.solid(box_hull(200.0, 1.0, 50.0)) })
+    w.settle(b)
+    b
+}
+
+test "a rough box stays on a slope, and a smooth one slides as fast as it should" {
+    for (rub, moves) in [(0.6f64, false), (0.2f64, true)] {
+        let w = World.new()
+        w.slope(Rough { sliding: rub, resting: rub })
+        let up = v(-1.0, 2.0, 0.0).normalize_or_zero()
+        let b = w.add(Body { moves: .Freely, turn: math.DQuat.from_rotation_arc(math.DVec3.Y, up) }, up.scale(1.0))
+        w.give(b, Shape { rough: Rough { sliding: rub, resting: rub }, ..Shape.solid(box_hull(1.0, 1.0, 1.0)) })
+        w.settle(b)
+        w.run(1.0)
+        let speed = w.bodies[b].speed.length()
+        // The slope pulls with g * (sin - rub * cos).
+        if moves { assert near(speed, 9.81 * (0.447_213_6 - 0.2 * 0.894_427_2), 0.1) } else { assert speed < 0.02 }
+    }
+}
+
+test "a ball rolls down a slope without sliding" {
+    let w = World.new()
+    w.slope(Rough {})
+    let up = v(-1.0, 2.0, 0.0).normalize_or_zero()
+    let b = w.ball(up.scale(1.0), 0.5, Rough {})
+    w.run(1.0)
+    // A rolling ball gets 5/7 of the pull, and the edge of it is as fast as its middle.
+    assert near(w.bodies[b].speed.length(), 9.81 * 0.447_213_6 * 5.0 / 7.0, 0.12)
+    assert near(w.bodies[b].spin.length() * 0.5, w.bodies[b].speed.length(), 0.05)
+}
+
+test "a bouncy ball comes back" {
+    let w = World.new()
+    let bouncy = Rough { bounce: 1.0 }
+    w.floor(bouncy)
+    let b = w.ball(v(0.0, 3.0, 0.0), 0.5, bouncy)
+    let (low, high) = (false, 0.0f64)
+    for _ in 0..100 { w.step(0.02); if w.bodies[b].at.y < 0.7 { low = true }; if low { high = std.f64.max(high, w.bodies[b].at.y) } }
+    assert low
+    assert high > 2.7 && high < 3.3
+    let c = w.ball(v(5.0, 3.0, 0.0), 0.5, Rough {})
+    w.run(2.0)
+    assert near(w.bodies[c].at.y, 1.5, 1.2)
+}
+
+/// A floor made of triangles, `n` squares in each direction.
+fn grid(n: u64, size: f64) -> Mesh {
+    let points: Vec<math.DVec3> = []
+    let corners: Vec<u64> = []
+    for x in 0..n + 1 { for z in 0..n + 1 { points.push(v((x.to_f64() / n.to_f64() - 0.5) * size, 0.0, (z.to_f64() / n.to_f64() - 0.5) * size)) } }
+    for x in 0..n { for z in 0..n { let a = x * (n + 1) + z; for i in [a, a + 1, a + n + 1, a + 1, a + n + 2, a + n + 1] { corners.push(i) } } }
+    Mesh.of(points, corners)
+}
+
+test "the floor of a mesh points up and holds balls, rods and boxes" {
+    let m = grid(10, 10.0)
+    assert m.faces.len() == 200
+    assert m.faces[0].normal.y > 0.99
+    assert m.sharp.any({ s => s == 0 })
+    let w = World.new()
+    let g = w.add(Body {}, math.DVec3.ZERO)
+    w.give(g, Shape.ground(grid(10, 10.0)))
+    w.settle(g)
+    let box = w.block(v(-2.2, 1.0, 0.3), math.DVec3.ONE, Rough {})
+    let ball = w.ball(v(2.2, 1.0, 0.4), 0.5, Rough {})
+    let rod = w.add(Body { moves: .Freely }, v(0.2, 1.0, -2.0))
+    w.give(rod, Shape.rod(v(-0.5, 0.0, 0.0), v(0.5, 0.0, 0.0), 0.25))
+    w.settle(rod)
+    w.run(2.0)
+    assert near(w.bodies[box].at.y, 0.5, 0.01)
+    assert near(w.bodies[ball].at.y, 0.5, 0.01)
+    assert near(w.bodies[rod].at.y, 0.25, 0.01)
+    assert w.bodies[box].turn.to_mat3().mul_vec3(math.DVec3.Y).y > 0.999
+}
+
+test "things slide smoothly over the seams of a mesh" {
+    let w = World.new()
+    w.pull = v(0.0, -9.81, 0.0)
+    let g = w.add(Body {}, math.DVec3.ZERO)
+    let smooth = Rough { sliding: 0.0, resting: 0.0 }
+    w.give(g, Shape { rough: smooth, ..Shape.ground(grid(40, 40.0)) })
+    w.settle(g)
+    let b = w.block(v(-15.0, 0.5, 0.2), math.DVec3.ONE, smooth)
+    let c = w.ball(v(-15.0, 0.5, 5.2), 0.5, smooth)
+    w.bodies[b].speed = v(6.0, 0.0, 0.0)
+    w.bodies[c].speed = v(6.0, 0.0, 0.0)
+    let most = 0.0
+    for _ in 0..200 { w.step(0.02); for i in [b, c] { most = std.f64.max(most, std.f64.abs(w.bodies[i].at.y - 0.5)) } }
+    assert most < 0.01
+    assert near(w.bodies[b].speed.x, 6.0, 0.05)
+    assert near(w.bodies[c].speed.x, 6.0, 0.05)
+}
+
+test "nothing is so fast that it flies through a wall" {
+    for speed in [30.0f64, 120.0, 900.0] {
+        let w = World.new()
+        w.pull = math.DVec3.ZERO
+        let wall = w.add(Body {}, math.DVec3.ZERO)
+        w.give(wall, Shape.solid(box_hull(0.2, 10.0, 10.0)))
+        w.settle(wall)
+        let ball = w.ball(v(-10.0, 0.0, 0.0), 0.2, Rough {})
+        let box = w.block(v(-10.0, 0.0, 3.0), v(0.4, 0.4, 0.4), Rough {})
+        for i in [ball, box] { w.bodies[i].speed = v(speed, 0.0, 0.0) }
+        w.run(1.0)
+        assert w.bodies[ball].at.x < 0.0
+        assert w.bodies[box].at.x < 0.0
+    }
+}
+
+test "the world tells when something comes, stays and goes" {
+    let w = World.new()
+    w.pull = math.DVec3.ZERO
+    let zone = w.add(Body {}, math.DVec3.ZERO)
+    w.give(zone, Shape { trigger: true, ..Shape.solid(box_hull(2.0, 2.0, 2.0)) })
+    w.settle(zone)
+    let b = w.ball(v(-3.0, 0.0, 0.0), 0.5, Rough {})
+    w.bodies[b].speed = v(5.0, 0.0, 0.0)
+    let told: Vec<Happens> = []
+    for _ in 0..100 { w.step(0.02); for e in w.events { assert e.trigger; if e.what != .Stays || told[told.len() - 1] != .Stays { told.push(e.what) } } }
+    assert told == [Happens.Starts, .Stays, .Ends]
+    // It went through without being slowed.
+    assert near(w.bodies[b].speed.x, 5.0, 0.01)
+}
+
+test "layers that do not meet pass through each other" {
+    let w = World.new()
+    w.floor(Rough {})
+    let b = w.ball(v(0.0, 2.0, 0.0), 0.5, Rough {})
+    w.shapes[w.bodies[b].shapes[0]].layer = 3
+    w.meets[3] = 0xffff_fffe
+    w.run(1.0)
+    assert w.bodies[b].at.y < -1.0
+}
+
+test "what stands on a moving platform goes along" {
+    let w = World.new()
+    let p = w.add(Body { moves: .Guided }, math.DVec3.ZERO)
+    w.give(p, Shape.solid(box_hull(4.0, 1.0, 4.0)))
+    w.settle(p)
+    let b = w.block(v(0.0, 1.0, 0.0), math.DVec3.ONE, Rough {})
+    w.run(1.0)
+    for i in 1u64..101u64 { w.guide(p, v(i.to_f64() * 0.02, 0.0, 0.0), math.DQuat.IDENTITY, 0.02); w.step(0.02) }
+    assert near(w.bodies[p].at.x, 2.0, 1.0e-6)
+    // It slips until it is as fast as the platform.
+    assert near(w.bodies[b].at.x, 2.0 - 0.5 / (0.6 * 9.81), 0.01)
+    assert near(w.bodies[b].at.y, 1.0, 0.01)
+}
+
+test "what is held does not move or turn that way" {
+    let w = World.new()
+    let b = w.add(Body { moves: .Freely, hold: HOLD_Y | HOLD_TURN_X | HOLD_TURN_Z, spin_drag: 0.0 }, v(0.0, 5.0, 0.0))
+    w.give(b, Shape.solid(box_hull(1.0, 1.0, 1.0)))
+    w.settle(b)
+    w.hit(b, v(1.0, 3.0, 1.0), v(0.5, 5.5, 0.2))
+    w.run(1.0)
+    assert near(w.bodies[b].at.y, 5.0, 1.0e-9)
+    assert near(w.bodies[b].at.x, 1.0, 1.0e-6)
+    assert near(w.bodies[b].turn.to_mat3().mul_vec3(math.DVec3.Y).y, 1.0, 1.0e-9)
+    assert std.f64.abs(w.bodies[b].spin.y) > 0.1
+}
+
+test "a door swings around its hinge and stops at its limits" {
+    let w = World.new()
+    w.pull = math.DVec3.ZERO
+    let door = w.add(Body { moves: .Freely, spin_drag: 0.0 }, v(0.5, 0.0, 0.0))
+    w.give(door, Shape.solid(box_hull(1.0, 2.0, 0.1)))
+    w.settle(door)
+    w.hold(Joint { holds: .Hinge, b: .Some(door), on_a: math.DVec3.ZERO, on_b: v(-0.5, 0.0, 0.0), axis_a: math.DVec3.Y, axis_b: math.DVec3.Y, limits: true, low: -1.0, high: 1.0 })
+    w.hit(door, v(0.0, 0.0, -2.0), v(1.0, 0.0, 0.0))
+    let most = 0.0
+    for _ in 0..200 {
+        w.step(0.02)
+        let (at, turn) = w.place(door)
+        let hinge = at.add(turn.mul_vec3(v(-0.5, 0.0, 0.0)))
+        assert hinge.length() < 0.01
+        assert turn.mul_vec3(math.DVec3.Y).y > 0.9999
+        let x = turn.mul_vec3(math.DVec3.X)
+        most = std.f64.max(most, std.f64.abs(angle_of(x.z, x.x)))
+    }
+    assert most > 0.95
+    assert most < 1.05
+}
+
+test "a motor turns a wheel, and a weak joint breaks" {
+    let w = World.new()
+    w.pull = math.DVec3.ZERO
+    let wheel = w.ball(math.DVec3.ZERO, 0.5, Rough {})
+    w.hold(Joint { holds: .Hinge, b: .Some(wheel), axis_a: math.DVec3.Z, axis_b: math.DVec3.Z, motor: true, motor_speed: 3.0, motor_force: 5.0 })
+    w.run(1.0)
+    assert near(w.bodies[wheel].spin.z, 3.0, 0.01)
+    w.pull = v(0.0, -9.81, 0.0)
+    let lamp = w.ball(v(5.0, 0.0, 0.0), 0.5, Rough {})
+    let j = w.hold(Joint { holds: .Fixed, b: .Some(lamp), on_a: v(5.0, 1.0, 0.0), on_b: v(0.0, 1.0, 0.0), breaks_at: 50.0 })
+    w.run(1.0)
+    assert !w.joints[j].broken
+    assert near(w.bodies[lamp].at.y, 0.0, 0.01)
+    w.force(lamp, v(0.0, -100.0, 0.0))
+    w.run(1.0)
+    assert w.joints[j].broken
+    assert w.bodies[lamp].at.y < -1.0
+}
+
+test "a spring holds a weight where force and pull are the same" {
+    let w = World.new()
+    let b = w.ball(v(0.0, -1.0, 0.0), 0.1, Rough {})
+    w.hold(Joint { holds: .Spring, b: .Some(b), stiff: 50.0, damping: 5.0, longest: 1.0 })
+    w.run(8.0)
+    // 9.81 N stretch a spring of 50 N for each meter by 19.6 cm.
+    assert near(w.bodies[b].at.y, -1.196, 0.01)
+}
+
+test "a chain of balls hangs together" {
+    let w = World.new()
+    let last: Option<u64> = .None
+    let all: Vec<u64> = []
+    for i in 0u64..10u64 {
+        let b = w.ball(v(0.5 + i.to_f64() * 0.5, 0.0, 0.0), 0.2, Rough {})
+        w.hold(Joint { holds: .Ball, a: last, b: .Some(b), on_a: if last is .Some(_) { v(0.25, 0.0, 0.0) } else { v(0.25, 0.0, 0.0) }, on_b: v(-0.25, 0.0, 0.0) })
+        last = .Some(b)
+        all.push(b)
+    }
+    let low = 0.0
+    for _ in 0..300 {
+        w.step(0.02)
+        low = std.f64.min(low, w.bodies[all[9]].at.y)
+        for i in 1..all.len() {
+            let (p, q) = (w.place(all[i - 1]), w.place(all[i]))
+            assert p.0.add(p.1.mul_vec3(v(0.25, 0.0, 0.0))).distance(q.0.add(q.1.mul_vec3(v(-0.25, 0.0, 0.0)))) < 0.05
+        }
+    }
+    assert low < -4.5
+}
+
+test "angles are right all around" {
+    for i in 0u64..64u64 {
+        let a = (i.to_f64() - 31.5) / 32.0 * 3.141_592_653_589_793
+        assert near(angle_of(std.f64.sin(a), std.f64.cos(a)), a, 1.0e-9)
+    }
+}
+
+/// Many boxes and balls that fall into a heap.
+fn heap(n: u64) -> World {
+    let w = World.new()
+    w.floor(Rough {})
+    let d = Dice { state: 5 }
+    for i in 0..n {
+        let at = v(d.between(-3.0, 3.0), 1.0 + i.to_f64() * 0.25, d.between(-3.0, 3.0))
+        let b = if i % 3 == 0 { w.ball(at, 0.4, Rough {}) } else { w.block(at, v(d.between(0.4, 1.2), d.between(0.4, 1.2), d.between(0.4, 1.2)), Rough {}) }
+        w.bodies[b].turn = d.turn()
+    }
+    w
+}
+
+test "the same world gives the same numbers, and a heap comes to rest" {
+    let (one, two) = (heap(60), heap(60))
+    one.run(12.0)
+    two.run(12.0)
+    let still = 0u64
+    for i in 1..one.bodies.len() {
+        assert one.bodies[i].at == two.bodies[i].at
+        assert one.bodies[i].turn == two.bodies[i].turn
+        // The balls may roll away, but every box ends up lying still.
+        if i % 3 != 1 { assert one.bodies[i].at.y > 0.1; if one.bodies[i].asleep { still += 1 } }
+    }
+    assert still == 40
+}
+
+/// A room with a ball at the left, a box in the middle and a triangle floor.
+fn room() -> World {
+    let w = World.new()
+    let g = w.add(Body {}, math.DVec3.ZERO)
+    w.give(g, Shape.ground(grid(4, 20.0)))
+    w.settle(g)
+    for (at, shape) in [(v(-5.0, 1.0, 0.0), 0u64), (v(0.0, 1.0, 0.0), 1u64), (v(5.0, 1.0, 0.0), 2u64)] {
+        let b = w.add(Body {}, at)
+        w.give(b, if shape == 0 { Shape.ball(math.DVec3.ZERO, 0.5) } else if shape == 1 { Shape.solid(box_hull(1.0, 2.0, 1.0)) } else { Shape { trigger: true, layer: 4, ..Shape.rod(v(0.0, -0.5, 0.0), v(0.0, 0.5, 0.0), 0.5) } })
+        w.settle(b)
+    }
+    w
+}
+
+test "a ray meets what is in its way, the nearest first" {
+    let w = room()
+    let all = w.ray_all(v(-10.0, 1.2, 0.0), math.DVec3.X, 100.0, Sees {})
+    assert [h.body for h in all] == [1u64, 2, 3]
+    assert near(all[0].far, 5.0 - std.f64.sqrt(0.25 - 0.04), 1.0e-9)
+    assert near(all[1].far, 9.5, 1.0e-9)
+    assert near(all[2].far, 14.5, 1.0e-9)
+    assert near(all[1].normal.x, -1.0, 1.0e-9)
+    let .Some(down) = w.ray(v(3.0, 5.0, 3.0), math.DVec3.NEG_Y, 100.0, Sees {}) else { assert false; return }
+    assert down.body == 0
+    assert near(down.far, 5.0, 1.0e-9)
+    assert near(down.normal.y, 1.0, 1.0e-9)
+    // The floor is not there from below, and nothing counts that is too far or not looked for.
+    assert w.ray(v(3.0, -5.0, 3.0), math.DVec3.Y, 100.0, Sees {}).is_none()
+    assert w.ray(v(-10.0, 1.0, 0.0), math.DVec3.X, 4.0, Sees {}).is_none()
+    assert w.ray_all(v(-10.0, 1.0, 0.0), math.DVec3.X, 100.0, Sees { triggers: false }).len() == 2
+    assert w.ray_all(v(-10.0, 1.0, 0.0), math.DVec3.X, 100.0, Sees { layers: 1 << 4 }).len() == 1
+    // From inside, a shape is not met.
+    assert w.ray_all(v(0.0, 1.0, 0.0), math.DVec3.X, 100.0, Sees {}).len() == 1
+}
+
+test "a ball finds what is near it and what it rolls into" {
+    let w = room()
+    assert w.around(v(-5.0, 1.0, 1.2), 0.8, Sees {}) == [1u64]
+    assert w.around(v(-5.0, 1.0, 1.4), 0.8, Sees {}).is_empty()
+    assert w.around(v(3.0, 0.3, 3.0), 0.5, Sees {}) == [0u64]
+    let .Some(h) = w.roll(v(-3.0, 1.0, 0.0), 0.5, math.DVec3.X, 50.0, Sees {}) else { assert false; return }
+    assert h.body == 2
+    assert near(h.far, 2.0, 0.01)
+    let .Some(down) = w.roll(v(3.0, 4.0, 3.0), 0.5, math.DVec3.NEG_Y, 50.0, Sees {}) else { assert false; return }
+    assert near(down.far, 3.5, 0.01)
+}
+
+test "a walker walks on the floor, along walls and up steps" {
+    let w = World.new()
+    w.floor(Rough {})
+    // A wall across the way, a low step, and a high one.
+    for (at, size) in [(v(3.0, 1.0, 0.0), v(1.0, 2.0, 4.0)), (v(0.0, 0.1, 4.0), v(4.0, 0.2, 2.0)), (v(0.0, 0.5, -4.0), v(4.0, 1.0, 2.0))] { let b = w.add(Body {}, at); w.give(b, Shape.solid(box_hull(size.x, size.y, size.z))); w.settle(b) }
+    let who = Walker { at: v(0.0, 1.02, 0.0) }
+    let walk = who
+    // Against the wall and along it.
+    let side = false
+    for _ in 0..100 { let r = w.walk(walk, v(0.05, -0.05, 0.02), Sees {}); walk.at = r.at; side = side || r.side; assert r.ground }
+    assert side
+    assert near(walk.at.x, 2.0 - 0.02, 0.01)
+    assert walk.at.z > 1.9
+    assert near(walk.at.y, 1.02, 0.01)
+    // Up the low step, but not up the high one.
+    walk = who
+    for _ in 0..80 { walk.at = w.walk(walk, v(0.0, -0.05, 0.05), Sees {}).at }
+    assert near(walk.at.z, 4.0, 0.1)
+    assert near(walk.at.y, 1.22, 0.01)
+    walk = who
+    for _ in 0..80 { walk.at = w.walk(walk, v(0.0, -0.05, -0.05), Sees {}).at }
+    assert near(walk.at.z, -2.48, 0.05)
+    assert near(walk.at.y, 1.02, 0.01)
+}
+
+test "a walker gets up a gentle slope, but not up a steep one" {
+    for (up, far) in [(0.5f64, true), (2.0f64, false)] {
+        let w = World.new()
+        w.floor(Rough {})
+        let b = w.add(Body { turn: math.DQuat.from_rotation_arc(math.DVec3.Y, v(-up, 1.0, 0.0).normalize_or_zero()) }, v(10.0, 0.0, 0.0))
+        w.give(b, Shape.solid(box_hull(40.0, 1.0, 10.0)))
+        w.settle(b)
+        let who = Walker { at: v(-15.0, 20.0, 0.0), step: 0.0 }
+        // Falls onto the floor first.
+        for _ in 0..200 { who.at = w.walk(who, v(0.0, -0.1, 0.0), Sees {}).at }
+        for _ in 0..900 { who.at = w.walk(who, v(0.05, -0.05, 0.0), Sees {}).at }
+        if far { assert who.at.y > 8.0 } else { assert who.at.y < 1.3 }
+    }
+}

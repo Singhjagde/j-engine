@@ -1,0 +1,187 @@
+/// Questions about the world: what a ray hits, what is near a point, and what a ball would bump into.
+namespace physics
+
+/// What counts when somebody looks around: layers, one bit for each, and whether triggers are seen.
+@derive(Copy, Eq) pub struct Sees { layers: u32 = 0xffff_ffff, triggers: bool = true, but: Option<u64> = .None }
+
+/// Where something meets a shape. `normal` points away from the shape.
+@derive(Copy, Eq) pub struct Hit { shape: u64, body: u64, at: math.DVec3, normal: math.DVec3, far: f64 }
+
+fn World.is_seen(w: World, shape: u64, sees: Sees) -> bool {
+    let s = w.shapes[shape]
+    !s.gone && (sees.layers >> (s.layer & 31)) & 1 == 1 && (sees.triggers || !s.trigger) && sees.but != .Some(s.body)
+}
+
+/// A ray against a ball. One that starts inside meets nothing.
+priv fn ray_ball(from: math.DVec3, way: math.DVec3, middle: math.DVec3, r: f64) -> Option<f64> {
+    let m = from.sub(middle)
+    let (b, c) = (m.dot(way), m.length_sq() - r * r)
+    if c <= 0.0 || b > 0.0 { return .None }
+    let all = b * b - c
+    if all < 0.0 { .None } else { .Some(-b - std.f64.sqrt(all)) }
+}
+
+priv fn ray_rod(from: math.DVec3, way: math.DVec3, a: math.DVec3, b: math.DVec3, r: f64) -> Option<(f64, math.DVec3)> {
+    let long = a.distance(b)
+    let best: Option<(f64, math.DVec3)> = .None
+    if nearest_on_line(from, a, b).distance_sq(from) <= r * r { return .None }
+    for p in (if long > 1.0e-9 { [a, b] } else { [a, a] }) { if ray_ball(from, way, p, r) is .Some(t) { if best is .Some(x) { if x.0 <= t { continue } }; best = .Some((t, from.add(way.scale(t)).sub(p).scale(1.0 / r))) } }
+    if long <= 1.0e-9 { return best }
+    let d = b.sub(a).scale(1.0 / long)
+    let m = from.sub(a)
+    let (md, nd) = (m.dot(d), way.dot(d))
+    let k = 1.0 - nd * nd
+    if k > 1.0e-12 {
+        let h = m.dot(way) - md * nd
+        let all = h * h - k * (m.length_sq() - md * md - r * r)
+        if all >= 0.0 {
+            let t = (-h - std.f64.sqrt(all)) / k
+            let s = md + t * nd
+            if t >= 0.0 && s >= 0.0 && s <= long { return .Some((t, m.add(way.scale(t)).sub(d.scale(s)).scale(1.0 / r))) }
+        }
+    }
+    best
+}
+
+priv fn ray_hull(h: Hull, from: math.DVec3, way: math.DVec3) -> Option<(f64, math.DVec3)> {
+    let (into, out, face) = (-1.0f64, 1.0e300f64, 0u64)
+    for f in 0..h.faces.len() {
+        let (g, s) = (h.faces[f].gap(from), h.faces[f].normal.dot(way))
+        if std.f64.abs(s) < 1.0e-15 { if g > 0.0 { return .None } else { continue } }
+        let t = -g / s
+        if s < 0.0 { if t > into { into = t; face = f } } else { out = std.f64.min(out, t) }
+        if into > out { return .None }
+    }
+    if into < 0.0 { .None } else { .Some((into, h.faces[face].normal)) }
+}
+
+priv fn ray_mesh(m: Mesh, from: math.DVec3, way: math.DVec3, far: f64) -> Option<(f64, math.DVec3)> {
+    let found: Vec<u64> = []
+    m.tree.in_way(from, way, far, mut found)
+    let best: Option<(f64, math.DVec3)> = .None
+    let least = far
+    for t in found {
+        let (g, s) = (m.faces[t].gap(from), m.faces[t].normal.dot(way))
+        // From behind, a triangle is not there.
+        if s >= -1.0e-15 || g < 0.0 { continue }
+        let d = -g / s
+        if d > least { continue }
+        let p = from.add(way.scale(d))
+        let inside = for i in 0u64..3u64 { let (a, b) = (m.points[m.corners[t * 3 + i]], m.points[m.corners[t * 3 + (i + 1) % 3]]); if p.sub(a).dot(b.sub(a).cross(m.faces[t].normal)) > 1.0e-9 { break false } } else { true }
+        if inside { least = d; best = .Some((d, m.faces[t].normal)) }
+    }
+    best
+}
+
+priv fn World.ray_shape(w: World, i: u64, from: math.DVec3, way: math.DVec3, far: f64) -> Option<Hit> {
+    let found: Option<(f64, math.DVec3)> = match w.shapes[i].form {
+        .Rod => ray_rod(from, way, w.shapes[i].now_a, w.shapes[i].now_b, w.shapes[i].radius)
+        .Hull => ray_hull(w.shapes[i].now, from, way)
+        .Mesh => {
+            let (at, turn) = w.place(w.shapes[i].body)
+            let back = turn.inverse()
+            if ray_mesh(w.shapes[i].mesh, back.mul_vec3(from.sub(at)), back.mul_vec3(way), far) is .Some(x) { .Some((x.0, turn.mul_vec3(x.1))) } else { .None }
+        }
+    }
+    let .Some(x) = found else { return .None }
+    if x.0 > far { .None } else { .Some(Hit { shape: i, body: w.shapes[i].body, at: from.add(way.scale(x.0)), normal: x.1, far: x.0 }) }
+}
+
+/// Everything that a ray meets, the nearest first. `way` has the length 1.
+pub fn World.ray_all(w: World, from: math.DVec3, way: math.DVec3, far: f64, sees: Sees) -> Vec<Hit> {
+    let out: Vec<Hit> = []
+    let one_by = v(1.0 / way.x, 1.0 / way.y, 1.0 / way.z)
+    for i in 0..w.shapes.len() { if w.is_seen(i, sees) && w.shapes[i].around.in_way(from, one_by, far) { if w.ray_shape(i, from, way, far) is .Some(h) { out.push(h) } } }
+    out.sort_by_key({ h => h.far.to_bits() })
+    out
+}
+
+/// The first thing that a ray meets.
+pub fn World.ray(w: World, from: math.DVec3, way: math.DVec3, far: f64, sees: Sees) -> Option<Hit> {
+    let best: Option<Hit> = .None
+    let least = far
+    let one_by = v(1.0 / way.x, 1.0 / way.y, 1.0 / way.z)
+    for i in 0..w.shapes.len() {
+        if !w.is_seen(i, sees) || !w.shapes[i].around.in_way(from, one_by, least) { continue }
+        if w.ray_shape(i, from, way, least) is .Some(h) { if h.far < least || best.is_none() { least = h.far; best = .Some(h) } }
+    }
+    best
+}
+
+/// How far a point is from the surface of a shape, when that is less than `most`.
+priv fn World.nearest(w: World, i: u64, p: math.DVec3, most: f64) -> Option<Nearest> {
+    let n = match w.shapes[i].form {
+        .Rod => {
+            let q = nearest_on_line(p, w.shapes[i].now_a, w.shapes[i].now_b)
+            let far = p.distance(q)
+            let normal = if far > 1.0e-9 { p.sub(q).scale(1.0 / far) } else { math.DVec3.Y }
+            Nearest { gap: far - w.shapes[i].radius, normal, at: q.add(normal.scale(w.shapes[i].radius)) }
+        }
+        .Hull => w.shapes[i].now.nearest(p)
+        .Mesh => {
+            let out = Touching {}
+            let pad = Pad.new()
+            let (at, turn) = w.place(w.shapes[i].body)
+            mesh_rod(w.shapes[i].mesh, turn.to_mat3(), at, p, p, 0.0, Bounds { low: p, high: p }, most, mut out, mut pad)
+            let best = Nearest { gap: 1.0e300, normal: math.DVec3.Y, at: p }
+            for g in out.groups { for k in g.first..g.first + g.count { let gap = out.spots[k].gap; if gap < best.gap { best = Nearest { gap, normal: g.normal, at: p.sub(g.normal.scale(gap)) } } } }
+            best
+        }
+    }
+    if n.gap < most { .Some(n) } else { .None }
+}
+
+/// The shapes that a ball touches.
+pub fn World.around(w: World, middle: math.DVec3, radius: f64, sees: Sees) -> Vec<u64> {
+    let near = Bounds { low: middle, high: middle }.grown(radius)
+    [i for i in 0..w.shapes.len() if w.is_seen(i, sees) && w.shapes[i].around.meets(near) && w.nearest(i, middle, radius).is_some()]
+}
+
+/// The first thing that a ball meets on its way. `far` tells how far its middle gets. What it touches
+/// from the start does not count.
+pub fn World.roll(w: World, from: math.DVec3, radius: f64, way: math.DVec3, far: f64, sees: Sees) -> Option<Hit> {
+    let along = Bounds.nothing().with(from).with(from.add(way.scale(far))).grown(radius)
+    let best: Option<Hit> = .None
+    let least = far
+    for i in 0..w.shapes.len() {
+        if !w.is_seen(i, sees) || !w.shapes[i].around.meets(along) { continue }
+        let t = 0.0
+        let first = true
+        for _ in 0..64 {
+            // As far as the nearest point is away, nothing can be in the way.
+            let .Some(n) = w.nearest(i, from.add(way.scale(t)), radius + least - t + 0.001) else { break }
+            let room = n.gap - radius
+            if room < 0.0005 {
+                if first || n.normal.dot(way) >= 0.0 { break }
+                least = t
+                best = .Some(Hit { shape: i, body: w.shapes[i].body, at: n.at, normal: n.normal, far: t })
+                break
+            }
+            first = false
+            t += room
+            if t >= least { break }
+        }
+    }
+    best
+}
+
+/// Keeps what is very fast on its side of walls: where the middle of a body passed through something
+/// that stands still, it goes back to it.
+fn World.keep_back(mut w: World, body: u64, before: math.DVec3) {
+    let b = w.bodies[body]
+    let way = b.at.sub(before)
+    let far = way.length()
+    if far < b.thin || b.shapes.is_empty() || b.shapes.all({ i => w.shapes[i].trigger }) { return }
+    let (thin, layer) = (b.thin, w.shapes[b.shapes[0]].layer & 31)
+    let found: Vec<u64> = []
+    let to = way.scale(1.0 / far)
+    w.still.in_way(before, to, far, mut found)
+    let one_by = v(1.0 / to.x, 1.0 / to.y, 1.0 / to.z)
+    let least = far
+    for f in found {
+        let i = w.still_shapes[f]
+        if w.shapes[i].trigger || w.shapes[i].gone || (w.meets[layer.to_u64()] >> (w.shapes[i].layer & 31)) & 1 == 0 || !w.shapes[i].around.in_way(before, one_by, least) { continue }
+        if w.ray_shape(i, before, to, least) is .Some(h) { least = h.far }
+    }
+    if least < far { w.bodies[body].at = before.add(to.scale(std.f64.max(least - thin, 0.0))) }
+}

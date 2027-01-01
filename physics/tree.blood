@@ -1,0 +1,94 @@
+/// Boxes around things, and a tree of such boxes that finds quickly what is near.
+namespace physics
+
+fn v(x: f64, y: f64, z: f64) -> math.DVec3 { math.DVec3 { x, y, z } }
+
+/// A box along the axes of the world.
+@derive(Copy, Eq) pub struct Bounds { low: math.DVec3, high: math.DVec3 }
+
+/// A box that holds nothing yet.
+pub fn Bounds.nothing() -> Bounds { Bounds { low: v(1.0e30, 1.0e30, 1.0e30), high: v(-1.0e30, -1.0e30, -1.0e30) } }
+pub fn Bounds.with(b: Bounds, p: math.DVec3) -> Bounds { Bounds { low: b.low.min(p), high: b.high.max(p) } }
+pub fn Bounds.around(a: Bounds, b: Bounds) -> Bounds { Bounds { low: a.low.min(b.low), high: a.high.max(b.high) } }
+pub fn Bounds.grown(b: Bounds, by: f64) -> Bounds { Bounds { low: v(b.low.x - by, b.low.y - by, b.low.z - by), high: v(b.high.x + by, b.high.y + by, b.high.z + by) } }
+pub fn Bounds.middle(b: Bounds) -> math.DVec3 { b.low.add(b.high).scale(0.5) }
+pub fn Bounds.meets(a: Bounds, b: Bounds) -> bool { a.low.x <= b.high.x && b.low.x <= a.high.x && a.low.y <= b.high.y && b.low.y <= a.high.y && a.low.z <= b.high.z && b.low.z <= a.high.z }
+
+/// The box around a box that is moved and turned.
+fn Bounds.placed(b: Bounds, turn: math.DMat3, at: math.DVec3) -> Bounds {
+    let half = b.high.sub(b.low).scale(0.5)
+    let middle = turn.mul_vec3(b.middle()).add(at)
+    let (x, y, z) = (turn.x_axis.abs().scale(half.x), turn.y_axis.abs().scale(half.y), turn.z_axis.abs().scale(half.z))
+    let reach = x.add(y).add(z)
+    Bounds { low: middle.sub(reach), high: middle.add(reach) }
+}
+
+/// Whether a ray meets the box before `far`. `one_by` holds 1 divided by each part of its direction.
+fn Bounds.in_way(b: Bounds, from: math.DVec3, one_by: math.DVec3, far: f64) -> bool {
+    let (low, high) = (0.0f64, far)
+    for (a, h, f, o) in [(b.low.x, b.high.x, from.x, one_by.x), (b.low.y, b.high.y, from.y, one_by.y), (b.low.z, b.high.z, from.z, one_by.z)] {
+        let (s, t) = ((a - f) * o, (h - f) * o)
+        // A ray along a face of the box divides zero by zero; such a side decides nothing.
+        if s != s || t != t { continue }
+        low = std.f64.max(low, std.f64.min(s, t))
+        high = std.f64.min(high, std.f64.max(s, t))
+    }
+    low <= high
+}
+
+/// A branch has `count` 0 and its two parts at `at` and `at + 1`; a leaf has things from `order[at]` on.
+@derive(Copy) struct Node { around: Bounds, at: u64 = 0, count: u64 = 0 }
+
+/// Boxes sorted into boxes. It is made again when they move, which takes less time than it saves.
+pub struct Tree { nodes: Vec<Node> = [], order: Vec<u64> = [] }
+
+/// How many things a leaf may hold.
+priv const LEAF: u64 = 4
+
+pub fn Tree.of(boxes: Vec<Bounds>) -> Tree {
+    let t = Tree { order: [i for i in 0..boxes.len()] }
+    if boxes.is_empty() { return t }
+    t.nodes.push(Node { around: Bounds.nothing() })
+    t.part(boxes, 0, 0, boxes.len())
+    t
+}
+
+/// Fills a node with the things from `from` to `to`, and parts them while there are many.
+priv fn Tree.part(mut t: Tree, boxes: Vec<Bounds>, node: u64, from: u64, to: u64) {
+    let around = Bounds.nothing()
+    let middles = Bounds.nothing()
+    for i in from..to { let b = boxes[t.order[i]]; around = around.around(b); middles = middles.with(b.middle()) }
+    if to - from <= LEAF { t.nodes[node] = Node { around, at: from, count: to - from }; return }
+    let wide = middles.high.sub(middles.low)
+    let axis: u64 = if wide.x >= wide.y && wide.x >= wide.z { 0 } else if wide.y >= wide.z { 1 } else { 2 }
+    let cut = along(middles.middle(), axis)
+    let at = from
+    for i in from..to { if along(boxes[t.order[i]].middle(), axis) < cut { let x = t.order[i]; t.order[i] = t.order[at]; t.order[at] = x; at += 1 } }
+    // Things in one heap are parted in two halves, no matter which.
+    if at == from || at == to { at = (from + to) / 2 }
+    let first = t.nodes.len()
+    t.nodes.push(Node { around })
+    t.nodes.push(Node { around })
+    t.nodes[node] = Node { around, at: first }
+    t.part(boxes, first, from, at)
+    t.part(boxes, first + 1, at, to)
+}
+
+fn along(p: math.DVec3, axis: u64) -> f64 { if axis == 0 { p.x } else if axis == 1 { p.y } else { p.z } }
+
+/// Adds the numbers of all things whose leaf touches the box to `found`. The boxes of the things
+/// themselves are to be compared afterwards.
+pub fn Tree.near(t: Tree, b: Bounds, mut found: Vec<u64>) { if t.nodes.len() > 0 { t.near_in(0, b, mut found) } }
+priv fn Tree.near_in(t: Tree, node: u64, b: Bounds, mut found: Vec<u64>) {
+    let n = t.nodes[node]
+    if !n.around.meets(b) { return }
+    if n.count > 0 { for i in n.at..n.at + n.count { found.push(t.order[i]) } } else { t.near_in(n.at, b, mut found); t.near_in(n.at + 1, b, mut found) }
+}
+
+/// The same for what a ray passes before `far`.
+pub fn Tree.in_way(t: Tree, from: math.DVec3, way: math.DVec3, far: f64, mut found: Vec<u64>) { if t.nodes.len() > 0 { t.in_way_in(0, from, v(1.0 / way.x, 1.0 / way.y, 1.0 / way.z), far, mut found) } }
+priv fn Tree.in_way_in(t: Tree, node: u64, from: math.DVec3, one_by: math.DVec3, far: f64, mut found: Vec<u64>) {
+    let n = t.nodes[node]
+    if !n.around.in_way(from, one_by, far) { return }
+    if n.count > 0 { for i in n.at..n.at + n.count { found.push(t.order[i]) } } else { t.in_way_in(n.at, from, one_by, far, mut found); t.in_way_in(n.at + 1, from, one_by, far, mut found) }
+}

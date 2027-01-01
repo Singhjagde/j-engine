@@ -186,7 +186,7 @@ pub fn save_project(path: str, b: Book) needs { Desk } fails { Trouble } {
 }
 
 /// Where a Scene view looked.
-@derive(Copy, std.Json) pub struct SavedLook { x: f64 = 0.0, y: f64 = 0.0, z: f64 = 0.0, yaw: f64 = -32.0, pitch: f64 = 24.0, size: f64 = 5.0, flat: bool = false, two_d: bool = false }
+@derive(Copy, std.Json) pub struct SavedLook { x: f64 = 0.0, y: f64 = 0.0, z: f64 = 0.0, yaw: f64 = 32.0, pitch: f64 = 25.0, size: f64 = 5.0, flat: bool = false, two_d: bool = false }
 
 /// What the editor remembers about a project on this computer.
 @derive(std.Json) pub struct ProjectState {

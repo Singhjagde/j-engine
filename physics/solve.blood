@@ -1,0 +1,184 @@
+/// Works out how bodies push each other, and moves them.
+///
+/// Every step is cut into parts. In each of them, points that are inside each other are pulled apart by
+/// stiff, lazy springs, then everything moves, and then the speed that came from the springs is taken out
+/// again. Towers stand still this way without many rounds over all points.
+namespace physics
+
+/// How a body moves during one step.
+@derive(Copy) struct Motion { speed: math.DVec3, spin: math.DVec3, shift: math.DVec3, turn: math.DQuat }
+/// How easily it moves and turns, along the axes of the world. Zero for what stands still.
+@derive(Copy) struct Ease { light: math.DVec3 = math.DVec3.ZERO, easy: Sym = Sym {} }
+
+/// No faster than this, things that are inside each other come out again, in meters in a second.
+priv const OUT_SPEED: f64 = 4.0
+/// Nothing turns faster, in radians in a second.
+priv const MOST_SPIN: f64 = 60.0
+
+fn Motion.at(m: Motion, from: math.DVec3) -> math.DVec3 { v(m.speed.x + m.spin.y * from.z - m.spin.z * from.y, m.speed.y + m.spin.z * from.x - m.spin.x * from.z, m.speed.z + m.spin.x * from.y - m.spin.y * from.x) }
+fn Motion.kick(mut m: Motion, e: Ease, push: math.DVec3, from: math.DVec3) {
+    m.speed = v(m.speed.x + push.x * e.light.x, m.speed.y + push.y * e.light.y, m.speed.z + push.z * e.light.z)
+    m.spin = m.spin.add(e.easy.mul(from.cross(push)))
+}
+
+/// What one unit of speed along `way` costs at a point of both bodies.
+priv fn hardness(a: Ease, b: Ease, from_a: math.DVec3, from_b: math.DVec3, way: math.DVec3) -> f64 {
+    let (x, y) = (from_a.cross(way), from_b.cross(way))
+    let all = way.dot(way.mul(a.light)) + way.dot(way.mul(b.light)) + x.dot(a.easy.mul(x)) + y.dot(b.easy.mul(y))
+    if all > 0.0 { 1.0 / all } else { 0.0 }
+}
+
+fn turned_by(q: math.DQuat, angle: math.DVec3) -> math.DQuat {
+    let (x, y, z) = (angle.x * 0.5, angle.y * 0.5, angle.z * 0.5)
+    let n = math.DQuat { x: q.x + x * q.w + y * q.z - z * q.y, y: q.y + y * q.w + z * q.x - x * q.z, z: q.z + z * q.w + x * q.y - y * q.x, w: q.w - x * q.x - y * q.y - z * q.z }
+    let one_by = 1.0 / std.f64.sqrt(n.x * n.x + n.y * n.y + n.z * n.z + n.w * n.w)
+    math.DQuat { x: n.x * one_by, y: n.y * one_by, z: n.z * one_by, w: n.w * one_by }
+}
+
+fn World.solve(mut w: World, step: f64) {
+    let parts = std.num.max(w.parts, 1)
+    let h = step / parts.to_f64()
+    let m: Vec<Motion> = []
+    let e: Vec<Ease> = []
+    let awake: Vec<u64> = []
+    for i in 0..w.bodies.len() {
+        let b = w.bodies[i]
+        let moves = !b.gone && b.moves != .Never && !b.asleep
+        if moves { awake.push(i) }
+        m.push(Motion { speed: if moves { b.speed } else { math.DVec3.ZERO }, spin: if moves { b.spin } else { math.DVec3.ZERO }, shift: math.DVec3.ZERO, turn: math.DQuat.IDENTITY })
+        e.push(if moves && b.moves == .Freely { Ease { light: b.light(), easy: b.easy.turned(b.turn.to_mat3()) } } else { Ease {} })
+    }
+    if awake.is_empty() { return }
+    w.prepare(m, e, h)
+    w.prepare_joints(m, e, h)
+    for _ in 0..parts {
+        for i in awake {
+            let b = w.bodies[i]
+            if b.moves != .Freely { continue }
+            let pull = if b.falls { w.pull } else { math.DVec3.ZERO }
+            let speed = m[i].speed.add(v(if b.hold & HOLD_X != 0 { 0.0 } else { pull.x }, if b.hold & HOLD_Y != 0 { 0.0 } else { pull.y }, if b.hold & HOLD_Z != 0 { 0.0 } else { pull.z }).add(b.push.mul(e[i].light)).scale(h))
+            let spin = m[i].spin.add(e[i].easy.mul(b.twist).scale(h)).scale(1.0 / (1.0 + h * b.spin_drag))
+            let fast = spin.length()
+            m[i].speed = speed.scale(1.0 / (1.0 + h * b.drag))
+            m[i].spin = if fast > MOST_SPIN { spin.scale(MOST_SPIN / fast) } else { spin }
+        }
+        w.start_warm(mut m, e)
+        w.solve_joints(mut m, e, true, h)
+        w.push_apart(mut m, e, true, h)
+        for i in awake { m[i].shift = m[i].shift.add(m[i].speed.scale(h)); m[i].turn = turned_by(m[i].turn, m[i].spin.scale(h)) }
+        w.solve_joints(mut m, e, false, h)
+        w.push_apart(mut m, e, false, h)
+    }
+    w.throw_back(mut m, e)
+    for i in awake {
+        let turn = m[i].turn.mul(w.bodies[i].turn).normalize_or_identity()
+        let before = w.bodies[i].at
+        w.bodies[i].at = before.add(m[i].shift)
+        w.bodies[i].turn = turn
+        w.bodies[i].speed = m[i].speed
+        w.bodies[i].spin = m[i].spin
+        if w.bodies[i].moves == .Freely && m[i].shift.length() > w.bodies[i].thin { w.keep_back(i, before) }
+    }
+    w.break_joints(step)
+}
+
+/// Works out what stays the same for every point during the step.
+priv fn World.prepare(mut w: World, m: Vec<Motion>, e: Vec<Ease>, h: f64) {
+    let beats = std.f64.min(30.0, 0.25 / h)
+    let (firm, soft) = (Soft.of(beats * 2.0, 10.0, h), Soft.of(beats, 10.0, h))
+    for i in 0..w.contacts.len() {
+        let c = w.contacts[i]
+        if c.idle { continue }
+        w.contacts[i].soft = if w.bodies[c.a].moves == .Freely && w.bodies[c.b].moves == .Freely { soft } else { firm }
+        let (at_a, at_b) = (w.bodies[c.a].at, w.bodies[c.b].at)
+        for k in c.first..c.first + c.count {
+            let s = w.spots[k]
+            s.from_a = s.at.sub(at_a)
+            s.from_b = s.at.sub(at_b)
+            s.rest = s.gap - s.from_b.sub(s.from_a).dot(c.normal)
+            s.hard = hardness(e[c.a], e[c.b], s.from_a, s.from_b, c.normal)
+            s.hard_side = hardness(e[c.a], e[c.b], s.from_a, s.from_b, c.side)
+            s.hard_up = hardness(e[c.a], e[c.b], s.from_a, s.from_b, c.up)
+            s.meet = m[c.b].at(s.from_b).sub(m[c.a].at(s.from_a)).dot(c.normal)
+            s.most = 0.0
+            w.spots[k] = s
+        }
+    }
+}
+
+/// Pushes as much as in the last part, which is nearly right already.
+priv fn World.start_warm(w: World, mut m: Vec<Motion>, e: Vec<Ease>) {
+    for c in w.contacts {
+        if c.idle { continue }
+        let (a, b) = (m[c.a], m[c.b])
+        for k in c.first..c.first + c.count {
+            let s = w.spots[k]
+            let push = c.normal.scale(s.push).add(c.side.scale(s.push_side)).add(c.up.scale(s.push_up))
+            a.kick(e[c.a], push.neg(), s.from_a)
+            b.kick(e[c.b], push, s.from_b)
+        }
+        m[c.a] = a
+        m[c.b] = b
+    }
+}
+
+/// One round over all points. With `pulls`, what is inside each other also comes apart.
+priv fn World.push_apart(mut w: World, mut m: Vec<Motion>, e: Vec<Ease>, pulls: bool, h: f64) {
+    let one_by = 1.0 / h
+    for i in 0..w.contacts.len() {
+        let c = w.contacts[i]
+        if c.idle { continue }
+        let (a, b) = (m[c.a], m[c.b])
+        let (x, y) = (e[c.a], e[c.b])
+        // Along the surface first: staying apart is more important, so it has the last word.
+        for k in c.first..c.first + c.count {
+            let s = w.spots[k]
+            let speed = b.at(s.from_b).sub(a.at(s.from_a))
+            let (old_side, old_up) = (s.push_side, s.push_up)
+            let (side, up) = (old_side - s.hard_side * speed.dot(c.side), old_up - s.hard_up * speed.dot(c.up))
+            let (most, all) = (c.rub * s.push, side * side + up * up)
+            if all > most * most { let by = most / std.f64.sqrt(all); side *= by; up *= by }
+            w.spots[k].push_side = side
+            w.spots[k].push_up = up
+            let push = c.side.scale(side - old_side).add(c.up.scale(up - old_up))
+            a.kick(x, push.neg(), s.from_a)
+            b.kick(y, push, s.from_b)
+        }
+        for k in c.first..c.first + c.count {
+            let s = w.spots[k]
+            let gap = b.shift.sub(a.shift).add(b.turn.mul_vec3(s.from_b)).sub(a.turn.mul_vec3(s.from_a)).dot(c.normal) + s.rest
+            let (back, weight, give) = if gap > 0.0 { (gap * one_by, 1.0f64, 0.0f64) } else if pulls { (std.f64.max(c.soft.pull * gap, -OUT_SPEED), c.soft.weight, c.soft.give) } else { (0.0f64, 1.0f64, 0.0f64) }
+            let speed = b.at(s.from_b).sub(a.at(s.from_a)).dot(c.normal)
+            let push = std.f64.max(s.push - s.hard * weight * (speed + back) - give * s.push, 0.0)
+            w.spots[k].push = push
+            w.spots[k].most = std.f64.max(s.most, push)
+            let more = c.normal.scale(push - s.push)
+            a.kick(x, more.neg(), s.from_a)
+            b.kick(y, more, s.from_b)
+        }
+        m[c.a] = a
+        m[c.b] = b
+    }
+}
+
+/// Gives back speed to what bounces.
+priv fn World.throw_back(mut w: World, mut m: Vec<Motion>, e: Vec<Ease>) {
+    for i in 0..w.contacts.len() {
+        let c = w.contacts[i]
+        if c.idle || c.bounce <= 0.0 { continue }
+        let (a, b) = (m[c.a], m[c.b])
+        for k in c.first..c.first + c.count {
+            let s = w.spots[k]
+            if s.meet > -w.bounce_from || s.most == 0.0 { continue }
+            let speed = b.at(s.from_b).sub(a.at(s.from_a)).dot(c.normal)
+            let push = std.f64.max(s.push - s.hard * (speed + c.bounce * s.meet), 0.0)
+            w.spots[k].push = push
+            w.spots[k].most = std.f64.max(s.most, push)
+            let more = c.normal.scale(push - s.push)
+            a.kick(e[c.a], more.neg(), s.from_a)
+            b.kick(e[c.b], more, s.from_b)
+        }
+        m[c.a] = a
+        m[c.b] = b
+    }
+}

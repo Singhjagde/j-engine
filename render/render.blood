@@ -71,6 +71,8 @@ pub struct Helpers {
     /// The edges of all meshes, without or with their surfaces.
     wires: bool = false
     only_wires: bool = false
+    /// Chosen things get a line around them.
+    marks: bool = false
     /// The lines around chosen things, and around what is inside them.
     edge: gfx.Color = gfx.Color { r: 1.0, g: 0.4, b: 0.0, a: 1.0 }
     inner_edge: gfx.Color = gfx.Color { r: 0.37, g: 0.47, b: 0.98, a: 1.0 }
@@ -522,7 +524,7 @@ pub fn Renderer.draw(mut r: Renderer, mut g: gfx.Gpu, mut s: Screen, eye: Eye, w
         let key = (kind.to_u64() << 56) | (t.surface << 36) | (t.shape << 12) | (t.span & 4095)
         let seen = Seen { thing: i, key, far: middle.sub(eye.position).dot(eye.ahead()) }
         if coat.clear { clear.push(seen) } else { solid.push(seen) }
-        if t.mark > 0 { marked.push(seen) }
+        if t.mark > 0 && help.marks { marked.push(seen) }
     }
     solid.sort_by_key({ x => x.key })
     // Far ones first, so that near ones shine over them.

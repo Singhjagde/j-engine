@@ -49,7 +49,7 @@ fn App.show_inspector(mut a: App) needs { Desk } {
     let o = a.doc.scene.copy_of(active)
     for i in 0..o.parts.len() { a.show_part(objects, active, i) }
     a.show_materials(objects, active)
-    a.add_button(objects)
+    a.add_button(objects, list)
     a.ui.end_area(list)
     a.part_menu()
     // A file that is dropped on the empty part goes to the object.
@@ -387,7 +387,7 @@ fn App.shader_choice(mut a: App, path: str) {
 fn App.asset_fields(mut a: App, path: str) {
     let .Some(x) = a.stage.assets.get_cloned_str(path) else { return }
     let now = x.part.clone()
-    let around = a.around(a.playing())
+    let around = Around { skip: "shader", ..a.around(a.playing()) }
     a.ui.open(a.ui.key("fields of $path"), dir: .Column, w: gui.GROW, gap: 2.0, pad: gui.Edges { l: 18.0, t: 4.0, r: 6.0, b: 7.0 })
     let did = show_fields(mut a.ui, a.kinds, mut now, [], a.doc.scene, around)
     a.ui.close()
@@ -417,13 +417,13 @@ fn App.change_asset(mut a: App, path: str, part: scene.Part, name: str) {
 }
 
 /// The button that opens the list of components.
-priv fn App.add_button(mut a: App, objects: Vec<u64>) {
+priv fn App.add_button(mut a: App, objects: Vec<u64>, area: u64) {
     let t = a.ui.theme
     a.ui.group(w: gui.GROW, h: .Px(1.0), fill: t.heading_line)
     a.ui.close()
     a.ui.group(w: gui.GROW, x: .Middle, pad: gui.sides(8.0, 10.0))
     let menu = a.ui.key("add component")
-    let wide = std.f32.min(230.0 * a.text_part(), std.f32.max(a.ui.rect(a.ui.key("inspector")).w - 24.0, 120.0))
+    let wide = std.f32.min(230.0 * a.text_part(), std.f32.max(a.ui.rect(area).w - 24.0, 120.0))
     let pressed = a.ui.button("Add Component", w: .Px(wide), h: 24.0 * a.text_part())
     let id = a.ui.button_id("Add Component")
     if pressed || a.look.add == 1 {

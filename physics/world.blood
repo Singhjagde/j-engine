@@ -1,0 +1,576 @@
+/// The world that bodies live in: what they are, where they stand, and which of them meet.
+///
+/// Everything is in meters, kilograms and seconds. Two worlds that are made and used the same way give
+/// the same numbers on every computer.
+namespace physics
+
+/// `Never`: the ground and the walls. `Guided`: others tell where it goes, and it pushes what is in its
+/// way. `Freely`: it falls, rolls and is pushed.
+@derive(Copy, Eq, Show) pub enum Moves { Never, Guided, Freely }
+
+/// How the numbers of two surfaces become one. Of two different ways, the later one counts.
+@derive(Copy, Eq, Show) pub enum Mix { Average, Smallest, Product, Largest }
+
+/// What a surface is like. `sliding` brakes what moves over it, `resting` holds what lies still, and a
+/// `bounce` of 1 throws back everything.
+@derive(Copy, Eq, Show) pub struct Rough { sliding: f64 = 0.6, resting: f64 = 0.6, bounce: f64 = 0.0, rub_by: Mix = .Average, bounce_by: Mix = .Average }
+
+fn mixed(a: f64, b: f64, one: Mix, two: Mix) -> f64 {
+    let way = if rank_of_mix(one) >= rank_of_mix(two) { one } else { two }
+    match way { .Average => (a + b) * 0.5, .Smallest => std.f64.min(a, b), .Product => a * b, .Largest => std.f64.max(a, b) }
+}
+priv fn rank_of_mix(m: Mix) -> u8 { match m { .Average => 0, .Smallest => 1, .Product => 2, .Largest => 3 } }
+
+/// The bits of `Body.hold`: along which axes of the world a body may not move, and around which of its
+/// own axes it may not turn.
+pub const HOLD_X: u32 = 1
+pub const HOLD_Y: u32 = 2
+pub const HOLD_Z: u32 = 4
+pub const HOLD_TURN_X: u32 = 8
+pub const HOLD_TURN_Y: u32 = 16
+pub const HOLD_TURN_Z: u32 = 32
+
+pub struct Body {
+    moves: Moves = .Never
+    /// What the owner of the world calls it.
+    id: u64 = 0
+    /// Where the middle of its mass is, and how it is turned.
+    at: math.DVec3 = math.DVec3.ZERO
+    turn: math.DQuat = math.DQuat.IDENTITY
+    /// The middle of its mass, seen from its own origin.
+    middle: math.DVec3 = math.DVec3.ZERO
+    speed: math.DVec3 = math.DVec3.ZERO
+    /// How fast it turns: the axis, as long as the angle in one second.
+    spin: math.DVec3 = math.DVec3.ZERO
+    /// What pushes and twists it during the next step.
+    push: math.DVec3 = math.DVec3.ZERO
+    twist: math.DVec3 = math.DVec3.ZERO
+    mass: f64 = 1.0
+    drag: f64 = 0.0
+    spin_drag: f64 = 0.05
+    falls: bool = true
+    hold: u32 = 0
+    /// Never passes through others, no matter how fast.
+    quick: bool = false
+    asleep: bool = false
+    /// For how long it has been still.
+    calm: f64 = 0.0
+    gone: bool = false
+    /// How easy it is to turn around its own axes, how far its mass is spread, and half its smallest side.
+    easy: Sym = Sym {}
+    spread: f64 = 0.16
+    thin: f64 = 0.5
+    shapes: Vec<u64> = []
+}
+
+@derive(Copy, Eq, Show) pub enum Form { Rod, Hull, Mesh }
+
+/// What others bump into. Its places are seen from the body's origin.
+pub struct Shape {
+    form: Form = .Rod
+    /// A rod with round ends, or a ball when both ends are the same.
+    a: math.DVec3 = math.DVec3.ZERO
+    b: math.DVec3 = math.DVec3.ZERO
+    radius: f64 = 0.0
+    hull: Hull = Hull {}
+    mesh: Mesh = Mesh {}
+    rough: Rough = Rough {}
+    /// Others pass through it, but the world tells when they come and go.
+    trigger: bool = false
+    layer: u32 = 0
+    id: u64 = 0
+    body: u64 = 0
+    gone: bool = false
+    /// The same where the body stands now.
+    now_a: math.DVec3 = math.DVec3.ZERO
+    now_b: math.DVec3 = math.DVec3.ZERO
+    now: Hull = Hull {}
+    middle: math.DVec3 = math.DVec3.ZERO
+    around: Bounds = Bounds { low: math.DVec3.ZERO, high: math.DVec3.ZERO }
+    /// How far around it others are looked for.
+    reach: f64 = 0.0
+}
+
+pub fn Shape.ball(middle: math.DVec3, radius: f64) -> Shape { Shape { form: .Rod, a: middle, b: middle, radius } }
+pub fn Shape.rod(a: math.DVec3, b: math.DVec3, radius: f64) -> Shape { Shape { form: .Rod, a, b, radius } }
+pub fn Shape.solid(hull: Hull) -> Shape { Shape { form: .Hull, hull: hull.clone(), now: hull.clone() } }
+pub fn Shape.ground(move mesh: Mesh) -> Shape { Shape { form: .Mesh, mesh } }
+
+/// The box around the shape when its body stands at `at`.
+priv fn Shape.place(mut s: Shape, turn: math.DMat3, at: math.DVec3) {
+    match s.form {
+        .Rod => {
+            s.now_a = turn.mul_vec3(s.a).add(at)
+            s.now_b = turn.mul_vec3(s.b).add(at)
+            s.around = Bounds.nothing().with(s.now_a).with(s.now_b).grown(s.radius)
+        }
+        .Hull => { s.now.follow(s.hull, turn, at); s.around = s.now.bounds() }
+        .Mesh => s.around = s.mesh.around.placed(turn, at)
+    }
+    s.middle = s.around.middle()
+}
+
+priv fn Shape.bulk(s: Shape) -> Bulk { match s.form { .Rod => rod_bulk(s.a, s.b, s.radius), .Hull => s.hull.bulk(), .Mesh => { let half = s.mesh.around.high.sub(s.mesh.around.low).scale(0.5); rod_bulk(s.mesh.around.middle(), s.mesh.around.middle(), std.f64.max(half.length() * 0.6, 0.01)) } } }
+
+/// Two shapes that came together, still touch, or parted. With `trigger`, one lets the other through.
+@derive(Copy, Eq, Show) pub enum Happens { Starts, Stays, Ends }
+@derive(Copy, Eq, Show) pub struct Event { what: Happens, one: u64, two: u64, trigger: bool }
+
+/// Two shapes that touch, or will in a moment.
+@derive(Copy) pub struct Contact {
+    /// The shapes, and their bodies.
+    one: u64, two: u64, a: u64, b: u64
+    /// From the first to the second, and two directions along the surface.
+    normal: math.DVec3, side: math.DVec3, up: math.DVec3
+    first: u64, count: u64
+    rub: f64 = 0.0
+    bounce: f64 = 0.0
+    soft: Soft = Soft {}
+    /// Both bodies sleep.
+    idle: bool = false
+}
+
+/// One of the points where they do.
+@derive(Copy) pub struct Spot {
+    at: math.DVec3
+    gap: f64
+    /// The same point seen from the middle of both bodies, and how far apart they were without that.
+    from_a: math.DVec3 = math.DVec3.ZERO
+    from_b: math.DVec3 = math.DVec3.ZERO
+    rest: f64 = 0.0
+    /// What one unit of speed costs along each direction.
+    hard: f64 = 0.0
+    hard_side: f64 = 0.0
+    hard_up: f64 = 0.0
+    /// What was pushed so far, along the normal and along the surface.
+    push: f64 = 0.0
+    push_side: f64 = 0.0
+    push_up: f64 = 0.0
+    most: f64 = 0.0
+    /// How fast they came together.
+    meet: f64 = 0.0
+    /// The point on each body, to find it again in the next step.
+    own_a: math.DVec3 = math.DVec3.ZERO
+    own_b: math.DVec3 = math.DVec3.ZERO
+}
+
+/// A spring so stiff that it holds things apart, and so lazy that it does not throw them.
+@derive(Copy) pub struct Soft { pull: f64 = 0.0, weight: f64 = 1.0, give: f64 = 0.0 }
+fn Soft.of(beats: f64, damping: f64, step: f64) -> Soft {
+    let speed = 6.283_185_307_179_586 * beats
+    let a = 2.0 * damping + step * speed
+    let b = step * speed * a
+    Soft { pull: speed / a, weight: b / (1.0 + b), give: 1.0 / (1.0 + b) }
+}
+
+pub struct World {
+    /// What pulls everything down.
+    pull: math.DVec3 = math.DVec3 { x: 0.0, y: -9.81, z: 0.0 }
+    /// Into how many parts each step is cut. More make towers and chains stiffer.
+    parts: u64 = 4
+    /// Slower than this, nothing bounces.
+    bounce_from: f64 = 2.0
+    /// With less energy than this for each kilogram, a body falls asleep after a while.
+    calm_below: f64 = 0.005
+    /// For each of the 32 layers, one bit for every layer that it meets.
+    meets: Vec<u32> = []
+    bodies: Vec<Body> = []
+    shapes: Vec<Shape> = []
+    joints: Vec<Joint> = []
+    contacts: Vec<Contact> = []
+    spots: Vec<Spot> = []
+    /// What came together and parted in the last step.
+    events: Vec<Event> = []
+    /// The pairs that touch now, smaller numbers first.
+    touching: Vec<u64> = []
+    inside: Vec<u64> = []
+    /// Trees of what never moves, and of everything else.
+    still: Tree = Tree {}
+    still_shapes: Vec<u64> = []
+    still_old: bool = true
+    moving: Tree = Tree {}
+    moving_shapes: Vec<u64> = []
+    pad: Pad = Pad {}
+}
+
+/// Within this distance, things count as near.
+const NEAR: f64 = 0.02
+/// For how long a body has to be still before it falls asleep.
+const CALM: f64 = 0.5
+
+pub fn World.new() -> World { World { meets: Vec.filled(32, 0xffff_ffffu32), pad: Pad.new() } }
+
+/// Adds a body whose origin is at `place`. It counts when it has its shapes and `settle` was called.
+pub fn World.add(mut w: World, body: Body, place: math.DVec3) -> u64 {
+    let b = body.clone()
+    b.at = place.add(b.turn.mul_vec3(b.middle))
+    b.gone = false
+    for i in 0..w.bodies.len() { if w.bodies[i].gone { w.bodies[i] = b; return i } }
+    w.bodies.push(b)
+    w.bodies.len() - 1
+}
+
+/// Gives a body one more shape.
+pub fn World.give(mut w: World, body: u64, move shape: Shape) -> u64 {
+    let s = shape
+    s.body = body
+    s.gone = false
+    let at = w.shapes.len()
+    for i in 0..w.shapes.len() { if w.shapes[i].gone { at = i; break } }
+    if at < w.shapes.len() { w.shapes[at] = s } else { w.shapes.push(s) }
+    w.bodies[body].shapes.push(at)
+    at
+}
+
+/// Works out how the mass of a body lies, from the shapes that it has. Call it after they changed.
+pub fn World.settle(mut w: World, body: u64) {
+    let place = w.place(body)
+    let list = w.bodies[body].shapes.clone()
+    let (volume, sum) = (0.0f64, math.DVec3.ZERO)
+    let parts: Vec<Bulk> = []
+    let around = Bounds.nothing()
+    for i in list {
+        let bulk = w.shapes[i].bulk()
+        let (turn, at) = (math.DMat3.from_quat(math.DQuat.IDENTITY), math.DVec3.ZERO)
+        w.shapes[i].place(turn, at)
+        around = around.around(w.shapes[i].around)
+        if w.shapes[i].trigger || bulk.volume <= 0.0 { continue }
+        volume += bulk.volume
+        sum = sum.add(bulk.middle.scale(bulk.volume))
+        parts.push(bulk)
+    }
+    let b = w.bodies[body].clone()
+    b.middle = if volume > 0.0 { sum.scale(1.0 / volume) } else { math.DVec3.ZERO }
+    let turning = Sym {}
+    for p in parts { turning = turning.add(moved_turning(p.turning, p.volume, p.middle.sub(b.middle))) }
+    // Without a shape, it turns like a ball of half a meter.
+    turning = if volume > 0.0 { turning.scale(b.mass / volume) } else { Sym { xx: b.mass * 0.1, yy: b.mass * 0.1, zz: b.mass * 0.1 } }
+    b.spread = (turning.xx + turning.yy + turning.zz) / (3.0 * b.mass)
+    let size = around.high.sub(around.low)
+    b.thin = if list.is_empty() { 0.5 } else { std.f64.max(std.f64.min(size.x, std.f64.min(size.y, size.z)) * 0.5, 0.001) }
+    let (x, y, z) = (b.hold & HOLD_TURN_X != 0, b.hold & HOLD_TURN_Y != 0, b.hold & HOLD_TURN_Z != 0)
+    if x || y { turning.xy = 0.0 }
+    if x || z { turning.xz = 0.0 }
+    if y || z { turning.yz = 0.0 }
+    let easy = turning.inverse()
+    if x { easy.xx = 0.0 }
+    if y { easy.yy = 0.0 }
+    if z { easy.zz = 0.0 }
+    b.easy = easy
+    b.at = place.0.add(b.turn.mul_vec3(b.middle))
+    w.bodies[body] = b
+    w.place_shapes(body)
+    if w.bodies[body].moves == .Never { w.still_old = true }
+}
+
+/// Where the origin of a body is, and how it is turned.
+pub fn World.place(w: World, body: u64) -> (math.DVec3, math.DQuat) {
+    let b = w.bodies[body]
+    (b.at.sub(b.turn.mul_vec3(b.middle)), b.turn)
+}
+
+/// Puts a body somewhere else at once.
+pub fn World.put(mut w: World, body: u64, place: math.DVec3, turn: math.DQuat) {
+    w.bodies[body].turn = turn.normalize_or_identity()
+    w.bodies[body].at = place.add(w.bodies[body].turn.mul_vec3(w.bodies[body].middle))
+    w.place_shapes(body)
+    w.wake(body)
+    if w.bodies[body].moves == .Never { w.still_old = true }
+}
+
+/// Lets a guided body go to a place during the next step, so that it takes along what stands on it.
+pub fn World.guide(mut w: World, body: u64, place: math.DVec3, turn: math.DQuat, step: f64) {
+    let b = w.bodies[body]
+    let to = turn.normalize_or_identity()
+    let at = place.add(to.mul_vec3(b.middle))
+    let way = to.mul(b.turn.inverse())
+    if way.w < 0.0 { way = math.DQuat { x: -way.x, y: -way.y, z: -way.z, w: -way.w } }
+    // The angle from its half sine, without asking for a function that differs between computers.
+    let half = v(way.x, way.y, way.z)
+    let s = std.f64.min(half.length_sq(), 1.0)
+    let speed = at.sub(b.at).scale(1.0 / step)
+    let spin = half.scale(2.0 * (1.0 + s * (1.0 / 6.0 + s * (0.075 + s * 0.044_642_857))) / step)
+    if speed.length_sq() + spin.length_sq() > 1.0e-12 { w.wake(body) }
+    w.bodies[body].speed = speed
+    w.bodies[body].spin = spin
+}
+
+/// Takes a body and its shapes out of the world.
+pub fn World.remove(mut w: World, body: u64) {
+    w.wake(body)
+    let list = std.mem.replace(mut w.bodies[body].shapes, [])
+    for i in list { w.shapes[i] = Shape { gone: true } }
+    w.contacts.retain({ c => c.a != body && c.b != body })
+    w.touching = [p for p in w.touching if !list.contains(p >> 32) && !list.contains(p & 0xffff_ffff)]
+    w.inside = [p for p in w.inside if !list.contains(p >> 32) && !list.contains(p & 0xffff_ffff)]
+    w.joints.retain({ j => j.a != .Some(body) && j.b != .Some(body) })
+    w.bodies[body] = Body { gone: true }
+    w.still_old = true
+}
+
+/// Wakes a body and what touches it.
+pub fn World.wake(mut w: World, body: u64) {
+    w.bodies[body].asleep = false
+    w.bodies[body].calm = 0.0
+    for c in w.contacts { let other = if c.a == body { c.b } else if c.b == body { c.a } else { continue }; w.bodies[other].calm = 0.0; w.bodies[other].asleep = false }
+}
+
+/// A push at one moment, at a place of the world: a hit, or a jump.
+pub fn World.hit(mut w: World, body: u64, push: math.DVec3, at: math.DVec3) {
+    if w.bodies[body].moves != .Freely { return }
+    w.wake(body)
+    let b = w.bodies[body].clone()
+    let easy = b.easy.turned(b.turn.to_mat3())
+    w.bodies[body].speed = b.speed.add(push.mul(b.light()))
+    w.bodies[body].spin = b.spin.add(easy.mul(at.sub(b.at).cross(push)))
+}
+
+/// A push that lasts for the next step, in newtons, and the same for turning. Pushes add up.
+pub fn World.force(mut w: World, body: u64, push: math.DVec3) { if w.bodies[body].asleep { w.wake(body) }; w.bodies[body].push = w.bodies[body].push.add(push) }
+pub fn World.torque(mut w: World, body: u64, twist: math.DVec3) { if w.bodies[body].asleep { w.wake(body) }; w.bodies[body].twist = w.bodies[body].twist.add(twist) }
+
+/// 1 divided by the mass, for each axis of the world. 0 along those that it may not move along.
+fn Body.light(b: Body) -> math.DVec3 {
+    if b.moves != .Freely { return math.DVec3.ZERO }
+    let l = 1.0 / b.mass
+    v(if b.hold & HOLD_X != 0 { 0.0 } else { l }, if b.hold & HOLD_Y != 0 { 0.0 } else { l }, if b.hold & HOLD_Z != 0 { 0.0 } else { l })
+}
+
+/// How fast a place of the world moves with a body.
+pub fn World.speed_at(w: World, body: u64, at: math.DVec3) -> math.DVec3 { let b = w.bodies[body]; b.speed.add(b.spin.cross(at.sub(b.at))) }
+
+/// Moves the shapes of a body to where it stands.
+fn World.place_shapes(mut w: World, body: u64) {
+    let (at, q) = w.place(body)
+    let turn = q.to_mat3()
+    for k in 0..w.bodies[body].shapes.len() { let i = w.bodies[body].shapes[k]; w.shapes[i].place(turn, at) }
+}
+
+/// Lets time pass.
+pub fn World.step(mut w: World, step: f64) {
+    if step <= 0.0 { return }
+    w.look_around(step)
+    w.find_contacts()
+    let roots = w.islands()
+    w.solve(step)
+    w.sleep(step, roots)
+    for i in 0..w.bodies.len() { if !w.bodies[i].gone && w.bodies[i].moves != .Never && !w.bodies[i].asleep { w.place_shapes(i); w.bodies[i].push = math.DVec3.ZERO; w.bodies[i].twist = math.DVec3.ZERO } }
+}
+
+/// Sorts the boxes around all shapes into trees.
+priv fn World.look_around(mut w: World, step: f64) {
+    if w.still_old {
+        w.still_old = false
+        w.still_shapes = [i for i in 0..w.shapes.len() if !w.shapes[i].gone && w.bodies[w.shapes[i].body].moves == .Never]
+        for i in w.still_shapes { w.shapes[i].reach = 0.0 }
+        w.still = Tree.of([w.shapes[i].around for i in w.still_shapes])
+    }
+    w.moving_shapes = [i for i in 0..w.shapes.len() if !w.shapes[i].gone && w.bodies[w.shapes[i].body].moves != .Never]
+    let boxes: Vec<Bounds> = []
+    for i in w.moving_shapes {
+        let b = w.bodies[w.shapes[i].body]
+        // What is fast for its size looks ahead for everything that it would fly through.
+        let way = b.speed.length() * step
+        let far = if !b.asleep && (b.quick || way > b.thin * 0.5) { way } else { 0.0 }
+        w.shapes[i].reach = NEAR + far
+        boxes.push(w.shapes[i].around.grown(NEAR + far))
+    }
+    w.moving = Tree.of(boxes)
+}
+
+/// Whether two shapes may meet at all.
+priv fn World.may_meet(w: World, i: u64, j: u64) -> bool {
+    let (one, two) = (w.shapes[i].body, w.shapes[j].body)
+    if one == two { return false }
+    let (a, b) = (w.bodies[one].moves, w.bodies[two].moves)
+    if a == .Never && b == .Never { return false }
+    // What is guided ignores other guided bodies and walls, unless one of them only wants to know.
+    if a != .Freely && b != .Freely && !w.shapes[i].trigger && !w.shapes[j].trigger { return false }
+    let (s, t) = (w.shapes[i].layer & 31, w.shapes[j].layer & 31)
+    if (w.meets[s.to_u64()] >> t) & 1 == 0 { return false }
+    !w.joints.any({ k => !k.meets && (k.a == .Some(one) && k.b == .Some(two) || k.a == .Some(two) && k.b == .Some(one)) })
+}
+
+priv fn rank_of_form(f: Form) -> u8 { match f { .Rod => 0, .Hull => 1, .Mesh => 2 } }
+
+/// Finds every pair that touches or soon will, and where.
+priv fn World.find_contacts(mut w: World) {
+    let old = std.mem.replace(mut w.contacts, [])
+    let old_spots = std.mem.replace(mut w.spots, [])
+    let before: Map<u64, u64> = Map.new()
+    for i in 0..old.len() { let key = (old[i].one << 32) | old[i].two; if !before.contains(key) { before.insert(key, i) } }
+
+    let pairs: Vec<u64> = []
+    let found: Vec<u64> = []
+    for k in 0..w.moving_shapes.len() {
+        let i = w.moving_shapes[k]
+        if w.bodies[w.shapes[i].body].asleep { continue }
+        let near = w.shapes[i].around.grown(w.shapes[i].reach)
+        found.clear()
+        w.still.near(near, mut found)
+        for f in found { let j = w.still_shapes[f]; if near.meets(w.shapes[j].around) && w.may_meet(i, j) { pairs.push(w.pair(i, j)) } }
+        found.clear()
+        w.moving.near(near, mut found)
+        for f in found {
+            let j = w.moving_shapes[f]
+            // Two that are both awake find each other twice.
+            if j == i || j < i && !w.bodies[w.shapes[j].body].asleep { continue }
+            if near.meets(w.shapes[j].around.grown(w.shapes[j].reach)) && w.may_meet(i, j) { pairs.push(w.pair(i, j)) }
+        }
+    }
+    pairs.sort()
+
+    let out = Touching {}
+    let pad = std.mem.replace(mut w.pad, Pad {})
+    let inside: Vec<u64> = []
+    let touching: Vec<u64> = []
+    for p in pairs {
+        let (i, j) = (p >> 32, p & 0xffff_ffff)
+        out.clear()
+        if w.shapes[i].trigger || w.shapes[j].trigger {
+            w.touch(i, j, 0.0, mut out, mut pad)
+            if out.spots.any({ s => s.gap <= 0.0 }) { inside.push(p) }
+            continue
+        }
+        w.touch(i, j, w.shapes[i].reach + w.shapes[j].reach, mut out, mut pad)
+        if out.groups.is_empty() { continue }
+        if out.spots.any({ s => s.gap <= NEAR * 0.25 }) { touching.push(p) }
+        let (one, two) = (w.shapes[i].rough, w.shapes[j].rough)
+        let (a, b) = (w.shapes[i].body, w.shapes[j].body)
+        let known = before.get_cloned(p)
+        for g in out.groups {
+            let side = across(g.normal)
+            let c = Contact { one: i, two: j, a, b, normal: g.normal, side, up: g.normal.cross(side), first: w.spots.len(), count: g.count, bounce: mixed(one.bounce, two.bounce, one.bounce_by, two.bounce_by) }
+            for s in g.first..g.first + g.count {
+                let near = out.spots[s]
+                let (x, y) = (w.bodies[a].turn.inverse().mul_vec3(near.at.sub(w.bodies[a].at)), w.bodies[b].turn.inverse().mul_vec3(near.at.sub(w.bodies[b].at)))
+                let spot = Spot { at: near.at, gap: near.gap, own_a: x, own_b: y }
+                if known is .Some(from) { remember(mut spot, c, p, from, old, old_spots) }
+                w.spots.push(spot)
+            }
+            // What slides is held by less than what lies still.
+            let at = out.spots[g.first].at
+            let slip = w.speed_at(b, at).sub(w.speed_at(a, at))
+            let slides = slip.sub(g.normal.scale(slip.dot(g.normal))).length_sq() > 0.01
+            c.rub = mixed(if slides { one.sliding } else { one.resting }, if slides { two.sliding } else { two.resting }, one.rub_by, two.rub_by)
+            w.contacts.push(c)
+        }
+    }
+    w.pad = pad
+
+    // Pairs that sleep stay as they are.
+    for i in 0..old.len() {
+        let c = old[i]
+        if !w.sleeps(c.a) || !w.sleeps(c.b) { continue }
+        let first = w.spots.len()
+        for s in c.first..c.first + c.count { w.spots.push(old_spots[s]) }
+        w.contacts.push(Contact { first, idle: true, ..c })
+    }
+    for p in w.touching { if w.sleeps(w.shapes[p >> 32].body) && w.sleeps(w.shapes[p & 0xffff_ffff].body) { touching.push(p) } }
+    for p in w.inside { if w.sleeps(w.shapes[p >> 32].body) && w.sleeps(w.shapes[p & 0xffff_ffff].body) { inside.push(p) } }
+    touching.sort()
+    inside.sort()
+    w.events.clear()
+    compare(w.touching, touching, false, mut w.events)
+    compare(w.inside, inside, true, mut w.events)
+    w.touching = touching
+    w.inside = inside
+}
+
+/// Whether a body lies still anyway: it sleeps, or never moves.
+priv fn World.sleeps(w: World, body: u64) -> bool { let b = w.bodies[body]; b.moves == .Never || b.asleep }
+
+/// The two shapes in the order that `touch` wants: meshes, then hulls, then rods.
+priv fn World.pair(w: World, i: u64, j: u64) -> u64 {
+    let (r, s) = (rank_of_form(w.shapes[i].form), rank_of_form(w.shapes[j].form))
+    if r > s || r == s && i < j { (i << 32) | j } else { (j << 32) | i }
+}
+
+/// Where two shapes touch. Normals point from the first to the second.
+fn World.touch(w: World, i: u64, j: u64, margin: f64, mut out: Touching, mut pad: Pad) {
+    match w.shapes[j].form {
+        .Rod => match w.shapes[i].form {
+            .Rod => rod_rod(w.shapes[i].now_a, w.shapes[i].now_b, w.shapes[i].radius, w.shapes[j].now_a, w.shapes[j].now_b, w.shapes[j].radius, margin, mut out)
+            .Hull => hull_rod(w.shapes[i].now, w.shapes[j].now_a, w.shapes[j].now_b, w.shapes[j].radius, margin, mut out)
+            .Mesh => { let (at, turn) = w.place(w.shapes[i].body); mesh_rod(w.shapes[i].mesh, turn.to_mat3(), at, w.shapes[j].now_a, w.shapes[j].now_b, w.shapes[j].radius, w.shapes[j].around, margin, mut out, mut pad) }
+        }
+        .Hull => match w.shapes[i].form {
+            .Mesh => { let (at, turn) = w.place(w.shapes[i].body); mesh_hull(w.shapes[i].mesh, turn.to_mat3(), at, w.shapes[j].now, w.shapes[j].middle, w.shapes[j].around, margin, mut out, mut pad) }
+            _ => hull_hull(w.shapes[i].now, w.shapes[j].now, margin, mut out, mut pad)
+        }
+        // Two meshes cannot push each other.
+        .Mesh => {}
+    }
+}
+
+/// A direction across another one, always the same for the same.
+fn across(n: math.DVec3) -> math.DVec3 { if std.f64.abs(n.x) < 0.57 { v(0.0, n.z, -n.y).normalize_or_zero() } else { v(n.y, -n.x, 0.0).normalize_or_zero() } }
+
+/// Starts with what the same point needed in the last step. Without this, towers would sag.
+priv fn remember(mut spot: Spot, c: Contact, pair: u64, from: u64, old: Vec<Contact>, spots: Vec<Spot>) {
+    let (best, near) = (0u64, 0.0025f64)
+    let normal = c
+    let i = from
+    while i < old.len() && ((old[i].one << 32) | old[i].two) == pair {
+        if old[i].normal.dot(c.normal) > 0.94 {
+            for s in old[i].first..old[i].first + old[i].count {
+                let d = std.f64.min(spots[s].own_a.distance_sq(spot.own_a), spots[s].own_b.distance_sq(spot.own_b))
+                if d < near { near = d; best = s + 1; normal = old[i] }
+            }
+        }
+        i += 1
+    }
+    if best == 0 { return }
+    let s = spots[best - 1]
+    spot.push = s.push
+    let rub = normal.side.scale(s.push_side).add(normal.up.scale(s.push_up))
+    spot.push_side = rub.dot(c.side)
+    spot.push_up = rub.dot(c.up)
+}
+
+/// Tells what is new, what stays and what is gone between two sorted lists.
+priv fn compare(old: Vec<u64>, new: Vec<u64>, trigger: bool, mut events: Vec<Event>) {
+    let (i, j) = (0u64, 0u64)
+    while i < old.len() || j < new.len() {
+        let (what, p) = if j == new.len() || i < old.len() && old[i] < new[j] { i += 1; (Happens.Ends, old[i - 1]) } else if i == old.len() || new[j] < old[i] { j += 1; (Happens.Starts, new[j - 1]) } else { i += 1; j += 1; (Happens.Stays, new[j - 1]) }
+        events.push(Event { what, one: p >> 32, two: p & 0xffff_ffff, trigger })
+    }
+}
+
+/// Finds what hangs together, and wakes everything that an awake body touches. Returns for every body
+/// the number of the one that stands for its group.
+priv fn World.islands(mut w: World) -> Vec<u64> {
+    let up = [i for i in 0..w.bodies.len()]
+    for c in w.contacts {
+        if !w.is_free(c.a) || !w.is_free(c.b) {
+            // Something that moves by itself keeps others awake.
+            for (a, b) in [(c.a, c.b), (c.b, c.a)] { if w.bodies[a].moves == .Guided && w.is_free(b) && w.bodies[a].speed.length_sq() + w.bodies[a].spin.length_sq() > 1.0e-8 { w.bodies[b].calm = 0.0; w.bodies[b].asleep = false } }
+            continue
+        }
+        let close = c.idle
+        for s in c.first..c.first + c.count { if w.spots[s].gap < NEAR * 0.25 { close = true } }
+        if close { join(mut up, c.a, c.b) }
+    }
+    for j in w.joints { if j.a is .Some(a) { if j.b is .Some(b) { if w.is_free(a) && w.is_free(b) { join(mut up, a, b) } } } }
+    let calm: Vec<f64> = Vec.filled(up.len(), 1.0e30)
+    for i in 0..up.len() { up[i] = root(up, i); if w.is_free(i) { calm[up[i]] = std.f64.min(calm[up[i]], w.bodies[i].calm) } }
+    for i in 0..up.len() { if w.bodies[i].asleep && calm[up[i]] < CALM { w.bodies[i].asleep = false } }
+    for i in 0..w.contacts.len() { let c = w.contacts[i]; if c.idle && !(w.sleeps(c.a) && w.sleeps(c.b)) { w.contacts[i].idle = false } }
+    up
+}
+priv fn World.is_free(w: World, body: u64) -> bool { w.bodies[body].moves == .Freely }
+priv fn root(up: Vec<u64>, i: u64) -> u64 { let x = i; while up[x] != x { x = up[x] }; x }
+priv fn join(mut up: Vec<u64>, a: u64, b: u64) { let (x, y) = (root(up, a), root(up, b)); if x < y { up[y] = x } else { up[x] = y } }
+
+/// Lets groups fall asleep in which everything has been still for a while.
+priv fn World.sleep(mut w: World, step: f64, roots: Vec<u64>) {
+    let calm: Vec<f64> = Vec.filled(roots.len(), 1.0e30)
+    for i in 0..w.bodies.len() {
+        let b = w.bodies[i]
+        if b.gone || b.moves != .Freely || b.asleep { continue }
+        let energy = (b.speed.length_sq() + b.spin.length_sq() * b.spread) * 0.5
+        w.bodies[i].calm = if energy < w.calm_below { w.bodies[i].calm + step } else { 0.0 }
+        calm[roots[i]] = std.f64.min(calm[roots[i]], w.bodies[i].calm)
+    }
+    for i in 0..w.bodies.len() { if w.bodies[i].moves == .Freely && !w.bodies[i].asleep && calm[roots[i]] >= CALM { w.bodies[i].asleep = true; w.bodies[i].speed = math.DVec3.ZERO; w.bodies[i].spin = math.DVec3.ZERO } }
+}

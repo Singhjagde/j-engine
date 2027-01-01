@@ -90,7 +90,7 @@ fn App.show_tree(mut a: App) needs { Desk } {
     if a.ui.button("Create", face: .Bar, icon: "plus", arrow: true, tight: true, tip: "Make a new object") { let r = a.ui.rect(a.ui.button_id("Create", "plus")); a.tree.inside = 0; a.ui.show_popup(create, r.x, r.bottom() + 2.0) }
     if a.ui.field("search", mut a.tree.search, hint: "All", icon: "search", clear: true, tip: "Words of the name, or t:Light for everything with a light").changed { a.ui.again = true }
     a.ui.end_bar()
-    let picked: Option<Act> = a.ui.menu(create, a.create_items())
+    let picked: Option<Act> = if a.ui.popup_shows(create) { let items = a.create_items(); a.ui.menu(create, items) } else { .None }
 
     let lines = a.tree_lines()
     let searching = !a.tree.search.trim().is_empty()
@@ -158,7 +158,6 @@ fn App.show_tree(mut a: App) needs { Desk } {
         }
     }
     a.ui.end_rows(list)
-    if searching && lines.is_empty() { a.ui.group(w: gui.GROW, h: .Px(0.0)); a.ui.close() }
 
     let m = a.ui.touch(area)
     if m.pressed { a.choose([]); a.end_rename_if_open() }
@@ -166,7 +165,7 @@ fn App.show_tree(mut a: App) needs { Desk } {
     if a.carry.is_on() && drop.is_none() && !carried.is_empty() && a.ui.within(area) { drop = .Some(Spot { parent: 0, at: 100000, line: .None, onto: false }) }
     if drop is .Some(s) { a.drop_on_tree(s, carried) }
     if a.tree.pressed != 0 && a.ui.input.released[0] { let id = a.tree.pressed; a.tree.pressed = 0; if !a.ui.dragged { a.choose([id]); a.show_chosen = false } }
-    if a.ui.menu(menu, a.object_items()) is .Some(x) { picked = .Some(x) }
+    if a.ui.popup_shows(menu) { let items = a.object_items(); if a.ui.menu(menu, items) is .Some(x) { picked = .Some(x) } }
     if picked is .Some(act) {
         match act { .Make(n) => { let to = a.tree.inside; a.make(n, if a.doc.scene.has(to) { to } else { 0 }) }, _ => a.want(act) }
     }

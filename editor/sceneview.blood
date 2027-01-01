@@ -5,7 +5,7 @@ namespace editor
 @derive(Copy, Eq, Show) enum Grab { Nothing, Orbit, Pan, Zoom, Wait, Fly, Box, Handle }
 
 /// Where a view looks: at `pivot`, from a distance at which `size` meters fit above and below it.
-@derive(Copy, Eq) struct Look { pivot: math.DVec3 = math.DVec3 { x: 0.0, y: 0.0, z: 0.0 }, yaw: f64 = -32.0, pitch: f64 = 24.0, size: f64 = 5.0 }
+@derive(Copy, Eq) struct Look { pivot: math.DVec3 = math.DVec3 { x: 0.0, y: 0.0, z: 0.0 }, yaw: f64 = 32.0, pitch: f64 = 25.0, size: f64 = 5.0 }
 
 @derive(Copy, Eq, Show) enum Shade { Wire, ShadedWire, Shaded, Unlit }
 
@@ -512,7 +512,7 @@ priv fn App.objects_at(a: App, n: u64, f: Frame, x: f32, y: f32) -> Vec<u64> {
 priv fn App.look_for_view(mut a: App, n: u64, r: gui.Rect) {
     let eye = a.views[n].eye_now(a.prefs.number("Scene View", "field_of_view"), a.tools.layers)
     let f = Frame { eye, w: r.w, h: r.h, at: math.Vec3.ZERO, turn: math.Quat.IDENTITY }
-    let help = render.Helpers { edge: a.prefs.color("Colors", "selected_outline"), inner_edge: a.prefs.color("Colors", "selected_children_outline"), wires: a.views[n].shade == .ShadedWire, only_wires: a.views[n].shade == .Wire }
+    let help = render.Helpers { marks: true, edge: a.prefs.color("Colors", "selected_outline"), inner_edge: a.prefs.color("Colors", "selected_children_outline"), wires: a.views[n].shade == .ShadedWire, only_wires: a.views[n].shade == .Wire }
     if a.views[n].grid && a.tools.grid_strength > 0.0 { help.grid = .Some(a.grid_now(n, r.h)) }
     a.views[n].signs = if a.views[n].gizmos { a.gizmos(eye, f, mut help) } else { [] }
     if a.handle_frame(f) is .Some(h) {

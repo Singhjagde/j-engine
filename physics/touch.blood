@@ -1,0 +1,520 @@
+/// Where two shapes touch, or are about to.
+namespace physics
+
+/// A point where two shapes meet: in the middle between their surfaces, which are `gap` apart. Below
+/// zero they are inside each other.
+@derive(Copy) struct Near { at: math.DVec3, gap: f64 }
+
+/// Points with the same direction. `normal` points from the first shape to the second.
+@derive(Copy) struct Group { normal: math.DVec3, first: u64, count: u64 }
+
+/// What was found for one pair of shapes.
+struct Touching { groups: Vec<Group> = [], spots: Vec<Near> = [] }
+fn Touching.clear(mut t: Touching) { t.groups.clear(); t.spots.clear() }
+fn Touching.one(mut t: Touching, normal: math.DVec3, at: math.DVec3, gap: f64) { t.groups.push(Group { normal, first: t.spots.len(), count: 1 }); t.spots.push(Near { at, gap }) }
+
+/// Lists that are used again and again, so that nothing has to be made for every pair.
+struct Pad { one: Vec<math.DVec3> = [], two: Vec<math.DVec3> = [], found: Vec<u64> = [], triangle: Hull = Hull {} }
+fn Pad.new() -> Pad {
+    Pad { triangle: Hull {
+        points: [math.DVec3.ZERO, math.DVec3.ZERO, math.DVec3.ZERO], faces: [Plane { normal: math.DVec3.Y, far: 0.0 }, Plane { normal: math.DVec3.NEG_Y, far: 0.0 }]
+        starts: [0, 3, 6], corners: [0, 1, 2, 2, 1, 0], edges: [Edge { a: 0, b: 1, left: 0, right: 1 }, Edge { a: 1, b: 2, left: 0, right: 1 }, Edge { a: 2, b: 0, left: 0, right: 1 }]
+    } }
+}
+
+/// The nearest points of two lines from `a` to `b` and from `c` to `d`.
+fn nearest_of_lines(a: math.DVec3, b: math.DVec3, c: math.DVec3, d: math.DVec3) -> (math.DVec3, math.DVec3) {
+    let (u, w, r) = (b.sub(a), d.sub(c), a.sub(c))
+    let (uu, ww, wr) = (u.length_sq(), w.length_sq(), w.dot(r))
+    let (s, t) = (0.0f64, 0.0f64)
+    if uu <= 1.0e-18 { if ww > 1.0e-18 { t = std.f64.clamp(wr / ww, 0.0, 1.0) } } else {
+        let ur = u.dot(r)
+        if ww <= 1.0e-18 { s = std.f64.clamp(-ur / uu, 0.0, 1.0) } else {
+            let uw = u.dot(w)
+            let all = uu * ww - uw * uw
+            if all > 1.0e-12 * uu * ww { s = std.f64.clamp((uw * wr - ur * ww) / all, 0.0, 1.0) }
+            t = (uw * s + wr) / ww
+            if t < 0.0 { t = 0.0; s = std.f64.clamp(-ur / uu, 0.0, 1.0) } else if t > 1.0 { t = 1.0; s = std.f64.clamp((uw - ur) / uu, 0.0, 1.0) }
+        }
+    }
+    (a.add(u.scale(s)), c.add(w.scale(t)))
+}
+
+fn nearest_on_line(p: math.DVec3, a: math.DVec3, b: math.DVec3) -> math.DVec3 {
+    let u = b.sub(a)
+    let uu = u.length_sq()
+    if uu <= 1.0e-18 { a } else { a.add(u.scale(std.f64.clamp(p.sub(a).dot(u) / uu, 0.0, 1.0))) }
+}
+
+/// Rods with round ends. A ball is a rod whose ends are the same point.
+fn rod_rod(a: math.DVec3, b: math.DVec3, r: f64, c: math.DVec3, d: math.DVec3, q: f64, margin: f64, mut out: Touching) {
+    let (p, o) = nearest_of_lines(a, b, c, d)
+    let way = o.sub(p)
+    let far = way.length()
+    if far - r - q > margin { return }
+    let (u, w) = (b.sub(a), d.sub(c))
+    let (long, other) = (u.length(), w.length())
+    let normal = if far > 1.0e-9 { way.scale(1.0 / far) } else if long > 1.0e-9 && other > 1.0e-9 && u.cross(w).length() > 1.0e-9 * long * other { u.cross(w).normalize_or_zero() } else { math.DVec3.Y }
+    // Rods that lie along each other touch at two points, or they would rock.
+    if long > 1.0e-6 && other > 1.0e-6 && u.cross(w).length() < 0.05 * long * other {
+        let along = u.scale(1.0 / long)
+        let (s, t) = (c.sub(a).dot(along), d.sub(a).dot(along))
+        let (low, high) = (std.f64.max(0.0, std.f64.min(s, t)), std.f64.min(long, std.f64.max(s, t)))
+        if high - low > 0.1 * std.f64.min(long, other) {
+            let first = out.spots.len()
+            for x in [low, high] {
+                let here = a.add(along.scale(x))
+                let gap = nearest_on_line(here, c, d).sub(here).dot(normal) - r - q
+                if gap <= margin { out.spots.push(Near { at: here.add(normal.scale(r + gap * 0.5)), gap }) }
+            }
+            if out.spots.len() > first { out.groups.push(Group { normal, first, count: out.spots.len() - first }) }
+            return
+        }
+    }
+    let gap = far - r - q
+    out.one(normal, p.add(normal.scale(r + gap * 0.5)), gap)
+}
+
+/// How far a point is from a hull, which way is out, and the nearest point of its skin.
+@derive(Copy) struct Nearest { gap: f64, normal: math.DVec3, at: math.DVec3 }
+
+fn Hull.nearest(h: Hull, p: math.DVec3) -> Nearest {
+    let (face, most) = (0u64, -1.0e30f64)
+    for f in 0..h.faces.len() { let g = h.faces[f].gap(p); if g > most { most = g; face = f } }
+    let n = h.faces[face].normal
+    let best = Nearest { gap: most, normal: n, at: p.sub(n.scale(most)) }
+    if most <= 0.0 { return best }
+    // Outside. The nearest point lies on a face that looks at `p`.
+    best.gap = 1.0e30
+    for f in 0..h.faces.len() {
+        let g = h.faces[f].gap(p)
+        if g <= 0.0 || g >= best.gap { continue }
+        let q = h.nearest_on(f, p)
+        let far = p.distance(q)
+        if far < best.gap { best = Nearest { gap: far, normal: if far > 1.0e-9 { p.sub(q).scale(1.0 / far) } else { h.faces[f].normal }, at: q } }
+    }
+    best
+}
+
+/// The nearest point of one face.
+priv fn Hull.nearest_on(h: Hull, f: u64, p: math.DVec3) -> math.DVec3 {
+    let n = h.faces[f].normal
+    let flat = p.sub(n.scale(h.faces[f].gap(p)))
+    let best = flat
+    let far = 1.0e30
+    let (from, to) = (h.starts[f], h.starts[f + 1])
+    for i in from..to {
+        let (a, b) = (h.points[h.corners[i]], h.points[h.corners[if i + 1 == to { from } else { i + 1 }]])
+        if flat.sub(a).dot(b.sub(a).cross(n)) <= 0.0 { continue }
+        let q = nearest_on_line(flat, a, b)
+        let d = q.distance_sq(flat)
+        if d < far { far = d; best = q }
+    }
+    best
+}
+
+/// A hull and a rod. The normal points from the hull to the rod.
+fn hull_rod(h: Hull, a: math.DVec3, b: math.DVec3, r: f64, margin: f64, mut out: Touching) {
+    let u = b.sub(a)
+    let long = u.length()
+    if long < 1.0e-9 {
+        let n = h.nearest(a)
+        if n.gap - r <= margin { out.one(n.normal, a.sub(n.normal.scale((n.gap + r) * 0.5)), n.gap - r) }
+        return
+    }
+    let way = u.scale(1.0 / long)
+    // The part of the line that is inside of every face.
+    let (low, high) = (0.0f64, long)
+    for f in h.faces {
+        let (g, s) = (f.gap(a), f.normal.dot(way))
+        if std.f64.abs(s) < 1.0e-12 { if g > 0.0 { high = -1.0; break } } else if s > 0.0 { high = std.f64.min(high, -g / s) } else { low = std.f64.max(low, -g / s) }
+        if low > high { break }
+    }
+    let found = Nearest { gap: -1.0e30, normal: math.DVec3.Y, at: a }
+    let on = a
+    if low > high {
+        // Apart: an end of the line is nearest, or the line passes an edge.
+        found.gap = 1.0e30
+        for p in [a, b] { let n = h.nearest(p); if n.gap < found.gap { found = n; on = p } }
+        for e in h.edges {
+            let (p, q) = nearest_of_lines(a, b, h.points[e.a], h.points[e.b])
+            let far = p.distance(q)
+            if far < found.gap - 1.0e-9 && far > 1.0e-9 { found = Nearest { gap: far, normal: p.sub(q).scale(1.0 / far), at: q }; on = p }
+        }
+    } else {
+        // The line goes through: out on the shortest way.
+        for f in h.faces { let (g, k) = (f.gap(a), f.gap(b)); if std.f64.min(g, k) > found.gap { found = Nearest { gap: std.f64.min(g, k), normal: f.normal, at: a }; on = if g < k { a } else { b } } }
+        for e in h.edges {
+            let (m, n) = (h.faces[e.left].normal, h.faces[e.right].normal)
+            if m.dot(way) * n.dot(way) >= 0.0 { continue }
+            let axis = h.points[e.b].sub(h.points[e.a]).cross(way)
+            let size = axis.length()
+            if size < 1.0e-9 { continue }
+            axis = axis.scale((if axis.dot(m.add(n)) < 0.0 { -1.0 } else { 1.0 }) / size)
+            let g = axis.dot(a.sub(h.points[e.a]))
+            if g > found.gap + 1.0e-6 { found = Nearest { gap: g, normal: axis, at: a }; on = nearest_of_lines(a, b, h.points[e.a], h.points[e.b]).0 }
+        }
+    }
+    if found.gap - r > margin { return }
+
+    // A rod that lies on a face touches it at two points.
+    let (face, most) = (0u64, -2.0f64)
+    for f in 0..h.faces.len() { let d = h.faces[f].normal.dot(found.normal); if d > most { most = d; face = f } }
+    let n = h.faces[face].normal
+    if most > 0.98 && std.f64.abs(n.dot(way)) < 0.1 {
+        let (s, t) = (0.0f64, long)
+        for i in h.starts[face]..h.starts[face + 1] {
+            let (c, d) = (h.points[h.corners[i]], h.points[h.corners[if i + 1 == h.starts[face + 1] { h.starts[face] } else { i + 1 }]])
+            let side = d.sub(c).cross(n).normalize_or_zero()
+            let (g, k) = (a.sub(c).dot(side), way.dot(side))
+            if std.f64.abs(k) < 1.0e-12 { if g > 0.0 { t = -1.0 } } else if k > 0.0 { t = std.f64.min(t, -g / k) } else { s = std.f64.max(s, -g / k) }
+        }
+        if t - s > 0.01 * long {
+            let first = out.spots.len()
+            for x in [s, t] {
+                let p = a.add(way.scale(x))
+                let g = h.faces[face].gap(p)
+                if g - r <= margin { out.spots.push(Near { at: p.sub(n.scale((g + r) * 0.5)), gap: g - r }) }
+            }
+            if out.spots.len() > first { out.groups.push(Group { normal: n, first, count: out.spots.len() - first }); return }
+        }
+    }
+    out.one(found.normal, on.sub(found.normal.scale((found.gap + r) * 0.5)), found.gap - r)
+}
+
+/// The face of `a` that `b` is the farthest in front of, and how far. Stops at the first one that is
+/// more than `enough` away.
+priv fn face_gap(a: Hull, b: Hull, enough: f64) -> (f64, u64) {
+    let (best, face) = (-1.0e30f64, 0u64)
+    for f in 0..a.faces.len() {
+        let n = a.faces[f].normal
+        let low = 1.0e30
+        for p in b.points { let d = n.x * p.x + n.y * p.y + n.z * p.z; if d < low { low = d } }
+        let g = low - a.faces[f].far
+        if g > best { best = g; face = f; if g > enough { return (g, f) } }
+    }
+    (best, face)
+}
+
+@derive(Copy) priv struct Crossing { gap: f64 = -1.0e30, a: u64 = 0, b: u64 = 0, normal: math.DVec3 = math.DVec3 { x: 0.0, y: 1.0, z: 0.0 } }
+
+/// The two edges that keep the hulls apart the most. Only such pairs count that could touch: on a
+/// ball of directions, the arcs between the faces beside each edge have to cross.
+priv fn edge_gap(a: Hull, b: Hull) -> Crossing {
+    let best = Crossing {}
+    for i in 0..a.edges.len() {
+        let e = a.edges[i]
+        let (m, n) = (a.faces[e.left].normal, a.faces[e.right].normal)
+        let p = a.points[e.a]
+        let u = a.points[e.b].sub(p)
+        for k in 0..b.edges.len() {
+            let o = b.edges[k]
+            let q = b.points[o.a]
+            let w = b.points[o.b].sub(q)
+            let (s, t) = (-b.faces[o.left].normal.dot(u), -b.faces[o.right].normal.dot(u))
+            if s * t >= 0.0 { continue }
+            let (x, y) = (m.dot(w), n.dot(w))
+            if x * y >= 0.0 || s * y <= 0.0 { continue }
+            let axis = u.cross(w)
+            let size = axis.length_sq()
+            if size < 1.0e-10 * u.length_sq() * w.length_sq() { continue }
+            axis = axis.scale((if axis.dot(m.add(n)) < 0.0 { -1.0 } else { 1.0 }) / std.f64.sqrt(size))
+            let g = axis.dot(q.sub(p))
+            if g > best.gap { best = Crossing { gap: g, a: i, b: k, normal: axis } }
+        }
+    }
+    best
+}
+
+/// Two hulls. The normal points from `a` to `b`.
+fn hull_hull(a: Hull, b: Hull, margin: f64, mut out: Touching, mut pad: Pad) {
+    let (g, f) = face_gap(a, b, margin)
+    if g > margin { return }
+    let (k, h) = face_gap(b, a, margin)
+    if k > margin { return }
+    let c = edge_gap(a, b)
+    if c.gap > margin { return }
+    // Faces are preferred, because they hold at several points.
+    let most = std.f64.max(g, k)
+    if c.gap > most + 0.001 + 0.05 * std.f64.abs(most) { edge_touch(a, b, c, mut out); return }
+    let before = out.groups.len()
+    if g >= k - 0.0005 { clip(a, f, b, false, margin, mut out, mut pad) } else { clip(b, h, a, true, margin, mut out, mut pad) }
+    if out.groups.len() == before && c.gap > -1.0e29 { edge_touch(a, b, c, mut out) }
+}
+
+priv fn edge_touch(a: Hull, b: Hull, c: Crossing, mut out: Touching) {
+    let (e, o) = (a.edges[c.a], b.edges[c.b])
+    let (p, q) = nearest_of_lines(a.points[e.a], a.points[e.b], b.points[o.a], b.points[o.b])
+    out.one(c.normal, p.add(q).scale(0.5), c.gap)
+}
+
+/// Cuts the face of `b` that lies against face `f` of `a` to the size of that face, and keeps the
+/// corners that are near enough. With `turned`, `b` is the first shape of the pair.
+priv fn clip(a: Hull, f: u64, b: Hull, turned: bool, margin: f64, mut out: Touching, mut pad: Pad) {
+    let plane = a.faces[f]
+    let (other, least) = (0u64, 2.0f64)
+    for i in 0..b.faces.len() { let d = b.faces[i].normal.dot(plane.normal); if d < least { least = d; other = i } }
+    pad.one.clear()
+    for i in b.starts[other]..b.starts[other + 1] { pad.one.push(b.points[b.corners[i]]) }
+    let (from, to) = (a.starts[f], a.starts[f + 1])
+    for i in from..to {
+        let c = a.points[a.corners[i]]
+        let d = a.points[a.corners[if i + 1 == to { from } else { i + 1 }]]
+        let side = d.sub(c).cross(plane.normal).normalize_or_zero()
+        cut(Plane { normal: side, far: side.dot(c) }, mut pad)
+        if pad.one.is_empty() { return }
+    }
+    let first = out.spots.len()
+    for p in pad.one { let g = plane.gap(p); if g <= margin { out.spots.push(Near { at: p.sub(plane.normal.scale(g * 0.5)), gap: g }) } }
+    if out.spots.len() == first { return }
+    thin(mut out.spots, first, plane.normal)
+    out.groups.push(Group { normal: if turned { plane.normal.neg() } else { plane.normal }, first, count: out.spots.len() - first })
+}
+
+/// Keeps the part of the polygon in `pad.one` that is behind a plane.
+priv fn cut(by: Plane, mut pad: Pad) {
+    pad.two.clear()
+    let n = pad.one.len()
+    for i in 0..n {
+        let (p, q) = (pad.one[i], pad.one[if i + 1 == n { 0 } else { i + 1 }])
+        let (g, h) = (by.gap(p), by.gap(q))
+        if g <= 0.0 { pad.two.push(p) }
+        if g < 0.0 && h > 0.0 || g > 0.0 && h < 0.0 { pad.two.push(p.add(q.sub(p).scale(g / (g - h)))) }
+    }
+    let x = std.mem.replace(mut pad.one, [])
+    pad.one = std.mem.replace(mut pad.two, x)
+}
+
+/// Keeps four of the points from `first` on: the deepest, and those that span the largest area.
+priv fn thin(mut spots: Vec<Near>, first: u64, normal: math.DVec3) {
+    let n = spots.len()
+    if n - first <= 4 { return }
+    let a = first
+    for i in first..n { if spots[i].gap < spots[a].gap - 1.0e-9 { a = i } }
+    let p = spots[a].at
+    let (b, far) = (a, -1.0f64)
+    for i in first..n { let d = spots[i].at.distance_sq(p); if d > far { far = d; b = i } }
+    let q = spots[b].at
+    let (c, d, high, low) = (a, a, 0.0f64, 0.0f64)
+    for i in first..n {
+        let area = q.sub(p).cross(spots[i].at.sub(p)).dot(normal)
+        if area > high { high = area; c = i }
+        if area < low { low = area; d = i }
+    }
+    let kept: Vec<Near> = []
+    for i in first..n { if i == a || i == b || i == c || i == d { kept.push(spots[i]) } }
+    spots.truncate(first)
+    for k in kept { spots.push(k) }
+}
+
+/// The triangles of a mesh that does not move by itself, such as a floor or a house.
+pub struct Mesh {
+    points: Vec<math.DVec3> = []
+    /// Three for each triangle, counterclockwise seen from the front.
+    corners: Vec<u64> = []
+    faces: Vec<Plane> = []
+    /// One bit for each side of a triangle that sticks out. Over the others, things slide smoothly.
+    sharp: Vec<u8> = []
+    tree: Tree = Tree {}
+    around: Bounds = Bounds { low: math.DVec3.ZERO, high: math.DVec3.ZERO }
+}
+
+pub fn Mesh.of(points: Vec<math.DVec3>, corners: Vec<u64>) -> Mesh {
+    let m = Mesh { around: Bounds.nothing() }
+    // Points at the same place are one point, so that triangles know their neighbors.
+    let known: Map<(u64, u64, u64), u64> = Map.new()
+    let number: Vec<u64> = []
+    for p in points {
+        let key = ((p.x + 0.0).to_bits(), (p.y + 0.0).to_bits(), (p.z + 0.0).to_bits())
+        let n = known.get_cloned(key) ?? m.points.len()
+        if n == m.points.len() { known.insert(key, n); m.points.push(p); m.around = m.around.with(p) }
+        number.push(n)
+    }
+    let boxes: Vec<Bounds> = []
+    for t in 0..corners.len() / 3 {
+        let (a, b, c) = (number[corners[t * 3]], number[corners[t * 3 + 1]], number[corners[t * 3 + 2]])
+        let normal = m.points[b].sub(m.points[a]).cross(m.points[c].sub(m.points[a]))
+        if normal.length_sq() < 1.0e-24 { continue }
+        normal = normal.normalize_or_zero()
+        for x in [a, b, c] { m.corners.push(x) }
+        m.faces.push(Plane { normal, far: normal.dot(m.points[a]) })
+        boxes.push(Bounds.nothing().with(m.points[a]).with(m.points[b]).with(m.points[c]))
+    }
+    m.tree = Tree.of(boxes)
+    let sides: Map<u64, u64> = Map.new()
+    for t in 0..m.faces.len() { for i in 0u64..3u64 { sides.insert((m.corners[t * 3 + i] << 32) | m.corners[t * 3 + (i + 1) % 3], t) } }
+    for t in 0..m.faces.len() {
+        let bits: u8 = 0
+        for i in 0u64..3u64 {
+            let (a, b) = (m.corners[t * 3 + i], m.corners[t * 3 + (i + 1) % 3])
+            let sharp = true
+            if sides.get_cloned((b << 32) | a) is .Some(o) {
+                // The corner of the neighbor that is not on this side tells whether it bends away.
+                let far = m.corners[o * 3] + m.corners[o * 3 + 1] + m.corners[o * 3 + 2] - a - b
+                sharp = m.faces[t].normal.dot(m.faces[o].normal) < 0.996 && m.faces[t].gap(m.points[far]) < 0.0
+            }
+            if sharp { bits |= 1u8 << i.to_u8() }
+        }
+        m.sharp.push(bits)
+    }
+    m
+}
+
+/// Puts one triangle of the mesh, where it stands in the world, into the pad.
+priv fn Mesh.take(m: Mesh, t: u64, turn: math.DMat3, at: math.DVec3, mut pad: Pad) {
+    for i in 0u64..3u64 { pad.triangle.points[i] = turn.mul_vec3(m.points[m.corners[t * 3 + i]]).add(at) }
+    let n = turn.mul_vec3(m.faces[t].normal)
+    let far = m.faces[t].far + n.dot(at)
+    pad.triangle.faces[0] = Plane { normal: n, far }
+    pad.triangle.faces[1] = Plane { normal: n.neg(), far: -far }
+}
+
+/// Whether something that pushes along `normal` pushes over a side that does not stick out.
+priv fn over_smooth(t: Hull, sharp: u8, normal: math.DVec3) -> bool {
+    for i in 0u64..3u64 {
+        if (sharp >> i.to_u8()) & 1 == 1 { continue }
+        let side = t.points[(i + 1) % 3].sub(t.points[i]).cross(t.faces[0].normal).normalize_or_zero()
+        if normal.dot(side) > 0.01 { return true }
+    }
+    false
+}
+
+/// A mesh and a rod. The normal points from the mesh to the rod.
+fn mesh_rod(m: Mesh, turn: math.DMat3, place: math.DVec3, a: math.DVec3, b: math.DVec3, r: f64, near: Bounds, margin: f64, mut out: Touching, mut pad: Pad) {
+    let first = out.groups.len()
+    m.find(turn, place, near.grown(margin), mut pad)
+    let middle = a.add(b).scale(0.5)
+    for i in 0..pad.found.len() {
+        let t = pad.found[i]
+        m.take(t, turn, place, mut pad)
+        let front = pad.triangle.faces[0]
+        // Only the front of a triangle holds things.
+        if front.gap(middle) < 0.0 { continue }
+        let from = out.groups.len()
+        triangle_rod(pad.triangle, a, b, r, margin, mut out)
+        for g in from..out.groups.len() { if over_smooth(pad.triangle, m.sharp[t], out.groups[g].normal) { out.groups[g].normal = front.normal } }
+    }
+    out.join(first)
+}
+
+/// One triangle and a rod that is in front of it.
+priv fn triangle_rod(t: Hull, a: math.DVec3, b: math.DVec3, r: f64, margin: f64, mut out: Touching) {
+    let plane = t.faces[0]
+    let (g, k) = (plane.gap(a), plane.gap(b))
+    if std.f64.min(g, k) - r > margin { return }
+    let way = b.sub(a)
+    let long = way.length()
+    // The ends over the triangle.
+    let first = out.spots.len()
+    if g < r + margin || k < r + margin {
+        let (s, e) = (0.0f64, 1.0f64)
+        for i in 0u64..3u64 {
+            let side = t.points[(i + 1) % 3].sub(t.points[i]).cross(plane.normal)
+            let (h, d) = (a.sub(t.points[i]).dot(side), way.dot(side))
+            if std.f64.abs(d) < 1.0e-15 { if h > 0.0 { e = -1.0 } } else if d > 0.0 { e = std.f64.min(e, -h / d) } else { s = std.f64.max(s, -h / d) }
+        }
+        if s <= e {
+            let flat = long > 1.0e-9 && std.f64.abs(g - k) < 0.1 * long
+            for x in (if flat { [s, e] } else if g < k { [s, s] } else { [e, e] }) {
+                let p = a.add(way.scale(x))
+                let h = plane.gap(p)
+                if h - r <= margin && (out.spots.len() == first || p.distance_sq(out.spots[first].at) > 1.0e-6 && flat) { out.spots.push(Near { at: p.sub(plane.normal.scale((h + r) * 0.5)), gap: h - r }) }
+            }
+        }
+    }
+    if out.spots.len() > first { out.groups.push(Group { normal: plane.normal, first, count: out.spots.len() - first }); return }
+    // Beside it: the nearest side.
+    let best = 1.0e30
+    let (on, at) = (a, a)
+    for i in 0u64..3u64 { let (p, q) = nearest_of_lines(a, b, t.points[i], t.points[(i + 1) % 3]); let d = p.distance_sq(q); if d < best { best = d; on = p; at = q } }
+    let far = std.f64.sqrt(best)
+    if far - r > margin { return }
+    let normal = if far > 1.0e-9 { on.sub(at).scale(1.0 / far) } else { plane.normal }
+    out.one(normal, on.sub(normal.scale((far + r) * 0.5)), far - r)
+}
+
+/// A mesh and a hull. The normal points from the mesh to the hull.
+fn mesh_hull(m: Mesh, turn: math.DMat3, place: math.DVec3, h: Hull, middle: math.DVec3, near: Bounds, margin: f64, mut out: Touching, mut pad: Pad) {
+    let first = out.groups.len()
+    m.find(turn, place, near.grown(margin), mut pad)
+    let triangle = std.mem.replace(mut pad.triangle, Hull {})
+    for i in 0..pad.found.len() {
+        let t = pad.found[i]
+        pad.triangle = triangle
+        m.take(t, turn, place, mut pad)
+        triangle = std.mem.replace(mut pad.triangle, Hull {})
+        if triangle.faces[0].gap(middle) < 0.0 { continue }
+        triangle_hull(triangle, m.sharp[t], h, margin, mut out, mut pad)
+    }
+    pad.triangle = triangle
+    out.join(first)
+}
+
+priv fn triangle_hull(t: Hull, sharp: u8, h: Hull, margin: f64, mut out: Touching, mut pad: Pad) {
+    let front = t.faces[0]
+    let g = 1.0e30
+    for p in h.points { g = std.f64.min(g, front.gap(p)) }
+    if g > margin { return }
+    let (k, f) = face_gap(h, t, margin)
+    if k > margin { return }
+    // The sides of the triangle against the edges of the hull.
+    let best = Crossing {}
+    for i in 0u64..3u64 {
+        let p = t.points[i]
+        let u = t.points[(i + 1) % 3].sub(p)
+        let third = t.points[(i + 2) % 3].sub(p)
+        for e in 0..h.edges.len() {
+            let o = h.edges[e]
+            let q = h.points[o.a]
+            let axis = u.cross(h.points[o.b].sub(q))
+            let size = axis.length_sq()
+            if size < 1.0e-10 * u.length_sq() * h.points[o.b].distance_sq(q) { continue }
+            // Away from the triangle: its third corner lies behind.
+            let s = axis.dot(third)
+            if std.f64.abs(s) < 1.0e-12 * std.f64.sqrt(size * third.length_sq()) { continue }
+            axis = axis.scale((if s > 0.0 { -1.0 } else { 1.0 }) / std.f64.sqrt(size))
+            // And into the hull: between the faces beside its edge, seen from inside.
+            let (c, d) = (h.faces[o.left].normal, h.faces[o.right].normal)
+            if c.cross(axis).dot(axis.cross(d)) <= 0.0 || axis.dot(c.add(d)) >= 0.0 { continue }
+            let gap = axis.dot(q.sub(p))
+            if gap > margin { return }
+            if gap > best.gap { best = Crossing { gap, a: i, b: e, normal: axis } }
+        }
+    }
+    let most = std.f64.max(g, k)
+    let normal = if best.gap > most + 0.001 + 0.05 * std.f64.abs(most) { best.normal } else if k > g + 0.001 { h.faces[f].normal.neg() } else { front.normal }
+    // Over a side that does not stick out, the neighbor is in the way, not the side.
+    if normal.dot(front.normal) < 0.05 || over_smooth(t, sharp, normal) { normal = front.normal }
+    if normal == front.normal { clip(t, 0, h, false, margin, mut out, mut pad) } else if normal == best.normal { edge_touch(t, h, best, mut out) } else { clip(h, f, t, true, margin, mut out, mut pad) }
+}
+
+/// Looks up the triangles near a box of the world.
+priv fn Mesh.find(m: Mesh, turn: math.DMat3, place: math.DVec3, near: Bounds, mut pad: Pad) {
+    let back = turn.transpose()
+    pad.found.clear()
+    m.tree.near(near.placed(back, back.mul_vec3(place.neg())), mut pad.found)
+    pad.found.sort()
+}
+
+/// Joins the groups from `first` on that point the same way, and keeps four points of each. Neighbors
+/// in a mesh all find the same floor.
+priv fn Touching.join(mut t: Touching, first: u64) {
+    if t.groups.len() - first < 2 { return }
+    let groups = [g for g in t.groups.slice(first, t.groups.len())]
+    let start = groups[0].first
+    let spots = [s for s in t.spots.slice(start, t.spots.len())]
+    t.groups.truncate(first)
+    t.spots.truncate(start)
+    let done: Vec<bool> = Vec.filled(groups.len(), false)
+    for i in 0..groups.len() {
+        if done[i] { continue }
+        let from = t.spots.len()
+        for k in i..groups.len() {
+            if done[k] || groups[k].normal.dot(groups[i].normal) < 0.9995 { continue }
+            done[k] = true
+            for s in groups[k].first..groups[k].first + groups[k].count { let x = spots[s - start]; if !t.spots.slice(from, t.spots.len()).any({ y => y.at.distance_sq(x.at) < 1.0e-8 }) { t.spots.push(x) } }
+        }
+        thin(mut t.spots, from, groups[i].normal)
+        t.groups.push(Group { normal: groups[i].normal, first: from, count: t.spots.len() - from })
+    }
+}

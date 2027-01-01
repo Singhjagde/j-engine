@@ -24,11 +24,14 @@ fn App.draw_stills(mut a: App, mut g: gfx.Gpu) needs { Desk } {
     let left: u64 = 4
     let root = a.work.path.clone()
     for path in std.mem.take(mut a.wanted_assets) {
+        // A file that was just renamed or deleted is no trouble.
+        if !Desk.exists(join(root, path)) { continue }
         let problems: Vec<str> = []
         if a.stage.asset(mut a.draw, mut g, a.kinds, root, path, mut problems).is_some() { a.ui.wake = 0.0 }
         for p in problems { a.log.add(.Warning, p) }
     }
     for path in wanted {
+        if !path.is_empty() && !Desk.exists(join(root, path)) { continue }
         let problems: Vec<str> = []
         let (surface, stamp) = if path.is_empty() { (a.stage.plain, 1u64) } else if a.stage.asset(mut a.draw, mut g, a.kinds, root, path, mut problems) is .Some(x) { (x.surface, x.stamp) } else { (a.stage.missing, 0u64) }
         for p in problems { a.log.add(.Warning, p) }

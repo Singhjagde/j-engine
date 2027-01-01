@@ -10,6 +10,8 @@ struct Around {
     dropped: bool = false
     /// Nothing can be changed.
     off: bool = false
+    /// The key of a field that shows somewhere else already.
+    skip: str = ""
 }
 
 /// What somebody did with a field. `at` is the place in a list.
@@ -25,7 +27,7 @@ fn show_fields(mut ui: gui.Ui, k: scene.Kinds, mut p: scene.Part, others: Vec<sc
     let open = true
     for i in 0..k.list[p.kind].fields.len() {
         let f = k.list[p.kind].fields[i]
-        if !k.shows(p, i) { continue }
+        if !k.shows(p, i) || f.key == around.skip { continue }
         if f.group != group { group = f.group.clone(); open = ui.fold(group, starts_open: true, strong: true) }
         if !open { continue }
         let mixed: u32 = 0
