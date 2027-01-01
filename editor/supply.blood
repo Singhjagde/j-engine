@@ -1,0 +1,40 @@
+/// Brings the files of a project to the stage, which draws with them but never reads any by itself.
+namespace editor
+
+/// Brings the scene in the window up to date, with every file that it turns out to need.
+fn App.build_stage(mut a: App, mut g: gfx.Gpu) needs { Desk } {
+    let ask = show.Ask { opened: a.doc.opened, chosen: a.doc.chosen.clone(), hidden: [x.0 for x in a.doc.hidden.entries() if x.1] }
+    // A scene needs materials, these need pictures, and a prefab may need more of both.
+    for _ in 0..8 {
+        a.stage.build(mut a.draw, mut g, a.doc.scene, a.kinds, ask)
+        if a.stage.wants.is_empty() { return }
+        a.supply(mut g)
+    }
+}
+
+/// Reads the files that the stage asked for.
+fn App.supply(mut a: App, mut g: gfx.Gpu) needs { Desk } {
+    for w in std.mem.take(mut a.stage.wants) {
+        let path = join(a.work.path, w.path)
+        let bytes = (try Desk.read(path)).ok()
+        for p in a.stage.give(mut a.draw, mut g, a.kinds, w, bytes, Desk.info(path).1) { a.log.add(.Warning, p) }
+    }
+}
+
+/// What a file of settings says, such as a material, read the first time that somebody asks.
+fn App.asset_of(mut a: App, mut g: gfx.Gpu, path: str) -> Option<show.Asset> needs { Desk } {
+    if !a.stage.knows(path) { a.supply(mut g) }
+    a.stage.refresh(mut a.draw, mut g, a.kinds, path)
+    // A new picture may be wanted now.
+    if !a.stage.wants.is_empty() { a.supply(mut g); a.stage.refresh(mut a.draw, mut g, a.kinds, path) }
+    a.stage.assets.get_cloned_str(path)
+}
+
+/// Lets the stage read files again that another program changed meanwhile.
+fn App.look_at_stage(mut a: App) needs { Desk } {
+    let root = a.work.path.clone()
+    let hit = false
+    for path in a.stage.assets.keys_view() { if a.stage.assets.get_view(path) is .Some(x) { if !x.changed && x.time != Desk.info(join(root, path)).1 { hit = true } } }
+    for path in a.stage.times.keys_view() { if a.stage.times.get_cloned_str(path) != .Some(Desk.info(join(root, path)).1) { hit = true } }
+    if hit && !a.stage.assets.values_view().any({ x => x.changed }) { a.stage.forget() }
+}

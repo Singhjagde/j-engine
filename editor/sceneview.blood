@@ -155,7 +155,7 @@ priv fn App.rect_corners(a: App, f: Frame) -> (Vec<math.Vec3>, u64, math.Vec3, m
         if !a.doc.scene.is_inside(t.id, active) { continue }
         let shape = a.draw.shape(t.shape)
         let to = back.mul(t.matrix)
-        for c in box_corners(shape.low, shape.high) { let p = to.transform_point3(c); all = if all is .Some(b) { .Some((b.0.min(p), b.1.max(p))) } else { .Some((p, p)) } }
+        for c in show.box_corners(shape.low, shape.high) { let p = to.transform_point3(c); all = if all is .Some(b) { .Some((b.0.min(p), b.1.max(p))) } else { .Some((p, p)) } }
     }
     let (low, high) = all ?? (math.Vec3 { x: -0.5, y: -0.5, z: 0.0 }, math.Vec3 { x: 0.5, y: 0.5, z: 0.0 })
     let out: u64 = 2
@@ -492,7 +492,7 @@ priv fn App.end_box(mut a: App, n: u64, f: Frame, x: f32, y: f32, add: bool, fli
         if inside.contains(t.id) || a.is_locked(t.id) { continue }
         let shape = a.draw.shape(t.shape)
         // A thing counts when its middle or any corner of its box lies inside.
-        let points = box_corners(shape.low, shape.high)
+        let points = show.box_corners(shape.low, shape.high)
         points.push(shape.low.add(shape.high).scale(0.5))
         for c in points { if f.point(t.matrix.transform_point3(c)) is .Some(p) { if b.contains(p.0, p.1) { inside.push(t.id); break } } }
     }
@@ -680,7 +680,7 @@ priv fn App.camera_preview(mut a: App, mut g: gfx.Gpu, n: u64, r: gui.Rect) {
     let h = std.f32.round(w / wide)
     let (pw, ph) = (std.f32.round(w * a.ui.scale).to_u32(), std.f32.round(h * a.ui.scale).to_u32())
     if a.preview.needs(pw, ph) { let old = a.preview.picture; a.ui.paint.forget(mut g, old); a.preview.fit(mut a.draw, mut g, pw, ph) }
-    a.preview_eye = .Some(eye_of(a.kinds, o.parts[at], a.doc.scene.matrix(id)))
+    a.preview_eye = .Some(show.eye_of(a.kinds, o.parts[at], a.doc.scene.matrix(id)))
     let picture = a.preview.picture
     a.ui.group(w: gui.GROW, h: gui.GROW, x: .End, y: .End, pad: gui.edges(8.0))
     a.ui.open(a.ui.key("camera"), dir: .Column, solid: true, radius: gui.corners(4.0), fill: t.panel, border: gui.fade(gui.BLACK, 0.5), shadow: 3.0, clip: true)

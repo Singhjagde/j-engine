@@ -21,7 +21,7 @@ fn App.begin_play(mut a: App) needs { Desk } {
     for name in a.stage.shapes.keys_view() { a.run.meshes.insert(name.clone(), a.draw.shape(a.stage.shape(name)).to_owned()) }
     for path in [x.clone() for x in a.work.files.all if asset_kind(x) == "physics"] {
         let problems: Vec<str> = []
-        match try { read_asset(a.kinds, "PhysicsMaterial", read_text(join(a.work.path, path))?, mut problems)? } { .Ok(p) => a.run.surfaces.insert(path.clone(), rough_of(a.kinds, p)), .Err(e) => a.log.add(.Warning, "$path: ${e.why}") }
+        match try { let text = read_text(join(a.work.path, path))?; a.kinds.load_part("PhysicsMaterial", text, mut problems) catch { e => fail Trouble { why: e.why } } } { .Ok(p) => a.run.surfaces.insert(path.clone(), rough_of(a.kinds, p)), .Err(e) => a.log.add(.Warning, "$path: ${e.why}") }
     }
     let s = std.mem.replace(mut a.doc.scene, scene.Scene {})
     a.run.begin(s)
@@ -42,7 +42,7 @@ fn App.play_on(mut a: App, time: f64) {
         step = a.run.rules.every / std.f64.max(a.run.rules.pace, 0.000_001)
     } else { a.ui.wake_in(0.0) }
     a.run.scene = std.mem.replace(mut a.doc.scene, scene.Scene {})
-    a.run.frame(step)
+    a.run.frame(step) { _, _ => () }
     a.take_back()
     for n in std.mem.take(mut a.run.notes) { a.log.add(match n.tone { .Message => .Message, .Warning => .Warning, .Error => .Error }, n.text) }
 }

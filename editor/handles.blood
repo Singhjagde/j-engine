@@ -166,7 +166,7 @@ priv fn Frame.behind(f: Frame, p: math.Vec3) -> bool {
 @derive(Copy, Eq) struct HandleColors { axes: [gfx.Color; 3], chosen: gfx.Color }
 
 /// Draws the handles into `help`. `over` is the part that the mouse is on or that is being dragged.
-fn Frame.draw(f: Frame, tool: Tool, over: Grip, colors: HandleColors, st: Stage, corners: Vec<math.Vec3>, mut help: render.Helpers) {
+fn Frame.draw(f: Frame, tool: Tool, over: Grip, colors: HandleColors, st: show.Stage, corners: Vec<math.Vec3>, mut help: render.Helpers) {
     let size = f.size()
     let gray = gfx.Color { r: 0.85, g: 0.85, b: 0.85, a: 0.9 }
     let (moves, turns, sizes) = (tool == .Move || tool == .Transform, tool == .Rotate || tool == .Transform, tool == .Scale || tool == .Transform)

@@ -36,34 +36,34 @@ pub struct Stage {
     assets: Map<str, Asset> = Map.new()
     /// The size of every picture in pixels.
     sizes: Map<str, (u32, u32)> = Map.new()
-    priv pictures: Map<str, u64> = Map.new()
-    priv sprites: Map<str, u64> = Map.new()
+    pictures: Map<str, u64> = Map.new()
+    sprites: Map<str, u64> = Map.new()
     /// The times of the other files when they were read.
     times: Map<str, i64> = Map.new()
     /// Files that it needs.
     wants: Vec<Want> = []
     /// What the renderer held before the first file of a project, and whether to go back to that.
-    priv own: Option<(u64, u64)> = .None
-    priv old: bool = false
-    priv count: u64 = 1
+    own: Option<(u64, u64)> = .None
+    old: bool = false
+    count: u64 = 1
     /// The surface of everything without a material, and of what has a missing one.
     plain: u64 = 0
     missing: u64 = 0
     /// What the lists were made from, and a number that changes when they do.
-    priv version: u64 = 0
-    priv opened: u64 = 0
-    priv chosen: Vec<u64> = []
+    version: u64 = 0
+    opened: u64 = 0
+    chosen: Vec<u64> = []
     stamp: u64 = 0
     /// The lists must be made again from nothing.
     dirty: bool = true
-    priv shares: Map<u64, Share> = Map.new()
+    shares: Map<u64, Share> = Map.new()
     /// For each thing in the list, how it lies in its object.
-    priv lies: Vec<Lies> = []
+    lies: Vec<Lies> = []
     /// Places in the list that nothing uses any more.
-    priv waste: u64 = 0
+    waste: u64 = 0
     /// Objects that are different, or moved, since the lists were made.
-    priv touched: Vec<u64> = []
-    priv moved: Vec<u64> = []
+    touched: Vec<u64> = []
+    moved: Vec<u64> = []
 }
 
 /// What the editor adds: a number for the scene that is open, the objects that are chosen, and those
@@ -101,6 +101,8 @@ pub fn Stage.forget(mut st: Stage) {
     st.sprites.clear()
     st.times.clear()
     st.wants.clear()
+    // Meshes of the engine have plain names, and those of files have paths.
+    for name in st.shapes.keys_view().to_vec() { if name.contains("/") { let _ = st.shapes.shift_remove(name) } }
     st.old = true
     st.dirty = true
 }
@@ -247,7 +249,8 @@ priv fn Stage.go_on(mut st: Stage, mut r: render.Renderer, mut g: gfx.Gpu, s: sc
         if top == 0 { st.world.air = air_of(k, s.light); continue }
         if done.contains(top) { continue }
         // Everything inside may show or hide with it. Its old things leave gaps, and new ones come last.
-        for id in (if s.has(top) { s.family(top) } else { [top] }) { done.insert(id, true); st.take_out(id) }
+        let all: Vec<u64> = if s.has(top) { s.family(top) } else { [top] }
+        for id in all { done.insert(id, true); st.take_out(id) }
         if !s.has(top) { continue }
         let up = s.parent(top)
         if up != 0 && !s.is_on(up) { continue }

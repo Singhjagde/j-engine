@@ -5,9 +5,6 @@ namespace editor
 /// The scene as it was when somebody pressed Play.
 struct Before { scene: scene.Scene, chosen: Vec<u64> }
 
-/// A camera of the scene: what it sees, and its part of the picture from 0 to 1, from the bottom left.
-@derive(Copy, Eq) struct Shot { eye: render.Eye, x: f32, y: f32, w: f32, h: f32, order: f64 }
-
 @derive(std.Default)
 struct GameView {
     shown: bool = false
@@ -26,8 +23,8 @@ struct GameView {
     /// The Game view was made large by Play, so Stop makes it small again.
     grew: bool = false
     screens: Vec<render.Screen> = []
-    shots: Vec<Shot> = []
-    drawn: Vec<(u64, Shot)> = []
+    shots: Vec<show.Shot> = []
+    drawn: Vec<(u64, show.Shot)> = []
 }
 
 /// The shapes that the picture of the game can have: a name, and the width and height. 0 fills the
@@ -80,25 +77,6 @@ fn App.stop_playing(mut a: App) {
     a.ui.again = true
 }
 
-/// The cameras of the scene that are on, those with a higher number later and so in front.
-priv fn App.cameras(a: App) -> Vec<Shot> {
-    let kind = a.kinds.find("Camera") ?? 0
-    let out: Vec<Shot> = []
-    for (id, _) in a.doc.scene.order({ _ => true }) {
-        let o = a.doc.scene.copy_of(id)
-        let .Some(at) = o.part(kind) else { continue }
-        if !o.parts[at].on || !a.doc.scene.is_on(id) { continue }
-        let p = o.parts[at]
-        let v = a.kinds.vector(p, "viewport_rect")
-        let (x, y) = (std.f64.clamp(v.x, 0.0, 1.0).to_f32(), std.f64.clamp(v.y, 0.0, 1.0).to_f32())
-        let (w, h) = (std.f32.min(std.f64.clamp(v.z, 0.0, 1.0).to_f32(), 1.0 - x), std.f32.min(std.f64.clamp(v.w, 0.0, 1.0).to_f32(), 1.0 - y))
-        if w <= 0.0 || h <= 0.0 { continue }
-        out.push(Shot { eye: eye_of(a.kinds, p, a.doc.scene.matrix(id)), x, y, w, h, order: a.kinds.number(p, "priority") })
-    }
-    out.sort_by_key({ s => std.f64.round(s.order * 1000.0).to_i64() })
-    out
-}
-
 fn App.show_game(mut a: App, mut g: gfx.Gpu) {
     let t = a.ui.theme
     let z = a.text_part()
@@ -117,7 +95,7 @@ fn App.show_game(mut a: App, mut g: gfx.Gpu) {
         // Pixels: of the chosen size, or as many as there are on the screen.
         let (pw, ph) = if fh >= 100 { (fw, fh) } else { (std.num.max(std.f32.round(w * a.ui.scale / zoom).to_u32(), 1), std.num.max(std.f32.round(h * a.ui.scale / zoom).to_u32(), 1)) }
         let (x, y) = (std.f32.round((r.w - w) * 0.5), std.f32.round((r.h - h) * 0.5))
-        let shots = a.cameras()
+        let shots = show.cameras(a.doc.scene, a.kinds)
         for i in 0..shots.len() {
             let s = shots[i]
             if i >= a.game.screens.len() { a.game.screens.push(render.Screen {}) }

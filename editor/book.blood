@@ -31,7 +31,7 @@ pub fn Book.list(b: Book, page: str, key: str) -> Vec<str> {
 }
 pub fn Book.set(mut b: Book, page: str, key: str, move value: scene.Value) { let i = b.at(page); b.kinds.set(mut b.pages[i], key, value) }
 
-pub fn color_of(c: scene.Four) -> gfx.Color { gfx.Color { r: c.x.to_f32(), g: c.y.to_f32(), b: c.z.to_f32(), a: c.w.to_f32() } }
+pub fn color_of(c: scene.Four) -> gfx.Color { show.color_of(c) }
 /// A color as a file holds it, in 256 steps for each part.
 pub fn four_of(c: gfx.Color) -> scene.Four { scene.Four { x: step(c.r), y: step(c.g), z: step(c.b), w: step(c.a) } }
 priv fn step(x: f32) -> f64 { std.f64.round(std.f64.clamp(x.to_f64(), 0.0, 1.0) * 255.0) / 255.0 }

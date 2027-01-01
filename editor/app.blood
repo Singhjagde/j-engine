@@ -51,7 +51,7 @@ pub struct App {
     hub: Hub = Hub {}
     work: Work
     doc: Doc
-    stage: Stage = Stage {}
+    stage: show.Stage = show.Stage {}
     draw: render.Renderer
     views: Vec<View>
     last_view: u64 = 0
@@ -252,7 +252,7 @@ priv fn App.draw_pictures(mut a: App, mut g: gfx.Gpu) needs { Desk } {
         // The game takes these itself in its next frame.
         a.stage.hear(a.doc.scene.touched, a.doc.scene.moved)
     } else { let (touched, moved) = a.doc.scene.take_news(); a.stage.hear(touched, moved) }
-    for p in a.stage.build(mut a.draw, mut g, a.doc, a.kinds, a.work.path) { a.log.add(.Warning, p) }
+    a.build_stage(mut g)
     // The window was described with what the scene looked like before.
     if a.stage.stamp != stamp { a.ui.wake = 0.0 }
     let stamp = a.stage.stamp
