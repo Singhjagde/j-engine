@@ -73,6 +73,21 @@ test "the tool, the editor and its program have the same version" {
     }
 }
 
+test "a program behind a link is found" {
+    provide { std.sys.Host } {
+        std.test.with_temp_dir<()>("j-engine-") { folder =>
+            std.sys.write_text("$folder/program", "x")?
+            assert is_file("$folder/program") && !is_file("$folder/other") && !is_file(folder)
+            // Blood makes no links on Windows.
+            if std.os.target() is .Windows { return }
+            std.sys.Fs.symlink("$folder/program", "$folder/link")?
+            std.sys.Fs.symlink("$folder/other", "$folder/broken")?
+            assert is_file("$folder/link") && !is_file("$folder/broken")
+            assert files_under(folder) == ["link", "program"]
+        }?
+    }
+}
+
 test "folder names become titles" {
     assert nice_title("drone-arena") == "Drone Arena"
     assert nice_title("my_2nd-Game") == "My 2nd Game"

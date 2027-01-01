@@ -11,8 +11,9 @@ pub struct Place { home: str, game: str, blood: str }
 
 fn slashes(p: str) -> str { std.text.replace(p, "\\", "/") }
 
+/// Whether there is a file, also at the end of a link, which Linux often has in place of programs.
 fn is_file(path: str) -> bool needs { std.sys.Fs } {
-    let .Ok(s) = try std.sys.Fs.stat(path) else { return false }
+    let .Ok(s) = try std.sys.Fs.stat_follow_os(std.path.OsPath.from_str(path)) else { return false }
     s.kind == .File
 }
 
@@ -78,7 +79,7 @@ fn walk(root: str, rel: str, mut out: Vec<str>) needs { std.sys.Fs } {
     let .Ok(items) = try std.sys.Fs.list(here) else { return }
     for e in items {
         let p = if rel.is_empty() { e.name.clone() } else { "$rel/${e.name}" }
-        if e.kind == .Dir { walk(root, p, mut out) } else if e.kind == .File { out.push(p) }
+        if e.kind == .Dir { walk(root, p, mut out) } else if e.kind == .File || e.kind == .Symlink && is_file("$root/$p") { out.push(p) }
     }
 }
 

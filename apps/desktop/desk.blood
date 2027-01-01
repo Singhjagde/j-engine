@@ -43,7 +43,7 @@ pub layer Files(): editor.Desk needs { std.sys.Fs, std.sys.Env, std.sys.Process,
     }
     fn exists(path: str) -> bool { std.sys.Fs.exists(path) ?? false }
     fn info(path: str) -> (u64, i64) {
-        let .Ok(s) = try std.sys.Fs.stat(path) else { return (0, 0) }
+        let .Ok(s) = try std.sys.Fs.stat_follow_os(std.path.OsPath.from_str(path)) else { return (0, 0) }
         (s.len, s.modified.ns / 1_000_000_000)
     }
     fn make_folder(path: str) fails { editor.Trouble } {
@@ -86,7 +86,7 @@ pub layer Files(): editor.Desk needs { std.sys.Fs, std.sys.Env, std.sys.Process,
         out
     }
     fn show(path: str) {
-        let folder = if (try std.sys.Fs.stat(path)) is .Ok(s) { s.kind == .Dir } else { return }
+        let folder = if (try std.sys.Fs.stat_follow_os(std.path.OsPath.from_str(path))) is .Ok(s) { s.kind == .Dir } else { return }
         if std.os.target() is .Windows {
             let p = path.replace("/", "\\")
             if folder { open_with_windows(p, "") } else { open_with_windows("explorer.exe", "/select,\"$p\"") }
