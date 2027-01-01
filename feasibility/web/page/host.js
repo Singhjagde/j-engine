@@ -3,7 +3,12 @@ const say = line => { document.getElementById('log').textContent += line + '\n' 
 const errors = []
 
 async function run() {
-    const adapter = await navigator.gpu?.requestAdapter()
+    // A browser that has just started may find no card at first.
+    let adapter = null
+    for (let tries = 0; navigator.gpu && !adapter && tries < 10; tries++) {
+        if (tries > 0) await new Promise(done => setTimeout(done, 500))
+        adapter = await navigator.gpu.requestAdapter()
+    }
     if (!adapter) return { error: navigator.gpu ? 'no WebGPU adapter' : 'this browser has no WebGPU' }
     const device = await adapter.requestDevice()
     device.lost.then(info => errors.push(`graphics lost (${info.reason}): ${info.message}`))
