@@ -37,6 +37,15 @@ async function play (title, project, steps, wanted) {
   console.log(`${good ? 'ok  ' : 'FAIL'}  ${title}${good ? '' : `\n--- wanted\n${wanted.join('\n')}\n--- came\n${lines.join('\n')}`}`)
 }
 
+/** A project with every example of the scripting guide as a script of its own. */
+function guide () {
+  const to = copy(path.join(home, 'tests', 'scripts'), 'guide')
+  for (const [, code] of fs.readFileSync(path.join(home, 'docs', 'SCRIPTING.md'), 'utf8').matchAll(/```blood\r?\n(.*?)```/gs)) {
+    fs.writeFileSync(path.join(to, 'Assets', 'Scripts', /pub struct (\w+)/.exec(code)[1] + '.blood'), code)
+  }
+  return to
+}
+
 const begin = ['ready', 'key Ctrl+P', 'wait 0.2']
 const plain = copy(path.join(home, 'tests', 'scripts'), 'plain')
 await play('a game with scripts, keys, prefabs, triggers, timers and two scenes', plain, [...begin, 'key Space', 'wait 1.5', 'hold D 1', 'wait 1', 'gone "Ending"'], [
@@ -54,6 +63,7 @@ await Promise.all([
     'Player.blood': t => t.replace('g.log("Jump")', 'let list: Vec<u64> = []; g.log("${list[me.coins + 2]}")')
   }), [...begin, 'key Space', 'wait 0.5', 'see "Play"'], ['ran 1.0 times', 'Landed on Ground', 'Error: Assets/Scripts/Player.blood(18): error: Player.update made the game stop: it asks a list']),
   play('the Profiler names the functions of scripts', copy(plain, 'costs'), ['ready', 'key Ctrl+7', 'key Ctrl+P', 'wait 0.5', 'see "Player.update()"', 'see "Physics"'], ['ran 1.0 times', 'Landed on Ground']),
+  play('the examples of the scripting guide', guide(), ['ready', 'check'], ['No mistakes found.']),
   play('a script that never ends, and Stop', copy(plain, 'endless', {
     'Ending.blood': t => t, 'Coin.blood': t => t + '\npub fn Coin.start(mut me: Coin, mut g: play.Game) { while me.treasure.worth > 0 { me.treasure.worth += 1 } }\n'
   }), ['ready', 'key Ctrl+P', 'wait 6', 'see "The game has not answered"', 'key Ctrl+P', 'wait 0.2'], ['Warning: The game has not answered for 5 seconds.'])

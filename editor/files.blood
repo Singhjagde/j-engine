@@ -138,12 +138,14 @@ priv fn Files.fits(f: Files, path: str, find: str) -> bool {
 
 /// Keeps the lists fresh: every few seconds, and when another program was in front.
 fn App.look_at_files(mut a: App) needs { Desk } {
-    if a.look_again { a.look_again = false; a.work.files.next_look = 0.0; a.look_at_stage() }
+    if a.look_again { a.look_again = false; a.work.files.next_look = 0.0 }
     if a.time < a.work.files.next_look { a.ui.wake_in(a.work.files.next_look - a.time); return }
     let root = a.work.path.clone()
     a.work.files.look(root)
     a.look_at_prefabs()
     a.look_at_scripts()
+    a.look_at_scene()
+    a.look_at_stage()
     a.work.files.next_look = a.time + 3.0
     a.ui.wake_in(3.0)
 }

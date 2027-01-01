@@ -189,7 +189,8 @@ needs { editor.Desk, glfw.Glfw, gfx.vulkan.Vk, std.Unsafe, std.sys.Fs, std.sys.C
         let path = if d.robot.picture_file.is_empty() { d.own_picture() } else { d.robot.picture_file.clone() }
         let saved: Option<()> = try {
             let pixels = d.card.read(d.app.picture)?
-            std.sys.Fs.write(path, image.png_encode(image.Image { w: width, h: height, pixels })?)?
+            let (pixels, w, h) = if d.app.shot_part is .Some(part) { editor.cut_picture(pixels, width, height, part) } else { (pixels, width, height) }
+            std.sys.Fs.write(path, image.png_encode(image.Image { w, h, pixels })?)?
         }
         if saved.is_none() { if own_shot { d.app.say(.Error, "The picture could not be saved in $path.") } else { d.robot.trouble = "The picture could not be saved in $path." } } else if own_shot { d.app.say(.Message, "Saved a picture of the window: $path") }
         // The next frame gives the texture back.

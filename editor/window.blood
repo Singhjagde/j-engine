@@ -56,7 +56,7 @@ pub fn App.open_project(mut a: App, path: str) needs { Desk } {
     if !first.is_empty() && Desk.exists(join(p, first)) { a.load_scene(first) }
     for x in mut a.projects { if x.path == p { x.opened = a.now; x.missing = false } }
     a.save_list()
-    a.log.add(.Message, "Opened ${a.work.name} in $p")
+    if !a.guest { a.log.add(.Message, "Opened ${a.work.name} in $p") }
     a.front = .Nothing
     a.ui.again = true
 }

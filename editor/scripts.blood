@@ -3,7 +3,8 @@
 namespace editor
 
 /// Where the program is made, inside the project. The folder belongs to the editor.
-const SCRIPT_WORK: str = ".jengine/scripts"
+/// The folder where Blood works. A guest has its own, because the programs of games that run are locked.
+fn App.script_work(a: App) -> str { join(a.work.path, if a.guest { ".jengine/guest" } else { ".jengine/scripts" }) }
 /// What the start of a name in the compiler's folder keeps apart: scripts of people from our own files.
 priv const SCRIPT_COPY: str = "in_"
 const BLOOD_PAGE: str = "https://github.com/anomalyco/blood"
@@ -161,7 +162,7 @@ priv fn put(path: str, text: str) needs { Desk } fails { Trouble } { if (try rea
 
 /// Puts everything into the compiler's folder that the program is made from.
 priv fn App.write_work(mut a: App) needs { Desk } fails { Trouble } {
-    let work = join(a.work.path, SCRIPT_WORK)
+    let work = a.script_work()
     let game = join(work, "game")
     let engine = ""
     for x in a.sources { engine.push("${x.0} ${std.hash.fnv1a(x.1)}\n") }
@@ -202,7 +203,7 @@ priv fn App.start_compiler(mut a: App) needs { Desk } {
         return
     }
     a.scripts.missing = false
-    let work = join(a.work.path, SCRIPT_WORK)
+    let work = a.script_work()
     let windows = blood.ends_with(".exe")
     let program = if windows { "out/game.exe" } else { "out/game" }
     a.scripts.program = join(work, program)
@@ -225,7 +226,7 @@ priv fn App.hear_compiler(mut a: App) needs { Desk } {
     // What changed meanwhile is compiled right away, and its mistakes count.
     if a.scripts.due { return }
     if code == 0 {
-        let _ = try write_text(join(a.work.path, "$SCRIPT_WORK/out/stamp.txt"), a.scripts.stamp)
+        let _ = try write_text(join(a.script_work(), "out/stamp.txt"), a.scripts.stamp)
         a.scripts_done([])
         return
     }

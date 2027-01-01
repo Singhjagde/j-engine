@@ -14,7 +14,7 @@ pub fn create(home: str, blood: str, dir: str, name: str, template: str) -> str
 needs { std.sys.Fs, std.sys.Process } fails { Stop, std.sys.IoError } {
     let names = template_names(home)
     if !names.contains(template) {
-        fail stopped("There is no template called \"$template\".", "Templates: ${std.text.join(names, ", ")}. ${engine.suggest(template, names)}")
+        fail stopped("There is no template called \"$template\".", "For the editor: 3d, 2d, physics. For web games: ${std.text.join(names, ", ")}.")
     }
     let to = from_folder(slashes(std.sys.Fs.resolve(dir) ?? dir.clone()), name)
     if !(std.sys.Fs.list(to) ?? []).is_empty() { fail stopped("$to already has files in it.", "Choose another name.") }

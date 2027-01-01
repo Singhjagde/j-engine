@@ -1,0 +1,358 @@
+/// Steps that say what should happen instead of where to click: for programs and AIs that change scenes
+/// and try games. `robot.blood` reads them, and the `bengine` tool is made from them.
+namespace editor
+
+/// Carries out an order and returns what to print. `None` when there is no such order.
+fn App.order(mut a: App, verb: str, rest: str) -> Option<str> needs { Desk } fails { Trouble } {
+    match verb {
+        "make" => { a.order_project(rest)?; .Some("") }
+        "open" => { a.order_open(one_word(rest))?; .Some("") }
+        "create" => { a.order_scene(one_word(rest))?; .Some("") }
+        "objects" => .Some(a.list_objects())
+        "get" => .Some("${a.order_get(rest)?}\n")
+        "set" => {
+            // Quotes around all of it, as in a shell, mean nothing.
+            let t = rest.trim()
+            let text = if t.starts_with("\"") && t.split("\"").len() == 3 { one_word(t) } else { t.clone() }
+            let .Ok(at) = try text.find("=") else { fail no("write set NAME=VALUE, such as set Player.position=[0, 1, 0]") }
+            a.order_set(text[0..at].trim(), text[at + 1..text.len()].trim())?
+            a.end_order()
+            .Some("")
+        }
+        "add" => .Some("${a.order_add(words_of(rest)?)?}\n")
+        "remove" => { a.order_remove(rest)?; .Some("") }
+        "prefab" => .Some("${a.order_prefab(words_of(rest)?)?}\n")
+        "save" => { a.end_order(); if a.doc.path.is_empty() { fail no("the scene has no file yet. Use create FILE first") }; if !a.save_scene() { fail no(a.last_words()) }; .Some("") }
+        "check" => .Some(a.check_files()?)
+        "stop" => { a.stop_playing(); .Some("") }
+        "fine" => { let n = 0u64; for l in a.log.lines { if l.kind == .Error { n += 1 } }; if n > 0 { fail no("the Console shows $n ${if n == 1 { "error" } else { "errors" }}") }; .Some("") }
+        _ => .None
+    }
+}
+
+priv fn no(why: str) -> Trouble { Trouble { why: why.clone() } }
+priv fn App.last_words(a: App) -> str { if a.log.lines.is_empty() { "it did not work" } else { a.log.lines[a.log.lines.len() - 1].text.clone() } }
+/// Each order is a step of its own for Undo.
+priv fn App.end_order(mut a: App) { a.keep_one_top(); a.doc.commit(); a.ui.again = true }
+
+priv fn one_word(text: str) -> str { let t = text.trim(); if t.len() > 1 && t.starts_with("\"") && t.ends_with("\"") { t[1..t.len() - 1].clone() } else { t.clone() } }
+
+/// Cuts a line at its spaces, but not inside quotes and brackets. Programs write the words as a list
+/// in JSON instead, so that they need not think about that.
+fn words_of(line: str) -> Vec<str> fails { Trouble } {
+    let t = line.trim()
+    if t.starts_with("[\"") { return std.json.decode<Vec<str>>(t) catch { _ => fail no("the list of words is no JSON") } }
+    let (out, now, deep, quoted): (Vec<str>, Vec<u8>, i64, bool) = ([], [], 0, false)
+    for i in 0..t.len() {
+        let c = t.byte(i)
+        if c == '"' { quoted = !quoted; if deep == 0 { continue } }
+        if !quoted { if c == '[' || c == '{' { deep += 1 } else if c == ']' || c == '}' { deep -= 1 } }
+        if c == ' ' && !quoted && deep <= 0 { if !now.is_empty() { out.push(std.text.from_utf8_lossy(now)); now.clear() }; continue }
+        now.push(c)
+    }
+    if !now.is_empty() { out.push(std.text.from_utf8_lossy(now)) }
+    out
+}
+
+priv fn App.order_project(mut a: App, rest: str) needs { Desk } fails { Trouble } {
+    let words = words_of(rest)?
+    if words.len() != 2 { fail no("write make 3d FOLDER. Instead of 3d it can be 2d or physics") }
+    let template: Template = match words[0] { "3d" => .Scene3D, "2d" => .Scene2D, "physics" => .Blocks, _ => fail no("there is no template \"${words[0]}\". There are 3d, 2d and physics") }
+    let path = clean_path(words[1])
+    let _ = create_project(a.kinds, base_name(path), path, template)?
+    a.open_project(path)
+}
+
+/// Opens a scene or a prefab of the project.
+priv fn App.order_open(mut a: App, path: str) needs { Desk } fails { Trouble } {
+    a.stop_playing()
+    a.leave_prefabs()
+    let p = clean_path(path)
+    let kind = asset_kind(p)
+    let list = [x.clone() for x in a.work.files.all if asset_kind(x) == "scene" || asset_kind(x) == "prefab"]
+    if kind != "scene" && kind != "prefab" || !Desk.exists(join(a.work.path, p)) { fail no("there is no scene or prefab $p${scene.near(p, list)}. There are: ${std.text.join(list, ", ")}") }
+    if kind == "prefab" { a.open_prefab(p) } else { a.load_scene(p) }
+    if a.doc.path != p { fail no(a.last_words()) }
+}
+
+/// Makes a scene with a camera and the sun, and opens it.
+priv fn App.order_scene(mut a: App, path: str) needs { Desk } fails { Trouble } {
+    let p = clean_path(path)
+    if !p.starts_with("$ASSETS/") || !p.ends_with(SCENE_END) { fail no("name the file as it lies in the project, such as $ASSETS/Scenes/Level 2$SCENE_END") }
+    if Desk.exists(join(a.work.path, p)) { fail no("there is a file $p already") }
+    let problem = name_problem(stem(base_name(p)))
+    if !problem.is_empty() { fail no(problem) }
+    a.stop_playing()
+    a.leave_prefabs()
+    a.set_doc(blank(a.kinds))
+    a.doc.path = p
+    if !a.save_scene() { fail no(a.last_words()) }
+}
+
+/// One line for each object: its number, its name, where it is and its components.
+fn App.list_objects(a: App) -> str {
+    let out = ""
+    for (id, depth) in a.doc.scene.order({ _ => true }) {
+        let o = a.doc.scene.copy_of(id)
+        for _ in 0..depth { out.push("  ") }
+        let p = o.place.position
+        out.push("#$id ${o.name}${if o.on { "" } else { " (off)" }}  [${scene.number_text(scene.tidy(p.x))}, ${scene.number_text(scene.tidy(p.y))}, ${scene.number_text(scene.tidy(p.z))}]  ${std.text.join([a.name_of(x) for x in o.parts], ", ")}\n")
+    }
+    out
+}
+priv fn App.name_of(a: App, p: scene.Part) -> str { if p.kind == 0 { p.name.clone() } else { a.kinds.list[p.kind].name.clone() } }
+
+/// What `House/Door.Light.intensity` means: the object, and the words behind it. Names may hold dots, and
+/// quotes around them mean nothing.
+priv fn App.meant(a: App, name: str) -> (u64, Vec<str>) fails { Trouble } {
+    let words = name.replace("\"", "").split(".")
+    let n = words.len()
+    while n > 0 {
+        let id = a.doc.scene.find(std.text.join(words.slice(0, n), "."))
+        if id != 0 { return (id, words.slice(n, words.len())) }
+        n -= 1
+    }
+    let names = [a.doc.scene.name(x.0) for x in a.doc.scene.order({ _ => true })]
+    fail no("there is no object \"${words[0]}\" in this scene${scene.near(words[0], names)}")
+}
+
+/// The place of a component in the table, by either of its names.
+priv fn App.component(a: App, word: str) -> u64 fails { Trouble } {
+    let w = std.text.lower(word.replace(" ", ""))
+    for i in 1..a.kinds.list.len() { let k = a.kinds.list[i]; if !k.menu.is_empty() && !k.data && !k.gone && k.newer == 0 && std.text.lower(k.name) == w { return i } }
+    let names = [k.name.clone() for k in a.kinds.list if !k.menu.is_empty() && !k.data && !k.gone]
+    fail no("there is no component \"$word\"${scene.near(word, names)}")
+}
+priv fn App.part_of(a: App, id: u64, word: str) -> (u64, u64) fails { Trouble } {
+    let o = a.doc.scene.copy_of(id)
+    let kind = a.component(word) catch { e => { let has = [a.name_of(p) for p in o.parts]; fail no("${e.why}. ${o.name} has ${if has.is_empty() { "no components" } else { std.text.join(has, ", ") }}") } }
+    let .Some(at) = o.part(kind) else { fail no("${o.name} has no ${a.kinds.list[kind].name}. Add it with add ${a.kinds.list[kind].name} to ${o.name}") }
+    (kind, at)
+}
+
+/// What an object has besides its components.
+priv fn is_own(key: str) -> bool { match key { "name" | "active" | "static" | "tag" | "layer" | "position" | "rotation" | "scale" | "parent" => true, _ => false } }
+priv fn own_type(key: str) -> scene.Type { match key { "active" | "static" => .On, "layer" => .Number { low: 0.0, high: 31.0, whole: true, slide: false }, "position" | "rotation" | "scale" => .Vector(3), _ => .Text } }
+
+/// An object, a component or one value as JSON.
+priv fn App.order_get(a: App, name: str) -> str fails { Trouble } {
+    if name.trim().is_empty() { return a.doc.scene.save_some(a.kinds, a.doc.scene.roots) }
+    let (id, words) = a.meant(name.trim())?
+    if words.is_empty() { let all = a.doc.scene.save_some(a.kinds, [id]).trim().clone(); return all[1..all.len() - 1].trim().clone() }
+    let o = a.doc.scene.copy_of(id)
+    if words.len() == 1 && is_own(words[0]) {
+        let v: scene.Value = match words[0] {
+            "active" => .On(o.on), "static" => .On(o.still), "tag" => .Text(o.tag.clone()), "layer" => .Number(o.layer.to_f64()), "parent" => .Text(a.doc.scene.path(o.parent))
+            "position" => .Vector(scene.four(scene.tidy3(o.place.position))), "rotation" => .Vector(scene.four(scene.tidy3(o.place.euler))), "scale" => .Vector(scene.four(scene.tidy3(o.place.scale))), _ => .Text(o.name.clone())
+        }
+        return v.write(own_type(words[0]))
+    }
+    let (kind, at) = a.part_of(id, words[0])?
+    if words.len() == 1 { return "{\"component\": ${std.json.encode(a.kinds.list[kind].name)}, \"enabled\": ${o.parts[at].on}${a.kinds.write(o.parts[at], true)}}" }
+    if words[1] == "enabled" { return "${o.parts[at].on}" }
+    let f = a.field_named(kind, words[1])?
+    o.parts[at].values[f].write(a.kinds.list[kind].fields[f].type)
+}
+
+priv fn App.field_named(a: App, kind: u64, key: str) -> u64 fails { Trouble } {
+    let fields = a.kinds.list[kind].fields
+    fields.find_index({ f => f.key == key }) ?? { let names = [f.key.clone() for f in fields]; fail no("\"$key\" is no field of ${a.kinds.list[kind].name}${scene.near(key, names)}. Its fields are: ${std.text.join(names, ", ")}") }
+}
+
+/// Reads a value as files write it. Quotes may be left out, and objects go by their names.
+priv fn App.value_from(a: App, type: scene.Type, text: str) -> scene.Value needs { Desk } fails { Trouble } {
+    if type is .Object(_) {
+        if text.is_empty() || text == "0" || text == "none" { return .Object(0) }
+        let id = a.doc.scene.find(if std.bytes.of_str(text).all({ b => b >= '0' && b <= '9' }) { "#$text" } else { one_word(text) })
+        if id == 0 { fail no("there is no object \"$text\" in this scene") }
+        return .Object(id)
+    }
+    if type is .List(inner) { if inner[0] is .Object(_) { if (try std.json.decode<Vec<str>>(text)) is .Ok(names) {
+        let out: Vec<scene.Value> = []
+        for n in names { out.push(a.value_from(inner[0], n)?) }
+        return .List(out)
+    } } }
+    let found: Option<scene.Value> = .None
+    for words in [text.clone(), std.json.encode(text)] {
+        let bytes = std.bytes.of_str(words)
+        let look = std.json.Cursor.new(bytes)
+        if found.is_some() || (try look.skip_value()) is .Err(_) || !look.at_end() { continue }
+        found = type.read(std.json.Cursor.new(bytes))
+    }
+    let .Some(v) = found else { fail no("it must be ${type.says()}") }
+    let files: Vec<str> = match v { .Asset(p) => [p.clone()], .List(x) => [if y is .Asset(p) { p.clone() } else { "" } for y in x], _ => [] }
+    for p in files { if p.starts_with("$ASSETS/") && !Desk.exists(join(a.work.path, p)) { fail no("there is no file $p${scene.near(p, a.work.files.all)}") } }
+    v
+}
+
+priv fn App.order_set(mut a: App, name: str, text: str) needs { Desk } fails { Trouble } {
+    let (id, words) = a.meant(name)?
+    if words.is_empty() { fail no("say what to change, such as $name.position or $name.Light.intensity") }
+    a.set_value(id, words, text)?
+}
+
+priv fn App.set_value(mut a: App, id: u64, words: Vec<str>, text: str) needs { Desk } fails { Trouble } {
+    let key = words[0].clone()
+    if words.len() == 1 && is_own(key) {
+        if key == "parent" {
+            let up = if text.is_empty() || text == "none" { 0 } else { a.doc.scene.find(one_word(text)) }
+            if up == 0 && !(text.is_empty() || text == "none") { fail no("there is no object \"$text\" in this scene") }
+            if !a.may_move([id], up) { fail no("this object cannot get another parent, because of its prefab") }
+            if !a.doc.scene.move_to([id], up, a.doc.scene.kids(up).len()) { fail no("an object cannot go into itself") }
+        } else {
+            let v = a.value_from(own_type(key), text) catch { e => fail no("$key: ${e.why}") }
+            if key == "tag" { let tags = tags_of(a.work.project); let t = if v is .Text(x) { x.clone() } else { "" }; if !tags.contains(t) { fail no("there is no tag \"$t\"${scene.near(t, tags)}. New ones are made in Project Settings > Tags and Layers") } }
+            a.doc.scene.change(id) { mut o => match (key, v) {
+                ("name", .Text(x)) => { o.name = x.clone() }
+                ("tag", .Text(x)) => { o.tag = x.clone() }
+                ("active", .On(x)) => { o.on = x }
+                ("static", .On(x)) => { o.still = x }
+                ("layer", .Number(x)) => { o.layer = x.to_u64() }
+                ("position", .Vector(x)) => { o.place.position = x.vec3() }
+                ("rotation", .Vector(x)) => { o.place.set_euler(x.vec3()) }
+                ("scale", .Vector(x)) => { o.place.scale = x.vec3() }
+                _ => {}
+            } }
+        }
+        a.acting("Change $key")
+        return
+    }
+    let (kind, at) = a.part_of(id, key)?
+    if words.len() != 2 { fail no("say which field of $key to change. Its fields are: ${std.text.join([f.key.clone() for f in a.kinds.list[kind].fields], ", ")}") }
+    if words[1] == "enabled" {
+        let v = a.value_from(.On, text) catch { e => fail no("enabled: ${e.why}") }
+        a.doc.scene.change(id) { mut o => o.parts[at].on = v == .On(true) }
+    } else {
+        let f = a.field_named(kind, words[1])?
+        let type = a.kinds.list[kind].fields[f].type.clone()
+        let v = a.value_from(type, text) catch { e => fail no("${words[1]}: ${e.why}") }
+        a.doc.scene.change(id) { mut o => o.parts[at].values[f] = v.clone() }
+    }
+    a.acting("Change ${words[1]}")
+}
+
+/// Adds an object, a copy of a prefab, or a component, and returns what it is called.
+priv fn App.order_add(mut a: App, words: Vec<str>) -> str needs { Desk } fails { Trouble } {
+    if words.is_empty() { fail no("say what to add: Empty, Cube, Sphere, PointLight, a prefab such as $ASSETS/Tree.prefab, or a component with to and an object") }
+    let what = words[0].clone()
+    let (into, rest, as_part): (u64, Vec<str>, bool) = (0, words.slice(1, words.len()), false)
+    if rest.find_index({ w => w == "to" || w == "in" }) is .Some(at) {
+        if at + 1 >= rest.len() { fail no("say which object, after ${rest[at]}") }
+        let (id, more) = a.meant(rest[at + 1])?
+        if !more.is_empty() { fail no("there is no object \"${rest[at + 1]}\" in this scene") }
+        into = id
+        as_part = rest[at] == "to"
+        let after = rest.slice(at + 2, rest.len())
+        rest = rest.slice(0, at)
+        for w in after { rest.push(w.clone()) }
+    }
+    if as_part {
+        let kind = a.component(what)?
+        let n = a.doc.scene.copy_of(into).parts.len()
+        a.add_part([into], kind)
+        if a.doc.scene.copy_of(into).parts.len() == n { fail no(a.last_words()) }
+        let name = a.kinds.list[kind].name.clone()
+        try { for w in rest { a.set_words(into, name, w)? } } catch { e => { a.end_order(); a.undo(); fail e } }
+        a.end_order()
+        return "Added $name to ${a.doc.scene.name(into)}"
+    }
+    let id = if what.ends_with(".prefab") {
+        let p = clean_path(what)
+        let list = [x.clone() for x in a.work.files.all if asset_kind(x) == "prefab"]
+        if !Desk.exists(join(a.work.path, p)) { fail no("there is no prefab $p${scene.near(p, list)}. There are: ${std.text.join(list, ", ")}") }
+        a.place_prefab(p, into, .None)
+    } else {
+        let w = std.text.lower(what.replace(" ", ""))
+        let found: Option<New> = .None
+        for (name, n) in all_new() { if name == w { found = .Some(n) } }
+        let .Some(n) = found else { fail no(if (try a.component(what)) is .Ok(_) { "$what is a component, so say which object gets it: add $what to NAME" } else { "there is nothing called \"$what\" to add. There are: ${std.text.join([x.0.clone() for x in all_new()], ", ")}, prefabs by their file, and components with to NAME" }) }
+        let o = new_object(a.kinds, n)
+        let up = if into == 0 && a.doc.prefab { a.doc.scene.root() } else { into }
+        o.name = a.doc.scene.free_name(o.name, up)
+        let id = a.doc.scene.add(o, up)
+        a.acting("Create ${a.doc.scene.name(id)}")
+        id
+    }
+    if id == 0 { fail no(a.last_words()) }
+    try { for w in rest {
+        if w.contains("=") { a.set_words(id, "", w)?; continue }
+        let kind = a.component(w)?
+        a.add_part([id], kind)
+    } } catch { e => { a.end_order(); a.undo(); fail e } }
+    a.end_order()
+    "Added ${a.doc.scene.path(id)} (#$id)"
+}
+/// Carries out `KEY=VALUE` for an object that is new, or for one of its components.
+priv fn App.set_words(mut a: App, id: u64, part: str, words: str) needs { Desk } fails { Trouble } {
+    let .Ok(at) = try words.find("=") else { fail no("\"$words\" needs a value: KEY=VALUE") }
+    let keys: Vec<str> = if part.is_empty() { [] } else { [part.clone()] }
+    for k in words[0..at].trim().split(".") { keys.push(k.clone()) }
+    a.set_value(id, keys, words[at + 1..words.len()].trim())?
+}
+priv fn all_new() -> Vec<(str, New)> {
+    [("empty", .Empty), ("cube", .Cube), ("sphere", .Sphere), ("capsule", .Capsule), ("cylinder", .Cylinder), ("plane", .Plane), ("quad", .Quad), ("square", .Sprite), ("line", .LineShape), ("directionallight", .Sun), ("pointlight", .Point), ("spotlight", .Spot), ("camera", .Camera)]
+}
+
+/// Takes an object out of the scene, or a component off its object.
+/// Makes a prefab of an object, as dragging it into the Project window does.
+priv fn App.order_prefab(mut a: App, words: Vec<str>) -> str needs { Desk } fails { Trouble } {
+    if words.is_empty() || words.len() > 2 { fail no("write prefab NAME FOLDER, such as prefab Tree $ASSETS/Prefabs") }
+    let (id, more) = a.meant(words[0])?
+    if !more.is_empty() { fail no("there is no object \"${words[0]}\" in this scene") }
+    let folder = clean_path(if words.len() > 1 { words[1] } else { ASSETS })
+    if folder != ASSETS && !folder.starts_with("$ASSETS/") || !Desk.exists(join(a.work.path, folder)) { fail no("there is no folder $folder in this project") }
+    a.make_prefab(id, folder)
+    let .Some(l) = a.doc.scene.link(id) else { fail no(a.last_words()) }
+    if l.id != 0 { fail no(a.last_words()) }
+    a.end_order()
+    "Made ${l.file}"
+}
+
+priv fn App.order_remove(mut a: App, name: str) needs { Desk } fails { Trouble } {
+    let (id, words) = a.meant(name.trim())?
+    if words.is_empty() {
+        if a.doc.prefab && id == a.doc.scene.root() { fail no("this is the top of the prefab, so it stays") }
+        a.choose([id])
+        a.delete_objects()
+    } else {
+        let (kind, at) = a.part_of(id, words[0])?
+        if a.needed_by(a.doc.scene.copy_of(id), kind) is .Some(other) { fail no("$other needs ${a.kinds.list[kind].name}, so remove $other first") }
+        a.doc.scene.change(id) { mut o => let _ = o.parts.try_remove(at) }
+        a.acting("Remove ${a.kinds.list[kind].name}")
+    }
+    a.end_order()
+}
+
+/// Reads every scene, prefab, material and file of data, and tells what is wrong with them and with the scripts.
+priv fn App.check_files(mut a: App) -> str needs { Desk } fails { Trouble } {
+    let found: Vec<str> = []
+    for l in a.log.lines { if l.about.stays && l.kind != .Message { found.push(l.text.clone()) } }
+    for path in a.work.files.all.clone() {
+        let kind = asset_kind(path)
+        if kind != "scene" && kind != "prefab" && kind != "data" && scene.settings_kind(kind).is_empty() { continue }
+        let problems: Vec<str> = []
+        let text = read_text(join(a.work.path, path)) catch { e => { found.push("$path: ${e.why}"); continue } }
+        let why = if kind == "scene" || kind == "prefab" {
+            a.read_prefabs_of(text)
+            match try scene.Scene.load(a.kinds, text, mut problems, a.shelf) { .Ok(s) => { for x in a.missing_files(s) { problems.push(x.clone()) }; "" }, .Err(e) => e.why.clone() }
+        } else {
+            let type = if kind == "data" { scene.data_type(text) } else { scene.settings_kind(kind) }
+            match try a.kinds.load_part(type, text, mut problems) { .Ok(_) => "", .Err(e) => e.why.clone() }
+        }
+        if !why.is_empty() { found.push("$path: $why") }
+        for p in problems { found.push("$path: $p") }
+    }
+    if found.is_empty() { return "No mistakes found.\n" }
+    fail no("${found.len()} ${if found.len() == 1 { "mistake" } else { "mistakes" }}:\n${std.text.join(found, "\n")}")
+}
+/// Files that the objects of a scene name, and that are not there.
+priv fn App.missing_files(a: App, s: scene.Scene) -> Vec<str> needs { Desk } {
+    let out: Vec<str> = []
+    for (id, _) in s.order({ _ => true }) {
+        for p in s.copy_of(id).parts { for v in p.values {
+            let files: Vec<str> = match v { .Asset(x) => [x.clone()], .List(list) => [if y is .Asset(x) { x.clone() } else { "" } for y in list], _ => [] }
+            for f in files { if f.starts_with("$ASSETS/") && !a.work.files.all.contains(f) { out.push("${s.path(id)} > ${a.name_of(p)}: there is no file $f") } }
+        } }
+    }
+    out
+}

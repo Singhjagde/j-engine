@@ -21,6 +21,8 @@ pub struct Options {
     scale: str
     @cli.Command(help: "Keep every file in memory, so that nothing on the computer changes")
     memory: bool
+    @cli.Command(help: "Leave no traces: remember nothing, and compile scripts beside an open window")
+    guest: bool
     @cli.Command(help: "The folder for the editor's own settings", default: "")
     home: str
     @cli.Command(help: "Use the graphics card with this in its name", default: "", env: "JENGINE_GPU")
@@ -103,7 +105,7 @@ needs { editor.Desk, std.sys.Fs, std.sys.Env, std.sys.Process, std.sys.Clock, st
         gfx.vulkan.open(v, surface, o.gpu)?
     }
     let card = match move made { .Ok(c) => move c, .Err(e) => { fail Stop { why: e.text() } } }
-    let app = editor.App.open(files, editor.Host { home: home.clone(), renderer: "Vulkan", card: card.name.clone(), system: system_name(), shaders: "spv" }) catch { e => fail Stop { why: "The file jengine.pack has no ${e.name}. Install J Engine again." } }
+    let app = editor.App.open(files, editor.Host { home: home.clone(), renderer: "Vulkan", card: card.name.clone(), system: system_name(), shaders: "spv", guest: o.guest }) catch { e => fail Stop { why: "The file jengine.pack has no ${e.name}. Install J Engine again." } }
     if robot_works(robot) { app.ui.listen = true }
     if !o.project.is_empty() {
         let p = editor.clean_path(o.project)

@@ -73,7 +73,8 @@ fn App.begin_play(mut a: App) needs { Desk } {
     }
     a.run.layers = layers_of(a.work.project)
     a.run.input.axes = [play.read_axis(x) for x in a.work.project.list("Input Manager", "axes")]
-    a.run.prefs = std.json.decode<Map<str, str>>(read_text(join(a.work.path, PREFS_FILE)) ?? "{}") ?? Map.new()
+    // A guest tries the game, which always begins the same way then.
+    if !a.guest { a.run.prefs = std.json.decode<Map<str, str>>(read_text(join(a.work.path, PREFS_FILE)) ?? "{}") ?? Map.new() }
     a.runner = Runner {}
     if a.scripts.good {
         for path in a.work.files.all.clone() {
@@ -86,7 +87,7 @@ fn App.begin_play(mut a: App) needs { Desk } {
             }
         }
         for path in [x.clone() for x in a.work.files.all if asset_kind(x) == "prefab"] { a.read_prefab(path); if a.shelf.at.get_view(path) is .Some(p) { a.run.prefabs.insert(path.clone(), p.save_some(a.kinds, p.roots)) } }
-        match try Desk.start(a.scripts.program, [], join(a.work.path, SCRIPT_WORK)) {
+        match try Desk.start(a.scripts.program, [], a.script_work()) {
             .Ok(id) => a.runner.id = id
             .Err(e) => a.say(.Error, "The game with the scripts of this project did not start, so it plays without them. ${e.why}")
         }
@@ -206,7 +207,7 @@ priv fn App.take_answer(mut a: App, move piece: Vec<u8>) needs { Desk } {
     a.run.time = heard.time
     a.run.rules.pace = heard.pace
     a.run.input.locked = heard.locked
-    if heard.prefs is .Some(p) { a.run.prefs = p.clone(); let _ = try write_text(join(a.work.path, PREFS_FILE), std.json.format_pretty(std.json.encode(p)) ?? "{}") }
+    if heard.prefs is .Some(p) { a.run.prefs = p.clone(); if !a.guest { let _ = try write_text(join(a.work.path, PREFS_FILE), std.json.format_pretty(std.json.encode(p)) ?? "{}") } }
     a.take_notes(heard.notes)
     if a.run.counts && heard.costs.whole > 0.0 { a.profiler.game = .Some(heard.costs.clone()) }
     a.doc.mend()

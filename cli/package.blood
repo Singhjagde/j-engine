@@ -1,10 +1,11 @@
-/// The `bengine` command: makes, checks, runs, pictures and exports games.
+/// The `bengine` command: makes, checks, plays, pictures and exports games.
 Package {
     name: "bengine"
     entry: "bengine.main"
     deps: [
         Dep { name: "engine", source: .Path { path: "../engine" }, caps: [] }
         Dep { name: "math", source: .Blood, caps: [] }
+        Dep { name: "scene", source: .Path { path: "../scene" }, caps: [] }
         Dep { name: "pack", source: .Path { path: "../pack" }, caps: [] }
         Dep { name: "http", source: .Blood, caps: [.Clock, .Fs, .Net, .Process, .Random, .Scheduler] }
     ]

@@ -26,8 +26,8 @@ small{font-size:13.5px;color:var(--dim)}
 @media(max-width:760px){.stage,.two{grid-template-columns:minmax(0,1fr)}.stage ul{columns:1}.way{grid-template-columns:repeat(3,minmax(0,1fr));gap:12px 4px}}
 </style></head><body>
 <section class="band" style="padding-bottom:36px">
-<h1>J Engine: two of nine stages done</h1>
-<p class="lead"><span>A free game engine with an editor that looks and works like Unity, written in the Blood language. You can now build a scene with the mouse and press Play. Next come scripts, so that your objects can do what you tell them.</span></p>
+<h1>J Engine: three of nine stages done</h1>
+<p class="lead"><span>A free game engine with an editor that looks and works like Unity, written in the Blood language. You can now build a scene, write scripts that say how things behave, and press Play. Next come 3D worlds: models, sky, effects and better light.</span></p>
 <img src="editor-0.3.0.png" width="1920" height="1200" alt="The J Engine editor. In the middle a blue ball on a ramp above a tower of orange blocks, at the left the list of objects, at the right the settings of the ball, and below the files with three materials.">
 <ol class="way" id="way"></ol>
 </section>
@@ -44,12 +44,12 @@ small{font-size:13.5px;color:var(--dim)}
 <li><b>Unity projects do not open in it.</b> Models, pictures and sounds can be imported.</li>
 <li><b>It will not match all of Unity.</b> Large teams have built Unity for about twenty years. Version 1.0 covers what most games use.</li>
 <li><b>It is free, and the code is open.</b></li>
-<li><b>AI can use all of it.</b> Commands in the terminal will do what the mouse can do.</li></ul></div></div></section>
+<li><b>AI can use all of it.</b> Commands in the terminal build scenes, play them and take pictures.</li></ul></div></div></section>
 
 <section class="band alt"><div class="two">
 <div><h2>What could go wrong</h2><ul>
-<li><b>Scripts in the browser.</b> The Blood compiler runs on computers only. The browser version of the editor can play scenes but may not be able to build scripts.</li>
-<li><b>Stopping a script on a line.</b> Blood has no step-by-step debugger yet. Messages, errors with their line and live values will work.</li>
+<li><b>Scripts in the browser.</b> The Blood compiler runs on computers only. The browser version of the editor plays scenes without their scripts.</li>
+<li><b>Stopping a script on a line.</b> Blood has no step-by-step debugger yet. Messages, errors with their line and live values work.</li>
 <li><b>Phones.</b> The engine builds for Android and iPhone but has never run on one. Stage 8 needs a real phone, and iPhone also an Apple developer account.</li>
 <li><b>Older browsers.</b> The editor needs WebGPU, which Chrome and Edge have. Firefox and Safari were not tried.</li></ul></div>
 <div><h2>What it is made with</h2><ul>
@@ -65,8 +65,8 @@ small{font-size:13.5px;color:var(--dim)}
 const stages=[
 ['The editor window','Open it, look around and make a project.','done',['*List of projects with templates','*Menus, tabs and windows that you can move, dock or let float','*Saved layouts, dark and light theme, text at any size','*Every shortcut can change','*Project settings and preferences','*The same editor on the desktop and in the browser']],
 ['Building a scene','Put a scene together with the mouse, and play it.','done',['*Objects with components, in the Hierarchy','*Move, rotate, scale and Rect tools, with snapping','*Scene view: fly, orbit, 2D, wireframe, icons','*Inspector, also for several objects at once','*Prefabs: overrides, variants, prefabs in prefabs','*Tags, layers, and hiding or locking in the view','*Project window with search, drag and drop','*Undo history','*Play, Pause and Step, Game window, statistics','*Console']],
-['Scripts in Blood','Write a script and see the change at once.','next',['New scripts from the menu, as components','Fields of a script in the Inspector','Mistakes in the Console, with file and line','Changes without restarting the editor','Start, Update, collisions, triggers and timers','Making and removing objects and prefabs while playing','Input: keyboard, mouse, gamepad, touch','Data files for items, enemies and levels','Which layers hit each other','Profiler: what takes how long','Commands for AI: change scenes, play, take pictures']],
-['3D worlds','Build a good-looking 3D level.','begun',['*Materials with color, pictures, metal, glow and glass','*Sun, lamps and spotlights with soft shadows','*3D physics: bodies, colliders, triggers, joints','Models from .glb and .fbx files','Sky pictures, fog, reflections','Glow, color correction, soft corners, blur','Terrain with trees and grass','Particles, trails, lines, decals, lens flares','Baked light and area lights','Shader Graph','Path finding, so that enemies walk around walls','Simpler models far away, and nothing drawn that is hidden','Ragdolls and wind']],
+['Scripts in Blood','Write a script and see the change at once.','done',['*New scripts from the menu, as components','*Fields of a script in the Inspector','*Mistakes in the Console, with file and line','*Changes without restarting the editor','*Start, Update, collisions, triggers and timers','*Making and removing objects and prefabs while playing','*Input: keyboard, mouse and gamepad','*Data files for items, enemies and levels','*Which layers hit each other, and which script runs first','*Profiler: what takes how long','*Commands for AI: change scenes, play, take pictures','*A scripting guide with examples','Several fingers on a touch screen, which comes with phones in stage 8']],
+['3D worlds','Build a good-looking 3D level.','next',['*Materials with color, pictures, metal, glow and glass','*Sun, lamps and spotlights with soft shadows','*3D physics: bodies, colliders, triggers, joints','Models from .glb and .fbx files','Sky pictures, fog, reflections','Glow, color correction, soft corners, blur','Terrain with trees and grass','Particles, trails, lines, decals, lens flares','Baked light and area lights','Shader Graph','Path finding, so that enemies walk around walls','Simpler models far away, and nothing drawn that is hidden','Ragdolls and wind']],
 ['2D','Make a full 2D game.','',['*Flat view and sprites','Cutting pictures into sprites, sprite atlas','Tilemaps with a palette','Sorting layers','2D physics and joints','2D lights and shadows','Animation from pictures','Sharp pixels for retro games']],
 ['Animation, sound and game menus','Finish a game: moving characters, music, menus.','',['Animation window for any value','Animator with states and blending','Skeletons, shared between characters','Timeline for film scenes','Cameras that follow by themselves','Sound in 2D and 3D, mixer and effects','Canvas: text, buttons, sliders, lists','Other languages','Video']],
 ['Easy mode','Make a shooter without code.','',['Player, weapons and enemies to drag in','Pickups, doors, crates, level blocks that snap together','Win, lose, health, ammo, start and pause menus','Templates: first person, third person, 2D platformer','Free models and sounds','Scene templates of your own']],

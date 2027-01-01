@@ -51,6 +51,11 @@ priv fn Session.is_up_to_date(mut s: Session) -> bool needs { editor.Desk } {
 /// Follows written steps. Says what went wrong, and whether everything worked.
 priv fn Session.does(mut s: Session, steps: str) -> bool needs { editor.Desk, std.sys.Stdio } {
     let r = editor.Robot.new(steps)
+    s.work(mut r)
+    if !r.trouble.is_empty() { std.sys.Stdio.eprintln(r.trouble) }
+    r.trouble.is_empty()
+}
+priv fn Session.work(mut s: Session, mut r: editor.Robot) needs { editor.Desk } {
     // Two frames after the last step show what it did.
     let rest = 2u64
     while rest > 0 {
@@ -60,8 +65,6 @@ priv fn Session.does(mut s: Session, steps: str) -> bool needs { editor.Desk, st
         if r.size is .Some((w, h)) { s.width = w; s.height = h }
         s.show(events)
     }
-    if !r.trouble.is_empty() { std.sys.Stdio.eprintln(r.trouble) }
-    r.trouble.is_empty()
 }
 
 priv const MAKE: str = "click \"New project\"\nclick \"Create project\"\nwait 0.1\nsee \"Hierarchy\""
@@ -611,6 +614,7 @@ test "wild clicks and odd sizes do not stop the editor" {
 priv const SPINNER: str = "namespace game\n\n/// Turns what it is on.\npub struct Spinner {\n    /// Degrees in a second.\n    speed: f64 = 90.0\n    target: play.GameObject\n}\n\npub fn Spinner.update(mut me: Spinner, mut g: play.Game) { g.rotate(math.DVec3 { x: 0.0, y: me.speed * g.delta_time(), z: 0.0 }) }\n"
 
 /// Puts a file into the open project, as another program would, and lets the editor see it.
+priv fn Session.gets(s: Session, path: str) -> str needs { editor.Desk } { std.text.from_utf8_lossy(editor.Desk.read("${s.app.work.path}/$path") ?? []) }
 priv fn Session.puts(mut s: Session, path: str, text: str) needs { editor.Desk } {
     let full = "${s.app.work.path}/$path"
     let _ = try { editor.Desk.make_folder(editor.folder_of(full))?; editor.Desk.write(full, std.bytes.of_str(text).view_of())? }
@@ -763,5 +767,64 @@ test "the Profiler shows where the time goes" {
         assert s.does("wait 0.3") && s.app.profiler.count == held && s.does("click \"Current Frame\"\nkey Ctrl+Shift+P\nwait 0.2") && s.app.profiler.count > held && s.app.profiler.at.is_none()
         for _ in 0..400 { s.show([]) }
         assert s.app.profiler.frames.len() == 300 && s.does("click \"Clear\"\nwait 0.1") && s.app.profiler.frames.len() < 20
+    }
+}
+
+test "orders change a scene by words" {
+    provide { std.sys.Host, editor.Desk.InMemory } {
+        let s = started()?
+        assert s.does("add Empty name=House position=[1, 0, 0]\nadd Cube in House name=\"Front Door\" position=[0, 1, 0] tag=Player Rigidbody Rigidbody.mass=3\nset House/Front Door.BoxCollider.is_trigger=true\nset Front Door.layer=5")
+        let door = s.app.doc.scene.find("House/Front Door")
+        assert door != 0 && s.app.doc.scene.position(door) == (math.DVec3 { x: 1.0, y: 1.0, z: 0.0 })
+        let o = s.app.doc.scene.copy_of(door)
+        let k = s.app.kinds.clone()
+        assert o.tag == "Player" && o.layer == 5 && k.number(o.parts[o.part(k.find("Rigidbody") ?? 0) ?? 0], "mass") == 3.0 && k.on(o.parts[o.part(k.find("BoxCollider") ?? 0) ?? 0], "is_trigger")
+        // Everything comes back with Undo, one order at a time.
+        assert s.does("key Ctrl+Z\nkey Ctrl+Z\nkey Ctrl+Z\nwait 0.1") && !s.app.doc.scene.has(door) && s.app.doc.scene.find("House") != 0
+        assert s.does("key Ctrl+Y\nkey Ctrl+Y\nkey Ctrl+Y\nwait 0.1") && s.app.doc.scene.copy_of(door).layer == 5
+        // Programs write the words as a list.
+        assert s.does("add [\"PointLight\", \"name=Lamp = 1\", \"Light.intensity=2.5\", \"parent=House\"]\nremove House/Front Door.Rigidbody\nset Lamp = 1.active=false") == false
+        assert s.app.doc.scene.copy_of(door).part(k.find("Rigidbody") ?? 0).is_none() && s.app.doc.scene.parent(s.app.doc.scene.find("Lamp = 1")) == s.app.doc.scene.find("House")
+        // Each mistake says what would be right, and changes nothing.
+        for (step, why) in [
+            ("set Hose.active=true", "did you mean \"House\"?"), ("set House.positoin=[1, 2, 3]", "no component"), ("set Lamp.active=maybe", "no object"), ("set House.position=7", "a list of 3 numbers")
+            ("add Cub", "to add. There are"), ("add Light", "add Light to NAME"), ("add Cube Rigidbody.mas=3", "has no Rigidbody"), ("add Rigidbody to House mas=3", "did you mean \"mass\"?"), ("open Assets/Scenes/Mian.scene", "There are: "), ("remove House.Light", "has no Light"), ("dance", "no such step")
+        ] {
+            let n = s.app.doc.scene.len()
+            let r = editor.Robot.new(step)
+            s.work(mut r)
+            if !r.trouble.contains(why) { assert r.trouble == why }
+            assert s.app.doc.scene.len() == n
+        }
+        // A prefab from an object, one more copy of it, and names in quotes.
+        assert s.does("prefab House Assets\nadd Assets/House.prefab to House name=\"House 2\"") == false
+        assert s.does("add Assets/House.prefab name=\"House 2\" position=[5, 0, 0]\nset \"House 2.active=false\"\nset \"House 2\".tag=\"Player\"")
+        let two = s.app.doc.scene.copy_of(s.app.doc.scene.find("House 2"))
+        assert !two.on && two.tag == "Player" && s.app.doc.scene.find("House 2/Front Door") != 0
+        // A scene of its own, and back.
+        assert s.does("save\ncreate Assets/Scenes/Two.scene\nadd Sphere\nsave\ncheck\nopen Assets/Scenes/SampleScene.scene\nplay\nwait 0.2\nfine\nstop") && s.app.doc.scene.copy_of(door).layer == 5
+        s.puts("Assets/Scenes/Two.scene", s.gets("Assets/Scenes/Two.scene").replace("\"Sphere\"", "\"Assets/No.glb\""))
+        assert !s.does("check")
+    }
+}
+
+test "a scene that another program changed is read again" {
+    provide { std.sys.Host, editor.Desk.InMemory } {
+        let s = started()?
+        assert s.does("add Cube name=One\nsave\nwait 4")
+        let text = s.gets("Assets/Scenes/SampleScene.scene")
+        let id = s.app.doc.scene.find("One")
+        s.app.doc.chosen = [id]
+        s.puts("Assets/Scenes/SampleScene.scene", text.replace("\"One\"", "\"Two\""))
+        assert s.does("wait 4") && s.app.doc.scene.name(id) == "Two" && s.app.doc.chosen == [id] && !s.app.doc.is_dirty()
+        // With changes of their own people are asked, once.
+        assert s.does("set Two.name=Mine")
+        s.puts("Assets/Scenes/SampleScene.scene", text.replace("\"One\"", "\"Three\""))
+        assert s.does("wait 4\nsee \"Scene Changed on Disk\"\nclick \"Keep Mine\"\nwait 7") && s.app.doc.scene.name(id) == "Mine" && s.app.question.title.is_empty() && s.app.doc.is_dirty()
+        s.puts("Assets/Scenes/SampleScene.scene", text.replace("\"One\"", "\"Four\""))
+        assert s.does("wait 4\nclick \"Reload\"\nwait 0.1") && s.app.doc.scene.name(id) == "Four"
+        // A file that is no scene leaves what is open.
+        s.puts("Assets/Scenes/SampleScene.scene", "{ \"objects\": [")
+        assert s.does("wait 4") && s.app.doc.scene.name(id) == "Four"
     }
 }

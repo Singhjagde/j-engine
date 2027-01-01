@@ -360,7 +360,7 @@ priv fn App.part_menu(mut a: App) needs { Desk } {
 }
 
 /// The component of the object that cannot be without one of this kind.
-priv fn App.needed_by(a: App, o: scene.Object, kind: u64) -> Option<str> {
+fn App.needed_by(a: App, o: scene.Object, kind: u64) -> Option<str> {
     let name = a.kinds.list[kind].name.clone()
     let same = 0u64
     for p in o.parts { if p.kind == kind { same += 1 } }
