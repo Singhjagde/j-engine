@@ -22,6 +22,10 @@ fn App.order(mut a: App, verb: str, rest: str) -> Option<str> needs { Desk } fai
         "add" => .Some("${a.order_add(words_of(rest)?)?}\n")
         "remove" => { a.order_remove(rest)?; .Some("") }
         "prefab" => .Some("${a.order_prefab(words_of(rest)?)?}\n")
+        "slice" => .Some("${a.order_slice(words_of(rest)?)?}\n")
+        "clip" => .Some("${a.order_clip(words_of(rest)?)?}\n")
+        "paint" => { let words = a.order_paint(words_of(rest)?)?; a.end_order(); .Some("$words\n") }
+        "tiles" => .Some(a.order_tiles(one_word(rest))?)
         "save" => { a.end_order(); if a.doc.path.is_empty() { fail no("the scene has no file yet. Use create FILE first") }; if !a.save_scene() { fail no(a.last_words()) }; .Some("") }
         "check" => .Some(a.check_files()?)
         "stop" => { a.stop_playing(); .Some("") }
@@ -30,8 +34,8 @@ fn App.order(mut a: App, verb: str, rest: str) -> Option<str> needs { Desk } fai
     }
 }
 
-priv fn no(why: str) -> Trouble { Trouble { why: why.clone() } }
-priv fn App.last_words(a: App) -> str { if a.log.lines.is_empty() { "it did not work" } else { a.log.lines[a.log.lines.len() - 1].text.clone() } }
+fn no(why: str) -> Trouble { Trouble { why: why.clone() } }
+fn App.last_words(a: App) -> str { if a.log.lines.is_empty() { "it did not work" } else { a.log.lines[a.log.lines.len() - 1].text.clone() } }
 /// Each order is a step of its own for Undo.
 priv fn App.end_order(mut a: App) { a.keep_one_top(); a.doc.commit(); a.ui.again = true }
 
@@ -104,7 +108,7 @@ priv fn App.name_of(a: App, p: scene.Part) -> str { if p.kind == 0 { p.name.clon
 
 /// What `House/Door.Light.intensity` means: the object, and the words behind it. Names may hold dots, and
 /// quotes around them mean nothing.
-priv fn App.meant(a: App, name: str) -> (u64, Vec<str>) fails { Trouble } {
+fn App.meant(a: App, name: str) -> (u64, Vec<str>) fails { Trouble } {
     let words = name.replace("\"", "").split(".")
     let n = words.len()
     while n > 0 {
@@ -154,13 +158,13 @@ priv fn App.order_get(a: App, name: str) -> str fails { Trouble } {
     o.parts[at].values[f].write(a.kinds.list[kind].fields[f].type)
 }
 
-priv fn App.field_named(a: App, kind: u64, key: str) -> u64 fails { Trouble } {
+fn App.field_named(a: App, kind: u64, key: str) -> u64 fails { Trouble } {
     let fields = a.kinds.list[kind].fields
     fields.find_index({ f => f.key == key }) ?? { let names = [f.key.clone() for f in fields]; fail no("\"$key\" is no field of ${a.kinds.list[kind].name}${scene.near(key, names)}. Its fields are: ${std.text.join(names, ", ")}") }
 }
 
 /// Reads a value as files write it. Quotes may be left out, and objects go by their names.
-priv fn App.value_from(a: App, type: scene.Type, text: str) -> scene.Value needs { Desk } fails { Trouble } {
+fn App.value_from(a: App, type: scene.Type, text: str) -> scene.Value needs { Desk } fails { Trouble } {
     if type is .Object(_) {
         if text.is_empty() || text == "0" || text == "none" { return .Object(0) }
         let id = a.doc.scene.find(if std.bytes.of_str(text).all({ b => b >= '0' && b <= '9' }) { "#$text" } else { one_word(text) })
@@ -172,6 +176,8 @@ priv fn App.value_from(a: App, type: scene.Type, text: str) -> scene.Value needs
         for n in names { out.push(a.value_from(inner[0], n)?) }
         return .List(out)
     } } }
+    // The beginning of a choice is enough when no other one begins like this.
+    if type is .Pick(names) { let fits = [i for i in 0..names.len() if names[i].starts_with(one_word(text))]; if fits.len() == 1 && !text.is_empty() { return .Pick(fits[0]) } }
     let found: Option<scene.Value> = .None
     for words in [text.clone(), std.json.encode(text)] {
         let bytes = std.bytes.of_str(words)

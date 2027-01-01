@@ -1159,3 +1159,31 @@ test "names with numbers are sorted as people do it" {
     assert names == ["Jump_1", "Run", "Run_1", "Run_9", "Run_10"]
     assert editor.trim_number("Run_01") == "Run" && editor.trim_number("42") == "42"
 }
+
+test "steps cut pictures, make clips and paint tiles" {
+    provide { std.sys.Host, editor.Desk.InMemory } {
+        let s = started()?
+        s.paints("Assets/Two.png", TWO.to_vec())
+        assert s.does("wait 0.1\nslice Assets/Two.png count=2x1 pixels_per_unit=1 filter_mode=Point pivot=Bottom\nclip Assets/Go.anim Assets/Two.png#1-0 Assets/Two.png samples=8 loop_time=false")
+        assert s.gets("Assets/Two.png.meta").contains("Two_1") && s.gets("Assets/Two.png.meta").contains("\"Point (no filter)\"")
+        let go = s.app.part_now("Assets/Go.anim", "animation") ?? scene.Part {}
+        assert s.app.kinds.clip(go) == scene.Clip { samples: 8.0, loops: false, sprites: ["Assets/Two.png#Two_1", "Assets/Two.png#Two_0", "Assets/Two.png#Two_0", "Assets/Two.png#Two_1"] }
+        // The same again only changes what is said.
+        assert s.does("clip Assets/Go.anim Assets/Two.png#0 samples=4")
+        assert s.app.kinds.clip(s.app.part_now("Assets/Go.anim", "animation") ?? scene.Part {}) == scene.Clip { samples: 4.0, loops: false, sprites: ["Assets/Two.png#Two_0"] }
+        // Sprites become tiles on the way, and one order is one step back.
+        assert s.does("add tilemap\npaint Tilemap Assets/Two.png#Two_0 0,0 to 3,1 -1,-1\npaint Tilemap Assets/Two.png#Two_1 3,1\npaint Tilemap none 1,0 to 2,0")
+        let id = s.app.doc.scene.find("Tilemap")
+        let id = if id != 0 { id } else { s.app.doc.scene.find("Grid/Tilemap") }
+        assert tiles_of(s, id) == "-1 -1: 1 | 0 0: 1 .*2 1 | 1 0: 1*3 2"
+        assert s.app.order_tiles("Tilemap")? == "Tilemap: columns -1 to 3, rows 1 to -1\n     1  .aaab\n     0  .a..a\n    -1  a....\na = Assets/Two Tiles/Two_0.tile\nb = Assets/Two Tiles/Two_1.tile\n"
+        s.app.undo()
+        assert tiles_of(s, id) == "-1 -1: 1 | 0 0: 1*4 | 1 0: 1*3 2"
+        // Mistakes say what there is.
+        for (step, words) in [("slice Assets/Too.png", "Assets/Two.png"), ("slice Assets/Two.png size=0x4", "one pixel"), ("slice Assets/Two.png pivot=Under", "Bottom Left"), ("clip Assets/Go.anim Assets/Two.png#Three", "Two_0, Two_1"), ("paint Tilemap Assets/Two.png 0,0", "Name one"), ("paint Grid none 0,0", "Tilemap"), ("paint Tilemap none 0;0", "-3,2")] {
+            let r = editor.Robot.new(step)
+            for _ in 0..3 { let _ = r.act(mut s.app, 100.0) }
+            std.test.assert_msg(r.trouble.contains(words), "$step: ${r.trouble}")
+        }
+    }
+}

@@ -1,0 +1,6 @@
+{
+  "engine": "0.4.0",
+  "sprites": [
+    "Assets/Hero.png#Hero_1"
+  ]
+}

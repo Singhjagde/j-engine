@@ -39,7 +39,7 @@ Every field of the struct shows in the Inspector, where each object can have oth
 | `math.DVec3` | X, Y and Z |
 | `play.Color` | a color |
 | `play.GameObject` | an object of the scene, `play.NONE` until somebody chooses one |
-| `play.Prefab`, `play.Material`, `play.Mesh`, `play.Texture`, `play.AudioClip`, `play.TextAsset` | a file of the project |
+| `play.Prefab`, `play.Material`, `play.Mesh`, `play.Texture`, `play.Sprite`, `play.AnimationClip`, `play.Tile`, `play.AudioClip`, `play.TextAsset` | a file of the project |
 | an `enum` of the same file, with plain names only | one of its names |
 | a type of data, such as `Item` | a file with this data |
 | `Vec<…>` of the types above | a list |
@@ -60,6 +60,7 @@ Write only those that you need. All of them begin with `mut me: NAME, mut g: pla
 | `on_collision_enter`, `on_collision_stay`, `on_collision_exit` | when the object bumps into another one |
 | `on_trigger_enter`, `on_trigger_stay`, `on_trigger_exit` | when something is inside a collider with **Is Trigger** |
 | `on_joint_break` | when a joint of the object breaks |
+| the same names with `_2d` at the end, such as `on_collision_enter_2d` and `on_trigger_enter_2d` | the same for 2D colliders and 2D joints |
 | `on_mouse_down`, `on_mouse_up`, `on_mouse_enter`, `on_mouse_exit`, `on_mouse_over` | for the mouse on the object's collider |
 
 Those about collisions and triggers can take the other object as one more value, or a `play.Collision` with the place and the speed:
@@ -115,6 +116,59 @@ pub fn Walker.late_update(mut me: Walker, mut g: play.Game) {
 ```
 
 Multiply speeds with `g.delta_time()`, so that the game is as fast on every computer. Change the place of an object with a Rigidbody through forces or its velocity, not through `set_position`.
+
+## 2D games
+
+In a 2D project, x goes to the right and y up, and z only says what lies in front. This one runs, jumps, turns to where it goes and plays its animations:
+
+```blood
+namespace game
+
+/// Runs and jumps. Put it on a sprite with a Rigidbody 2D that has its rotation frozen, a Capsule
+/// Collider 2D, and an Animation with the clips Idle, Run and Jump.
+pub struct Runner {
+    speed: f64 = 6.0
+    jump: f64 = 7.0
+    /// How far its feet are below its middle, in meters.
+    feet: f64 = 0.5
+}
+
+pub fn Runner.update(mut me: Runner, mut g: play.Game) {
+    let way = g.get_axis_raw("Horizontal")
+    let fall = g.linear_velocity().y
+    // Somebody stands when there is anything but themself under their feet.
+    let own = g.game_object()
+    let below = g.overlap_circle(g.position().add(play.vec3(0.0, -me.feet, 0.0)), 0.1)
+    let stands = below.any({ o => o != own }) && fall < 0.1
+    if stands && g.get_button_down("Jump") { fall = me.jump }
+    g.set_linear_velocity(play.vec3(way * me.speed, fall, 0.0))
+    if way != 0.0 { g.set_flip(way < 0.0) }
+    g.play_animation(if !stands { "Jump" } else if way != 0.0 { "Run" } else { "Idle" })
+}
+```
+
+`g.play_animation("Run")` takes the names of the clips on the object, and a clip that plays already just goes on. The Animation window (Ctrl+6) makes clips; several sprites that are dropped into the scene together become an object that plays one.
+
+Scripts can read and change tilemaps. This one digs with the mouse:
+
+```blood
+namespace game
+
+/// Takes tiles away where people click, and puts new ones with the right button.
+/// Put it on the object with the Tilemap.
+pub struct Digger {
+    block: play.Tile
+}
+
+pub fn Digger.update(mut me: Digger, mut g: play.Game) {
+    let mouse = g.mouse_position()
+    let cell = g.world_to_cell(g.screen_to_world_point(mouse))
+    if g.get_mouse_button_down(0) && g.has_tile(cell) { g.set_tile(cell, play.Tile {}) }
+    if g.get_mouse_button_down(1) && !g.has_tile(cell) { g.set_tile(cell, me.block) }
+}
+```
+
+2D physics is a world of its own: a Rigidbody 2D only meets 2D colliders, and `g.raycast_2d`, `g.overlap_circle` and the others only find those. `g.add_force`, `g.linear_velocity` and `g.set_linear_velocity` work with both kinds.
 
 ## Keys, mouse and gamepad
 
@@ -212,6 +266,8 @@ bengine check                                   mistakes in scripts, scenes and 
 bengine scene add Spinner to Player speed=45    put a script on an object
 bengine play "hold D 1" --shot a.png            play, press keys, print the Console, save a picture
 bengine describe components                     every component; also: describe Light
+bengine use "slice Assets/Hero.png size=16x16" "clip Assets/Run.anim Assets/Hero.png#0-3"
+bengine use "paint Tilemap Assets/Grass.tile 0,0 to 9,0" "tiles Tilemap" save
 ```
 
 ## Everything that scripts can do
@@ -529,6 +585,44 @@ g.closest_point(point: math.DVec3, of: play.GameObject = play.ME) -> math.DVec3
     The point on the 2D colliders of an object that is nearest to another point.
 ```
 
+### Sprites and animation
+
+```text
+g.sprite(of: play.GameObject = play.ME) -> play.Sprite
+    The picture that the object shows.
+g.set_sprite(sprite: play.Sprite, of: play.GameObject = play.ME)
+    Shows another picture. Give the script a field of the type `play.Sprite` to choose it in the Inspector.
+g.set_flip(x: bool, y: bool = false, of: play.GameObject = play.ME)
+    Mirrors the picture from left to right, and with `y` upside down. Somebody who walks to the left is
+    `g.set_flip(true)`.
+g.play_animation(name: str = "", of: play.GameObject = play.ME)
+    Plays a clip of the object's Animation component, by its name: `g.play_animation("Run")`. Without a
+    name it plays the first one. A clip that plays already just goes on, so this may be called in every
+    frame.
+g.stop_animation(of: play.GameObject = play.ME)
+    Stops the animation. The picture that shows stays.
+g.is_animation_playing(name: str = "", of: play.GameObject = play.ME) -> bool
+    Whether an animation plays, or the one with this name. One that does not loop ends by itself.
+g.set_animation_speed(speed: f64, of: play.GameObject = play.ME)
+    How fast animations of the object run: 2 is twice as fast, and below zero they run backward.
+```
+
+### Tilemaps
+
+```text
+g.world_to_cell(at: math.DVec3, of: play.GameObject = play.ME) -> play.Cell
+    The cell of a tilemap at a place of the scene. `of` is the object with the Tilemap.
+g.cell_to_world(cell: play.Cell, of: play.GameObject = play.ME) -> math.DVec3
+    The place of the middle of a cell.
+g.has_tile(cell: play.Cell, of: play.GameObject = play.ME) -> bool
+    Whether a cell has a tile.
+g.get_tile(cell: play.Cell, of: play.GameObject = play.ME) -> play.Tile
+    The tile in a cell. Its `path` is empty where there is none.
+g.set_tile(cell: play.Cell, tile: play.Tile, of: play.GameObject = play.ME)
+    Puts a tile into a cell, or takes it away with `play.Tile {}`. Others bump into the new tiles from the
+    next step of physics on.
+```
+
 ### Types
 
 ```text
@@ -542,6 +636,8 @@ play.ForceMode { Force, Acceleration, Impulse, VelocityChange }
     How a push works. `Force` and `Acceleration` push for as long as they are repeated in every
     `fixed_update`; `Impulse` and `VelocityChange` push once, like a kick. `Acceleration` and
     `VelocityChange` do the same to heavy and to light things.
+play.Cell { x: i64 = 0, y: i64 = 0 }
+    A cell of a tilemap: its column and its row.
 play.Touches { below: bool = false, sides: bool = false, above: bool = false }
     What somebody with a Character Controller touches.
 ```

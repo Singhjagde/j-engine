@@ -1,0 +1,14 @@
+namespace game
+
+/// Takes tiles away where people click, and puts new ones with the right button.
+/// Put it on the object with the Tilemap.
+pub struct Digger {
+    block: play.Tile
+}
+
+pub fn Digger.update(mut me: Digger, mut g: play.Game) {
+    let mouse = g.mouse_position()
+    let cell = g.world_to_cell(g.screen_to_world_point(mouse))
+    if g.get_mouse_button_down(0) && g.has_tile(cell) { g.set_tile(cell, play.Tile {}); g.log("Dug ${cell.x}, ${cell.y}") }
+    if g.get_mouse_button_down(1) && !g.has_tile(cell) { g.set_tile(cell, me.block); g.log("Built ${cell.x}, ${cell.y}") }
+}

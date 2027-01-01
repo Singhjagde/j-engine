@@ -1,0 +1,5 @@
+{
+  "engine": "0.4.0",
+  "Editor": {"default_behavior_mode": "2D"},
+  "Player": {"product_name": "Hill"}
+}

@@ -1,0 +1,23 @@
+namespace game
+
+/// Runs and jumps. Put it on a sprite with a Rigidbody 2D that has its rotation frozen, a Capsule
+/// Collider 2D, and an Animation with the clips Idle, Run and Jump.
+pub struct Runner {
+    speed: f64 = 6.0
+    jump: f64 = 7.0
+    /// How far its feet are below its middle, in meters.
+    feet: f64 = 0.5
+}
+
+pub fn Runner.update(mut me: Runner, mut g: play.Game) {
+    let way = g.get_axis_raw("Horizontal")
+    let fall = g.linear_velocity().y
+    // Somebody stands when there is anything but themself under their feet.
+    let own = g.game_object()
+    let below = g.overlap_circle(g.position().add(play.vec3(0.0, -me.feet, 0.0)), 0.1)
+    let stands = below.any({ o => o != own }) && fall < 0.1
+    if stands && g.get_button_down("Jump") { fall = me.jump }
+    g.set_linear_velocity(play.vec3(way * me.speed, fall, 0.0))
+    if way != 0.0 { g.set_flip(way < 0.0) }
+    g.play_animation(if !stands { "Jump" } else if way != 0.0 { "Run" } else { "Idle" })
+}

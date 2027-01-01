@@ -123,7 +123,7 @@ priv fn App.clip_side(mut a: App, making: u64) needs { Desk } {
     a.ui.group(w: gui.GROW, x: .Middle, pad: gui.Edges { t: 4.0 })
     let _ = a.ui.button("Add Property", off: true, tip: later(6))
     a.ui.close()
-    if !none { a.ui.text("${c.sprites.len()} pictures, ${scene.number_text(std.f64.round(c.length() * 100.0) / 100.0)} s${if c.loops { ", again and again" } else { ", once" }}", color: .Some(t.text_dim), wrap: true, w: gui.GROW) }
+    if !none { a.ui.text("${c.sprites.len()} ${if c.sprites.len() == 1 { "picture" } else { "pictures" }}, ${scene.number_text(std.f64.round(c.length() * 100.0) / 100.0)} s${if c.loops { ", again and again" } else { ", once" }}", color: .Some(t.text_dim), wrap: true, w: gui.GROW) }
     a.ui.close()
     a.ui.bar(a.ui.key("clip foot"), 4.0, 2.0)
     a.ui.fill()
