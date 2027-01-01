@@ -1,0 +1,176 @@
+/// The Inspector for sprite atlases, tiles and rule tiles.
+namespace editor
+
+/// What an atlas holds, drawn as it was packed.
+fn App.show_atlas(mut a: App, path: str) {
+    let t = a.ui.theme
+    a.ui.group(dir: .Column, w: gui.GROW, pad: gui.edges(8.0), gap: 6.0)
+    let .Some(made) = a.stage.atlases.get_cloned_str(path) else {
+        a.ui.help_box("This atlas is packed as soon as all its pictures are read.", .Info)
+        a.ui.close()
+        return
+    }
+    if made.sheets.is_empty() { a.ui.help_box("Nothing is packed. Add pictures or whole folders to Objects For Packing, and keep Include In Build on.", .Info) }
+    for f in made.left { a.ui.help_box("${base_name(f)} is larger than Max Texture Size, so it is used by itself.", .Warning) }
+    for n in 0..made.sheets.len() {
+        let s = made.sheets[n]
+        a.ui.text("${s.wide} x ${s.high} pixels, ${made.files.len()} pictures", color: .Some(t.text_dim))
+        let place = a.ui.key_at("sheet of $path", n)
+        let r = a.ui.rect(place)
+        let side = std.f32.clamp(r.w, 32.0, 260.0)
+        let by = side / std.num.max(s.wide, s.high).to_f32()
+        a.ui.open(place, w: gui.GROW, h: .Px(s.high.to_f32() * by), clip: true, radius: gui.corners(t.radius))
+        a.ui.draw_checker(gui.Rect { w: s.wide.to_f32() * by, h: s.high.to_f32() * by }, t.radius)
+        for f in made.files {
+            let .Some(p) = a.stage.packed.get_cloned_str(f) else { continue }
+            if p.atlas != "$path@$n" { continue }
+            if a.sheets.get_cloned_str(f) is .Some(x) {
+                a.ui.draw_picture(gui.Rect { x: p.x.to_f32() * by, y: p.y.to_f32() * by, w: x.w.to_f32() * by, h: x.h.to_f32() * by }, x.texture, 0.0, gui.PictureLook { sharp: p.sharp })
+            } else if !a.wanted_sheets.contains(f) { a.wanted_sheets.push(f.clone()) }
+        }
+        a.ui.close()
+    }
+    a.ui.close()
+}
+
+/// The picture of a tile.
+fn App.show_tile(mut a: App, path: str) {
+    let face = a.tile_face(path)
+    a.ui.group(w: gui.GROW, x: .Middle, pad: gui.edges(8.0))
+    if !face.is_empty() { a.sprite_picture(face, 96.0) }
+    a.ui.close()
+}
+
+/// How the three signs of a rule show: anything, the same tile, and no such tile.
+priv fn next_sign(s: u8) -> u8 { if s == '.' { '#' } else if s == '#' { 'x' } else { '.' } }
+
+/// One rule as people change it: its eight signs, how else it fits, and what others bump into.
+priv struct Rule { signs: Vec<u8> = ['.', '.', '.', '.', '.', '.', '.', '.'], way: u64 = 0, collider: u64 = 1 }
+priv const WAYS: [str; 5] = ["Fixed", "Rotated", "Mirror X", "Mirror Y", "Mirror XY"]
+priv const WAY_WORDS: [str; 5] = ["", " turned", " mirror x", " mirror y", " mirror x mirror y"]
+
+priv fn read_rule(text: str) -> Rule {
+    let r = Rule {}
+    let words = text.trim().clone()
+    for i in 0..std.num.min(words.len(), 8) { let c = words.byte(i); if c == ' ' { break }; if c == '#' || c == 'x' { r.signs[i] = c } }
+    let (x, y) = (words.contains("mirror x"), words.contains("mirror y"))
+    r.way = if words.contains("turned") { 1 } else if x && y { 4 } else if x { 2 } else if y { 3 } else { 0 }
+    r.collider = if words.contains("none") { 0 } else if words.contains("grid") { 2 } else { 1 }
+    r
+}
+priv fn Rule.write(r: Rule) -> str {
+    let out = ""
+    for s in r.signs { out.push(if s == '#' { "#" } else if s == 'x' { "x" } else { "." }) }
+    out.push(WAY_WORDS[r.way])
+    out.push(match r.collider { 0 => " none", 2 => " grid", _ => "" })
+    out
+}
+
+/// The rules of a rule tile: for each one its picture, and nine fields that say what must be around it.
+fn App.show_rules(mut a: App, path: str) {
+    let .Some(x) = a.stage.assets.get_cloned_str(path) else { return }
+    let t = a.ui.theme
+    let (rules, sprites) = (a.kinds.texts(x.part, "rules"), a.kinds.assets(x.part, "rule_sprites"))
+    while sprites.len() < rules.len() { sprites.push("") }
+    while rules.len() < sprites.len() { rules.push("........") }
+    let (changed, move_from, gone): (bool, Option<(u64, bool)>, Option<u64>) = (false, .None, .None)
+    let list = a.kinds.field(x.part, "rule_sprites")
+    a.ui.group(dir: .Column, w: gui.GROW, pad: gui.Edges { l: 18.0, t: 4.0, r: 6.0, b: 6.0 }, gap: 6.0)
+    a.ui.group(w: gui.GROW, y: .Middle)
+    a.ui.text("Tiling Rules", font: .Strong)
+    a.ui.fill()
+    a.ui.text("${rules.len()}", color: .Some(t.text_dim))
+    a.ui.close()
+    a.ui.text("The first rule that fits decides. Click the fields around a tile: a green arrow wants the same tile there, a red cross wants something else or nothing.", wrap: true, w: gui.GROW, color: .Some(t.text_dim))
+    let wide = a.ui.label_width
+    a.ui.label_width = 62.0 * a.text_part()
+    for i in 0..rules.len() {
+        let r = read_rule(rules[i])
+        a.ui.group(w: gui.GROW, gap: 8.0, pad: gui.edges(6.0), fill: t.inner, radius: gui.corners(t.radius))
+        a.ui.group(dir: .Column, w: gui.GROW, gap: 3.0)
+        let _ = a.ui.prop("Sprite")
+        let around = a.around(a.playing())
+        let fits = around.files.len() == 1 && scene.fits_kind("sprite", around.files[0])
+        let did = reference(mut a.ui, a.ui.key_at("rule sprite", i), if sprites[i].is_empty() { "None (Sprite)" } else { asset_name(sprites[i]) }, if sprites[i].is_empty() { "" } else { "c-sprite" }, false, fits)
+        a.ui.close()
+        match did {
+            .Pick => a.start_pick(Pick { target: .File { path: path.clone(), field: list, at: i }, type: .Asset("sprite"), start: .Asset(sprites[i].clone()) })
+            .Show => a.show_value(.Asset(sprites[i].clone()))
+            .Clear => { sprites[i] = ""; changed = true }
+            .Over => if around.dropped { sprites[i] = around.files[0].clone(); changed = true } else { a.carry.fits = true }
+            .Nothing => {}
+        }
+        let _ = a.ui.prop("Collider")
+        if a.ui.choice("rule collider $i", ["None", "Sprite", "Grid"], mut r.collider) { changed = true }
+        a.ui.close()
+        let _ = a.ui.prop("Also Fits", tip: "Whether the rule also counts turned or mirrored. The picture is then turned or mirrored too.")
+        if a.ui.choice("rule way $i", WAYS.to_vec(), mut r.way) { changed = true }
+        a.ui.close()
+        a.ui.group(w: gui.GROW, gap: 3.0, pad: gui.Edges { t: 3.0 })
+        if a.ui.button("Up $i", icon: "up", small: true, tight: true, face: .Flat, off: i == 0, tip: "Try this rule earlier") { move_from = .Some((i, true)) }
+        if a.ui.button("Down $i", icon: "down", small: true, tight: true, face: .Flat, off: i + 1 == rules.len(), tip: "Try this rule later") { move_from = .Some((i, false)) }
+        if a.ui.button("Remove rule $i", icon: "minus", small: true, tight: true, face: .Flat, tip: "Remove this rule") { gone = .Some(i) }
+        a.ui.close()
+        a.ui.close()
+        if a.rule_fields(i, mut r) { changed = true }
+        a.sprite_picture(sprites[i], 54.0)
+        a.ui.close()
+        rules[i] = r.write()
+    }
+    a.ui.label_width = wide
+    a.ui.group(w: gui.GROW)
+    a.ui.fill()
+    let more = a.ui.button("Add Rule", icon: "plus")
+    a.ui.close()
+    a.ui.close()
+    if more { rules.push("........"); sprites.push(""); changed = true }
+    if gone is .Some(i) { let _ = rules.try_remove(i); let _ = sprites.try_remove(i); changed = true }
+    if move_from is .Some((i, up)) { let to = if up { i - 1 } else { i + 1 }; let (r, s) = (rules[i].clone(), sprites[i].clone()); rules[i] = rules[to].clone(); sprites[i] = sprites[to].clone(); rules[to] = r; sprites[to] = s; changed = true }
+    if changed {
+        let p = x.part.clone()
+        a.kinds.set(mut p, "rules", .List([.Text(r.clone()) for r in rules]))
+        a.kinds.set(mut p, "rule_sprites", .List([.Asset(s.clone()) for s in sprites]))
+        a.change_asset(path, p, "Change Rules")
+        a.ui.again = true
+    }
+}
+
+/// The nine fields of a rule. The one in the middle is the tile itself.
+priv fn App.rule_fields(mut a: App, n: u64, mut r: Rule) -> bool {
+    let t = a.ui.theme
+    let changed = false
+    let side: f32 = 18.0
+    a.ui.group(dir: .Column, gap: 1.0)
+    for row in 0u64..3u64 {
+        a.ui.group(gap: 1.0)
+        for column in 0u64..3u64 {
+            let place = row * 3 + column
+            let id = a.ui.key_at("rule $n field", place)
+            let m = a.ui.touch(id)
+            a.ui.open(id, w: .Px(side), h: .Px(side), solid: place != 4, x: .Middle, y: .Middle, fill: if place == 4 { t.heading } else if m.over { t.chosen } else { t.field })
+            if place != 4 {
+                let i = if place < 4 { place } else { place - 1 }
+                let way = (column.to_f32() - 1.0, row.to_f32() - 1.0)
+                if r.signs[i] == '#' { draw_way(mut a.ui, side, way) }
+                if r.signs[i] == 'x' { let c = gfx.Color { r: 0.93, g: 0.33, b: 0.28, a: 1.0 }; a.ui.draw_line(5.0, 5.0, side - 5.0, side - 5.0, 1.6, c); a.ui.draw_line(side - 5.0, 5.0, 5.0, side - 5.0, 1.6, c) }
+                if m.pressed { r.signs[i] = next_sign(r.signs[i]); changed = true }
+                if m.right { r.signs[i] = '.'; changed = true }
+            }
+            a.ui.close()
+            if place != 4 { let i = if place < 4 { place } else { place - 1 }; a.ui.tip(id, match r.signs[i] { '#' => "The same tile must be here", 'x' => "Something else or nothing must be here", _ => "Anything may be here" }) }
+        }
+        a.ui.close()
+    }
+    a.ui.close()
+    changed
+}
+/// A green arrow that points away from the middle.
+priv fn draw_way(mut ui: gui.Ui, side: f32, way: (f32, f32)) {
+    let c = gfx.Color { r: 0.45, g: 0.85, b: 0.4, a: 1.0 }
+    let l = std.f32.sqrt(way.0 * way.0 + way.1 * way.1)
+    let (x, y, m) = (way.0 / l, way.1 / l, side * 0.5)
+    let (ex, ey) = (m + x * 5.5, m + y * 5.5)
+    ui.draw_line(m - x * 5.0, m - y * 5.0, ex, ey, 1.6, c)
+    ui.draw_line(ex, ey, ex - (x - y) * 3.5, ey - (y + x) * 3.5, 1.6, c)
+    ui.draw_line(ex, ey, ex - (x + y) * 3.5, ey - (y - x) * 3.5, 1.6, c)
+}

@@ -97,7 +97,7 @@ fn App.look_at_scripts(mut a: App) needs { Desk } {
 /// Reads the scripts of a project that was just opened, before its scenes.
 fn App.first_scripts(mut a: App) needs { Desk } {
     let root = a.work.path.clone()
-    a.work.files.look(root)
+    a.work.files.look(a.kinds, root)
     a.look_at_scripts()
     a.use_scripts()
 }
@@ -435,7 +435,7 @@ fn App.write_script(mut a: App, folder: str, name: str, data: bool = false) -> O
 /// Takes over at once that files of scripts came, went or have another name.
 priv fn App.scripts_moved(mut a: App) needs { Desk } {
     let root = a.work.path.clone()
-    a.work.files.look(root)
+    a.work.files.look(a.kinds, root)
     a.look_at_scripts()
     a.ui.again = true
 }

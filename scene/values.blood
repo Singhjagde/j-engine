@@ -40,9 +40,12 @@ pub enum Type {
     Vector(u64)
     Color
     Pick(Vec<str>)
-    /// One tick each for X, Y and Z.
-    Axes
+    /// One tick each for some of X, Y and Z.
+    Axes(str)
     Layers
+    /// The name of a sorting layer, and a list of several.
+    Sorting
+    Sortings
     /// An object; with a name, one that has this component.
     Object(str)
     /// A file of this kind: mesh, material, texture, sound ...
@@ -60,7 +63,9 @@ pub fn Type.start(t: Type) -> Value {
         .Vector(_) => .Vector(Four {})
         .Color => .Color(Four { x: 1.0, y: 1.0, z: 1.0, w: 1.0 })
         .Pick(_) => .Pick(0)
-        .Axes => .Bits(0)
+        .Axes(_) => .Bits(0)
+        .Sorting => .Text("Default")
+        .Sortings => .List([.Text(EVERYTHING)])
         .Layers => .Bits(0xffffffff)
         .Object(_) => .Object(0)
         .Asset(_) => .Asset("")
@@ -109,6 +114,9 @@ pub fn color_from(text: str) -> Option<Four> {
     .Some(out)
 }
 
+/// Stands for all sorting layers, also those that come later.
+pub const EVERYTHING: str = "Everything"
+
 priv const AXES: [str; 4] = ["X", "Y", "Z", "W"]
 
 /// The value as JSON, in the words that people would use.
@@ -123,11 +131,11 @@ pub fn Value.write(v: Value, t: Type) -> str {
         .Pick(n) => if t is .Pick(names) { std.json.encode(names.get_cloned(n) ?? "") } else { "\"\"" }
         .Object(id) => "$id"
         .Bits(bits) => {
-            if t is .Axes { let on: Vec<str> = []; for i in 0..3 { if (bits >> i.to_u32()) & 1 == 1 { on.push("\"${AXES[i]}\"") } }; "[${std.text.join(on, ", ")}]" } else if bits == 0xffffffff { "\"Everything\"" } else if bits == 0 { "\"Nothing\"" } else {
+            if t is .Axes(_) { let on: Vec<str> = []; for i in 0..3 { if (bits >> i.to_u32()) & 1 == 1 { on.push("\"${AXES[i]}\"") } }; "[${std.text.join(on, ", ")}]" } else if bits == 0xffffffff { "\"Everything\"" } else if bits == 0 { "\"Nothing\"" } else {
                 "[${std.text.join(["$i" for i in 0..32 if (bits >> i.to_u32()) & 1 == 1], ", ")}]"
             }
         }
-        .List(items) => if t is .List(inner) { "[${std.text.join([x.write(inner[0]) for x in items], ", ")}]" } else { "[]" }
+        .List(items) => if t is .Sortings { if items.contains(.Text(EVERYTHING)) { std.json.encode(EVERYTHING) } else { "[${std.text.join([x.write(.Text) for x in items], ", ")}]" } } else if t is .List(inner) { "[${std.text.join([x.write(inner[0]) for x in items], ", ")}]" } else { "[]" }
     }
 }
 
@@ -136,7 +144,7 @@ pub fn Type.read(t: Type, c: std.json.Cursor) -> Option<Value> {
     match t {
         .On => (try c.as_bool()).ok().map({ move x => Value.On(x) })
         .Number { low, high, whole, .. } => (try c.as_f64()).ok().map({ move x => Value.Number(std.f64.clamp(if whole { std.f64.round(x) } else { x }, low, high)) })
-        .Text | .Lines => (try c.as_str()).ok().map({ move x => Value.Text(x) })
+        .Text | .Lines | .Sorting => (try c.as_str()).ok().map({ move x => Value.Text(x) })
         .Asset(_) => if (c.kind() ?? .Null) == .Null { .Some(.Asset("")) } else { (try c.as_str()).ok().map({ move x => Value.Asset(x) }) }
         .Vector(many) => {
             let out = Four {}
@@ -148,13 +156,21 @@ pub fn Type.read(t: Type, c: std.json.Cursor) -> Option<Value> {
         .Color => color_from(c.as_str() ?? "?").map({ move x => Value.Color(x) })
         .Pick(names) => { let name = c.as_str() ?? ""; names.find_index({ n => n == name }).map({ move x => Value.Pick(x) }) }
         .Object(_) => (try c.as_u64()).ok().map({ move x => Value.Object(x) })
-        .Axes | .Layers => {
+        .Sortings => {
+            if (try c.as_str()) is .Ok(word) { return if word == EVERYTHING { .Some(t.start()) } else { .None } }
+            if (c.kind() ?? .Null) != .Array { return .None }
+            let out: Vec<Value> = []
+            let list = c
+            while (list.next_elem() ?? .None) is .Some(e) { let .Ok(x) = try e.as_str() else { return .None }; out.push(.Text(x)) }
+            .Some(.List(out))
+        }
+        .Axes(_) | .Layers => {
             if (try c.as_str()) is .Ok(word) { return match word { "Everything" => .Some(.Bits(0xffffffff)), "Nothing" => .Some(.Bits(0)), _ => .None } }
             let bits: u32 = 0
             let list = c
             if (c.kind() ?? .Null) != .Array { return .None }
             while (list.next_elem() ?? .None) is .Some(e) {
-                let n = if t is .Axes { let word = e.as_str() ?? ""; AXES.find_index({ a => a == word }) ?? 99 } else { e.as_u64() ?? 99 }
+                let n = if t is .Axes(_) { let word = e.as_str() ?? ""; AXES.find_index({ a => a == word }) ?? 99 } else { e.as_u64() ?? 99 }
                 if n >= 32 { return .None }
                 bits |= 1u32 << n.to_u32()
             }
@@ -182,7 +198,9 @@ pub fn Type.says(t: Type) -> str {
         .Vector(n) => "a list of $n numbers such as [${std.text.join(["0" for _ in 0..n], ", ")}]"
         .Color => "a color such as \"#ff8800\""
         .Pick(names) => "one of ${std.text.join(["\"$n\"" for n in names if n != "-"], ", ")}"
-        .Axes => "a list with any of \"X\", \"Y\" and \"Z\""
+        .Axes(letters) => "a list with any of ${std.text.join(["\"${letters[i..i + 1]}\"" for i in 0..letters.len()], ", ")}"
+        .Sorting => "the name of a sorting layer"
+        .Sortings => "\"Everything\" or a list of names of sorting layers"
         .Layers => "\"Everything\", \"Nothing\" or a list of layer numbers"
         .Object(_) => "the number of an object, or 0 for none"
         .Asset(kind) => "the path of a $kind, or \"\" for none"

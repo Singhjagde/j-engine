@@ -17,8 +17,8 @@ fn App.run(mut a: App, act: Act) needs { Desk } {
         .SaveProject => { a.save_all(); a.tell(.Message, "The project is saved.") }
         .Exit => a.leave_scene(.Quit)
 
-        .Undo => a.undo()
-        .Redo => a.redo()
+        .Undo => if a.edits_sprites() { a.sprites.undo(); a.ui.again = true } else { a.undo() }
+        .Redo => if a.edits_sprites() { a.sprites.redo(); a.ui.again = true } else { a.redo() }
         .SelectAll => { if a.has_focus(.Project) { let all = [r.path.clone() for r in a.work.files.rows]; a.choose_files(all) } else { let all = [x.0 for x in a.doc.scene.order({ _ => true })]; a.choose(all) } }
         .DeselectAll => a.choose([])
         .SelectChildren => { let all: Vec<u64> = []; for id in a.doc.chosen { for k in a.doc.scene.family(id) { if !all.contains(k) { all.push(k) } } }; a.choose(all) }
@@ -51,6 +51,7 @@ fn App.run(mut a: App, act: Act) needs { Desk } {
         .NewPrefab => a.new_file("prefab")
         .NewMaterial => a.new_file("material")
         .NewPhysics => a.new_file("physics")
+        .NewFile(i) => a.new_file(more_files()[i].0.clone())
         .ShowInExplorer => { let path = a.chosen_file(); Desk.show(join(a.work.path, if path.is_empty() { a.folder_here() } else { path })) }
         .OpenFile => { let path = a.chosen_file(); if !path.is_empty() { a.open_file(path) } }
         .CopyPath => { let text = if files { a.chosen_file() } else { a.doc.scene.path(a.doc.active()) }; a.to_clipboard(text); a.tell(.Message, "On the clipboard: $text") }

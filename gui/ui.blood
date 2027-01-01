@@ -94,7 +94,7 @@ enum Shape {
     Line { x0: f32, y0: f32, x1: f32, y1: f32, width: f32, color: gfx.Color }
     Text { from: u32, to: u32, x: f32, y: f32, at: f32, font: Font, size: f32, color: gfx.Color }
     Icon { from: u32, to: u32, x: f32, y: f32, size: f32, color: gfx.Color }
-    Picture { place: Rect, texture: gfx.Texture, radius: Corners }
+    Picture { place: Rect, texture: gfx.Texture, radius: Corners, look: PictureLook }
     Blend { place: Rect, from: gfx.Color, to: gfx.Color, down: bool, radius: Corners }
     Checker { place: Rect, radius: Corners }
 }
@@ -456,7 +456,7 @@ pub fn Ui.draw_text(mut ui: Ui, s: str, x: f32, y: f32, at: f32, size: f32, colo
     ui.shape(.Text { from, to, x, y, at, font, size, color })
 }
 pub fn Ui.draw_icon(mut ui: Ui, name: str, x: f32, y: f32, size: f32, color: gfx.Color) { let (from, to) = ui.keep(name); ui.shape(.Icon { from, to, x, y, size, color }) }
-pub fn Ui.draw_picture(mut ui: Ui, place: Rect, texture: gfx.Texture, radius: f32 = 0.0) { ui.shape(.Picture { place, texture, radius: corners(radius) }) }
+pub fn Ui.draw_picture(mut ui: Ui, place: Rect, texture: gfx.Texture, radius: f32 = 0.0, look: PictureLook = PictureLook {}) { ui.shape(.Picture { place, texture, radius: corners(radius), look }) }
 pub fn Ui.draw_blend(mut ui: Ui, place: Rect, from: gfx.Color, to: gfx.Color, down: bool, radius: f32 = 0.0) { ui.shape(.Blend { place, from, to, down, radius: corners(radius) }) }
 pub fn Ui.draw_checker(mut ui: Ui, place: Rect, radius: f32 = 0.0) { ui.shape(.Checker { place, radius: corners(radius) }) }
 
@@ -689,7 +689,7 @@ priv fn Ui.draw_shape(mut ui: Ui, mut g: gfx.Gpu, shape: Shape, x: f32, y: f32, 
             let _ = ui.paint.text(mut g, part, x + tx * s - w * at, y + ty * s + (up - down) * 0.5, font, size * s, color)
         }
         .Icon { from, to, x: ix, y: iy, size, color } => ui.paint.icon(mut g, words[from.to_u64()..to.to_u64()], x + ix * s, y + iy * s, size * s, color)
-        .Picture { place, texture, radius } => ui.paint.picture(pixels(place, x, y, s), texture, radius.scaled(s))
+        .Picture { place, texture, radius, look } => ui.paint.picture(pixels(place, x, y, s), texture, radius.scaled(s), look)
         .Blend { place, from, to, down, radius } => ui.paint.gradient(pixels(place, x, y, s), from, to, down, radius.scaled(s))
         .Checker { place, radius } => ui.paint.checker(pixels(place, x, y, s), radius.scaled(s))
     }

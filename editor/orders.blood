@@ -181,7 +181,7 @@ priv fn App.value_from(a: App, type: scene.Type, text: str) -> scene.Value needs
     }
     let .Some(v) = found else { fail no("it must be ${type.says()}") }
     let files: Vec<str> = match v { .Asset(p) => [p.clone()], .List(x) => [if y is .Asset(p) { p.clone() } else { "" } for y in x], _ => [] }
-    for p in files { if p.starts_with("$ASSETS/") && !Desk.exists(join(a.work.path, p)) { fail no("there is no file $p${scene.near(p, a.work.files.all)}") } }
+    for p in files { let why = a.lost_file(p); if !why.is_empty() { fail no(why) } }
     v
 }
 
@@ -264,12 +264,9 @@ priv fn App.order_add(mut a: App, words: Vec<str>) -> str needs { Desk } fails {
     } else {
         let w = std.text.lower(what.replace(" ", ""))
         let found: Option<New> = .None
-        for (name, n) in all_new() { if name == w { found = .Some(n) } }
-        let .Some(n) = found else { fail no(if (try a.component(what)) is .Ok(_) { "$what is a component, so say which object gets it: add $what to NAME" } else { "there is nothing called \"$what\" to add. There are: ${std.text.join([x.0.clone() for x in all_new()], ", ")}, prefabs by their file, and components with to NAME" }) }
-        let o = new_object(a.kinds, n)
-        let up = if into == 0 && a.doc.prefab { a.doc.scene.root() } else { into }
-        o.name = a.doc.scene.free_name(o.name, up)
-        let id = a.doc.scene.add(o, up)
+        for (name, n) in new_words() { if name == w { found = .Some(n) } }
+        let .Some(n) = found else { fail no(if (try a.component(what)) is .Ok(_) { "$what is a component, so say which object gets it: add $what to NAME" } else { "there is nothing called \"$what\" to add. There are: ${std.text.join([x.0.clone() for x in new_words()], ", ")}, prefabs by their file, and components with to NAME" }) }
+        let id = a.add_new(n, if into == 0 && a.doc.prefab { a.doc.scene.root() } else { into }, false)
         a.acting("Create ${a.doc.scene.name(id)}")
         id
     }
@@ -289,8 +286,11 @@ priv fn App.set_words(mut a: App, id: u64, part: str, words: str) needs { Desk }
     for k in words[0..at].trim().split(".") { keys.push(k.clone()) }
     a.set_value(id, keys, words[at + 1..words.len()].trim())?
 }
-priv fn all_new() -> Vec<(str, New)> {
-    [("empty", .Empty), ("cube", .Cube), ("sphere", .Sphere), ("capsule", .Capsule), ("cylinder", .Cylinder), ("plane", .Plane), ("quad", .Quad), ("square", .Sprite), ("line", .LineShape), ("directionallight", .Sun), ("pointlight", .Point), ("spotlight", .Spot), ("camera", .Camera)]
+priv fn new_words() -> Vec<(str, New)> {
+    [("empty", .Empty), ("cube", .Cube), ("sphere", .Sphere), ("capsule", .Capsule), ("cylinder", .Cylinder), ("plane", .Plane), ("quad", .Quad), ("square", .Sprite), ("line", .LineShape), ("directionallight", .Sun), ("pointlight", .Point), ("spotlight", .Spot), ("camera", .Camera)
+        ("circle", .Circle), ("capsulesprite", .Rod), ("triangle", .Triangle), ("diamond", .Diamond), ("hexagon", .TallHexagon), ("hexagonflat", .FlatHexagon), ("9sliced", .Sliced), ("staticsprite", .StandingSprite), ("dynamicsprite", .FallingSprite)
+        ("tilemap", .Tiles), ("hexagontilemap", .HexTiles), ("isometrictilemap", .DiamondTiles), ("spritemask", .Mask), ("pixelperfectcamera", .RetroCamera)
+        ("globallight2d", .GlobalLight), ("spotlight2d", .SpotLight), ("freeformlight2d", .ShapeLight), ("spritelight2d", .SpriteLight)]
 }
 
 /// Takes an object out of the scene, or a component off its object.
@@ -345,13 +345,24 @@ priv fn App.check_files(mut a: App) -> str needs { Desk } fails { Trouble } {
     if found.is_empty() { return "No mistakes found.\n" }
     fail no("${found.len()} ${if found.len() == 1 { "mistake" } else { "mistakes" }}:\n${std.text.join(found, "\n")}")
 }
+/// Says when a path of the project leads to nothing. It may also name a sprite of a sheet.
+fn App.lost_file(a: App, path: str) -> str needs { Desk } {
+    if !path.starts_with("$ASSETS/") { return "" }
+    let file = scene.file_of(path)
+    if !Desk.exists(join(a.work.path, file)) { return "there is no file $file${scene.near(file, a.work.files.all)}" }
+    if file.len() == path.len() { return "" }
+    let all = a.work.files.sprites_of(file)
+    if all.contains(path) { return "" }
+    if all.is_empty() { "$file holds no sprites: its Sprite Mode is Single, or nothing was cut out yet" } else { "$file has no sprite called ${scene.sprite_name(path)}. There are: ${std.text.join([scene.sprite_name(x) for x in all], ", ")}" }
+}
+
 /// Files that the objects of a scene name, and that are not there.
-priv fn App.missing_files(a: App, s: scene.Scene) -> Vec<str> {
+priv fn App.missing_files(a: App, s: scene.Scene) -> Vec<str> needs { Desk } {
     let out: Vec<str> = []
     for (id, _) in s.order({ _ => true }) {
         for p in s.copy_of(id).parts { for v in p.values {
             let files: Vec<str> = match v { .Asset(x) => [x.clone()], .List(list) => [if y is .Asset(x) { x.clone() } else { "" } for y in list], _ => [] }
-            for f in files { if f.starts_with("$ASSETS/") && !a.work.files.all.contains(f) { out.push("${s.path(id)} > ${a.name_of(p)}: there is no file $f") } }
+            for f in files { let why = a.lost_file(f); if !why.is_empty() { out.push("${s.path(id)} > ${a.name_of(p)}: $why") } }
         } }
     }
     out

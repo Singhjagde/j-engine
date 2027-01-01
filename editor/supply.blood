@@ -3,7 +3,7 @@ namespace editor
 
 /// Brings the scene in the window up to date, with every file that it turns out to need.
 fn App.build_stage(mut a: App, mut g: gfx.Gpu) needs { Desk } {
-    let ask = show.Ask { opened: a.doc.opened, chosen: a.doc.chosen.clone(), hidden: [x.0 for x in a.doc.hidden.entries() if x.1] }
+    let ask = show.Ask { opened: a.doc.opened, chosen: a.doc.chosen.clone(), hidden: [x.0 for x in a.doc.hidden.entries() if x.1], sorting: sorting_of(a.work.project), sort_by: sort_axis(a.work.project), clock: if a.playing() { a.run.time } else { 0.0 } }
     // A scene needs materials, these need pictures, and a prefab may need more of both.
     for _ in 0..8 {
         a.stage.build(mut a.draw, mut g, a.doc.scene, a.kinds, ask)
@@ -14,8 +14,9 @@ fn App.build_stage(mut a: App, mut g: gfx.Gpu) needs { Desk } {
 
 /// Reads the files that the stage asked for.
 fn App.supply(mut a: App, mut g: gfx.Gpu) needs { Desk } {
+    a.ui.wake = 0.0
     for w in std.mem.take(mut a.stage.wants) {
-        let path = join(a.work.path, w.path)
+        let path = join(a.work.path, w.file())
         let bytes = (try Desk.read(path)).ok()
         for p in a.stage.give(mut a.draw, mut g, a.kinds, w, bytes, Desk.info(path).1) { a.log.add(.Warning, p) }
     }
@@ -36,5 +37,5 @@ fn App.look_at_stage(mut a: App) needs { Desk } {
     let hit = false
     for path in a.stage.assets.keys_view() { if a.stage.assets.get_view(path) is .Some(x) { if !x.changed && x.time != Desk.info(join(root, path)).1 { hit = true } } }
     for path in a.stage.times.keys_view() { if a.stage.times.get_cloned_str(path) != .Some(Desk.info(join(root, path)).1) { hit = true } }
-    if hit && !a.stage.assets.values_view().any({ x => x.changed }) { a.stage.forget() }
+    if hit && !a.stage.assets.values_view().any({ x => x.changed }) { a.stage.forget(); a.old_sheets = true }
 }

@@ -125,11 +125,12 @@ fn App.show_game(mut a: App, mut g: gfx.Gpu) {
         a.game.picture = gui.Rect { x: r.x + x, y: r.y + y, w, h }
         a.run.wide = pw.to_f64()
         a.run.high = ph.to_f64()
-        let shots = show.cameras(a.doc.scene, a.kinds)
+        let shots = show.cameras(a.doc.scene, a.kinds, pw, ph)
         for i in 0..shots.len() {
             let s = shots[i]
             if i >= a.game.screens.len() { a.game.screens.push(render.Screen {}) }
-            let (sw, sh) = (std.num.max(std.f32.round(pw.to_f32() * s.w).to_u32(), 1), std.num.max(std.f32.round(ph.to_f32() * s.h).to_u32(), 1))
+            let (sw, sh) = if s.wide > 0 { (s.wide, s.high) } else { (std.num.max(std.f32.round(pw.to_f32() * s.w).to_u32(), 1), std.num.max(std.f32.round(ph.to_f32() * s.h).to_u32(), 1)) }
+            if s.room is .Some(b) { a.ui.draw_box(gui.Rect { x: x + w * b.x, y: y + h * (1.0 - b.y - b.h), w: w * b.w, h: h * b.h }, gui.hex(0x000000)) }
             if a.game.screens[i].needs(sw, sh) { let old = a.game.screens[i].picture; a.ui.paint.forget(mut g, old); a.game.screens[i].fit(mut a.draw, mut g, sw, sh); a.game.drawn = [] }
             let picture = a.game.screens[i].picture
             if picture.id != 0 { a.ui.draw_picture(gui.Rect { x: x + w * s.x, y: y + h * (1.0 - s.y - s.h), w: w * s.w, h: h * s.h }, picture) }

@@ -1,0 +1,128 @@
+/// Tilemaps: many tiles at once. They go to the card in chunks, and only chunks that change go again.
+namespace show
+
+/// What the stage keeps of a tilemap.
+struct MapHold {
+    rows: Vec<str> = []
+    cells: scene.Cells = scene.Cells {}
+    /// The flocks on the card.
+    flocks: Vec<u64> = []
+    /// The shapes that others bump into, for shadows and for the editor.
+    outlines: Vec<Vec<math.DVec2>> = []
+    /// When the next picture of a moving tile is due.
+    due: f64 = 1.0e300
+    at: f64 = 0.0
+}
+
+/// Tiles of one chunk with the same surface. A chunk is 32 cells wide and high.
+priv struct Run { chunk: (i32, i32), surface: u64, ones: Vec<render.One> = [] }
+
+/// What a tile file says, once it is here.
+pub fn Stage.tile_look(mut st: Stage, k: scene.Kinds, path: str) -> Option<scene.TileLook> {
+    if path.is_empty() || !st.knows(path) { return .None }
+    if st.assets.get_view(path) is .Some(a) { k.tile_look(a.part) } else { .None }
+}
+
+/// The outline of a sprite in meters from its pivot, once its picture is here. Empty when it has none.
+pub fn Stage.outline(mut st: Stage, path: str) -> Option<Vec<math.DVec2>> {
+    if st.outlines.get_cloned_str(path) is .Some(x) { return .Some(x) }
+    if !path.contains("/") { let p = plain_outline(path); st.outlines.insert(path.clone(), p.clone()); return .Some(p) }
+    let _ = st.import_of(scene.file_of(path))
+    st.want(path, .Outline)
+    .None
+}
+/// The outlines of the built-in sprites.
+priv fn plain_outline(name: str) -> Vec<math.DVec2> {
+    match name {
+        "Circle" => round_points(16, 0.0)
+        "Triangle" => [math.DVec2 { x: -0.5, y: -0.5 }, math.DVec2 { x: 0.5, y: -0.5 }, math.DVec2 { x: 0.0, y: 0.5 }]
+        "Hexagon Flat-Top" => round_points(6, 0.0)
+        "Hexagon Pointed-Top" => round_points(6, 0.5)
+        "Isometric Diamond" => [math.DVec2 { x: 0.0, y: -0.25 }, math.DVec2 { x: 0.5, y: 0.0 }, math.DVec2 { x: 0.0, y: 0.25 }, math.DVec2 { x: -0.5, y: 0.0 }]
+        "Capsule" => [math.DVec2 { x: p.x, y: p.y + if p.y > 0.0 { 0.5 } else { -0.5 } } for p in round_points(16, 0.5)]
+        _ => [math.DVec2 { x: -0.5, y: -0.5 }, math.DVec2 { x: 0.5, y: -0.5 }, math.DVec2 { x: 0.5, y: 0.5 }, math.DVec2 { x: -0.5, y: 0.5 }]
+    }
+}
+priv fn round_points(n: u64, from: f64) -> Vec<math.DVec2> { [{ let (s, c) = std.f64.sin_cos((i.to_f64() + from) / n.to_f64() * std.f64.TAU); math.DVec2 { x: c * 0.5, y: s * 0.5 } } for i in 0..n] }
+
+/// Adds all tiles of a tilemap. `p` is its renderer.
+fn Stage.add_tilemap(mut st: Stage, mut r: render.Renderer, mut g: gfx.Gpu, s: scene.Scene, k: scene.Kinds, o: scene.Object, p: scene.Part, map: scene.Part, here: math.DMat4, mark: u32, flank: Option<Flank>) {
+    let hold = st.maps.shift_remove(o.id) ?? MapHold {}
+    let rows = k.texts(map, "cells")
+    if hold.rows != rows { hold.cells = scene.read_cells(rows); hold.rows = rows }
+    let l = s.lattice(k, o.id)
+    let anchor = k.vector(map, "tile_anchor")
+    let rate = k.number(map, "animation_frame_rate")
+    let looks: Vec<Option<scene.TileLook>> = []
+    for path in k.assets(map, "tiles") { looks.push(st.tile_look(k, path)) }
+    let laid = scene.lay_tiles(hold.cells, looks, l)
+    match k.picked(p, "sort_order") {
+        "Bottom Right" => laid.sort_by_key({ t => (t.y, -t.x) }), "Top Left" => laid.sort_by_key({ t => (-t.y, t.x) }), "Top Right" => laid.sort_by_key({ t => (-t.y, -t.x) }), _ => {}
+    }
+    let lies = l.lies()
+    let base = render.Thing { shape: st.shape("Quad"), matrix: here.mul(lies).to_f32(), tint: color_of(k.vector(map, "color")), layer: o.layer.to_u32() & 31, throws: false, mark, masked: masked_of(k, p), id: o.id }
+    let one = st.ranked(k, p, base, flank)
+    let single = k.picked(p, "mode") == "Individual"
+    hold.due = 1.0e300
+    hold.at = st.clock
+
+    // First every tile for itself, then those of a chunk that share a surface come together. When tiles
+    // are larger than their cells, they lie over each other, and their order must stay.
+    let tiles: Vec<((i32, i32), u64, render.One)> = []
+    let apart = true
+    for t in laid {
+        if looks[t.tile.to_u64() - 1] is .Some(look) {
+            let frame: u64 = 0
+            if look.fast > 0.0 && look.sprites.len() > 1 {
+                let pace = look.speed(t.x, t.y) * rate
+                if pace > 0.0 { let n = std.f64.floor(st.clock * pace + 0.000001); frame = n.to_u64(); hold.due = std.f64.min(hold.due, (n + 1.0) / pace) }
+            }
+            let path = look.picture(t, frame)
+            if path.is_empty() { continue }
+            let c = st.sprite(mut r, mut g, k, path)
+            if c.empty { continue }
+            let (w, h) = (c.w(), c.h())
+            if w > l.size.x * 1.001 || h > l.size.y * 1.001 || l.layout != .Rectangle { apart = false }
+            let at = l.anchor(t.x, t.y, anchor)
+            let (right, up) = scene.turned_sides(t.turn)
+            let middle = at.add(right.scale((0.5 - c.piece.pivot_x) * w)).add(up.scale((0.5 - c.piece.pivot_y) * h))
+            let m = math.Mat4.from_cols(math.Vec4 { x: (right.x * w).to_f32(), y: (right.y * w).to_f32(), z: 0.0, w: 0.0 }, math.Vec4 { x: (up.x * h).to_f32(), y: (up.y * h).to_f32(), z: 0.0, w: 0.0 }, math.Vec4 { x: 0.0, y: 0.0, z: 1.0, w: 0.0 }, math.Vec4 { x: middle.x.to_f32(), y: middle.y.to_f32(), z: 0.0, w: 1.0 })
+            if single {
+                let spot = here.mul(lies).transform_point3(math.DVec3 { x: at.x, y: at.y, z: 0.0 }).to_f32()
+                let tint = color_of(look.color)
+                st.world.things.push(render.Thing { surface: c.surface, matrix: one.matrix.mul(m), cut: c.all(), tint: gfx.Color { r: one.tint.r * tint.r, g: one.tint.g * tint.g, b: one.tint.b * tint.b, a: one.tint.a * tint.a }, spot: if flank is .Some(f) { .Some(f.spot) } else { .Some(spot) }, ..one })
+                st.lies.push(.Free)
+            } else { tiles.push(((t.x >> 5, t.y >> 5), c.surface, render.One { matrix: m, cut: c.all(), tint: color_of(look.color) })) }
+        }
+    }
+    let runs: Vec<Run> = []
+    let known: Map<(i32, i32, u64), u64> = Map.new()
+    for (chunk, surface, x) in tiles {
+        // Without overlaps the surface alone counts; otherwise only the last run of the chunk can go on.
+        let key = (chunk.0, chunk.1, if apart { surface } else { 0u64 })
+        let i = match known.get_cloned(key) { .Some(i) if runs[i].surface == surface => i, _ => { runs.push(Run { chunk, surface }); known.insert(key, runs.len() - 1); runs.len() - 1 } }
+        runs[i].ones.push(x)
+    }
+    let spot = if flank is .Some(f) { f.spot } else { here.w_axis.truncate().to_f32() }
+    for i in 0..runs.len() {
+        let ones = std.mem.take(mut runs[i].ones)
+        if i < hold.flocks.len() { if r.flock(hold.flocks[i]) != ones { r.set_flock(hold.flocks[i], base.shape, ones) } } else { hold.flocks.push(r.add_flock(base.shape, ones)) }
+        st.world.things.push(render.Thing { surface: runs[i].surface, flock: hold.flocks[i], spot: .Some(spot), group: if flank is .Some(f) { f.id } else { o.id }, sub: if flank.is_some() { one.sub } else { i.to_i32() }, ..one })
+        st.lies.push(.Free)
+    }
+    for i in runs.len()..hold.flocks.len() { r.drop_flock(mut g, hold.flocks[i]) }
+    hold.flocks.truncate(runs.len())
+    hold.outlines = st.solid_tiles(k, o, laid, looks, l, anchor)
+    st.maps.insert(o.id, hold)
+}
+
+/// What others bump into, when the object has a Tilemap Collider 2D.
+priv fn Stage.solid_tiles(mut st: Stage, k: scene.Kinds, o: scene.Object, laid: Vec<scene.Laid>, looks: Vec<Option<scene.TileLook>>, l: scene.Lattice, anchor: scene.Four) -> Vec<Vec<math.DVec2>> {
+    let .Some(i) = o.part(k.find("TilemapCollider2D") ?? 0) else { return [] }
+    if !o.parts[i].on { return [] }
+    for t in laid { if t.collider == 1 { if looks[t.tile.to_u64() - 1] is .Some(look) { let path = look.picture(t, 0); if !path.is_empty() { let _ = st.outline(path) } } } }
+    scene.tile_outlines(laid, looks, l, anchor, st.outlines)
+}
+
+/// Gives back what the card holds of a tilemap that is gone.
+fn Stage.drop_map(mut st: Stage, mut r: render.Renderer, mut g: gfx.Gpu, id: u64) { if st.maps.shift_remove(id) is .Some(h) { for f in h.flocks { r.drop_flock(mut g, f) } } }

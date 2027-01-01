@@ -141,6 +141,7 @@ pub fn first_scene(k: scene.Kinds, template: Template) -> scene.Scene {
             s.change(camera) { mut o => o.place.position = math.DVec3 { x: 0.0, y: 0.0, z: -10.0 }; o.place.set_euler(math.DVec3 { x: 0.0, y: 0.0, z: 0.0 }) }
             let at = s.copy_of(camera).part(k.find("Camera") ?? 0) ?? 0
             s.change(camera) { mut o => k.set(mut o.parts[at], "projection", .Pick(1)); k.set(mut o.parts[at], "background_type", .Pick(1)) }
+            let _ = s.add(new_object(k, .GlobalLight))
         }
         .Blocks => {
             s.change(camera) { mut o => o.place.position = math.DVec3 { x: 0.5, y: 4.5, z: -12.0 }; o.place.set_euler(math.DVec3 { x: 12.0, y: -10.0, z: 0.0 }) }

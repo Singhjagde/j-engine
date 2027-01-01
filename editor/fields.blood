@@ -4,6 +4,8 @@ namespace editor
 /// What a line needs to know about the rest of the editor.
 struct Around {
     layers: Vec<str> = []
+    /// The names of the sorting layers, those in front last.
+    sorting: Vec<str> = []
     /// What is being dragged from the Hierarchy or the Project window, and whether it is dropped now.
     files: Vec<str> = []
     /// What the dragged file is, when it is only one.
@@ -20,8 +22,8 @@ struct Around {
 
 /// What somebody did with a field. `at` is the place in a list.
 /// `Menu` is a right click on the name of a field that differs from its prefab.
-/// `Over` tells that what is dragged would fit here.
-@derive(Copy, Eq, Show) enum Did { Nothing, Changed, Menu, Pick(u64), Show(u64), Over }
+/// `Over` tells that what is dragged would fit here, and `Names` asks for the page with the sorting layers.
+@derive(Copy, Eq, Show) enum Did { Nothing, Changed, Menu, Pick(u64), Show(u64), Over, Names }
 @derive(Copy, Eq, Show) struct Touched { field: u64, did: Did }
 
 /// Shows every field of `p` that counts now. `others` are the same component of the other chosen
@@ -32,7 +34,7 @@ fn show_fields(mut ui: gui.Ui, k: scene.Kinds, mut p: scene.Part, others: Vec<sc
     let open = true
     for i in 0..k.list[p.kind].fields.len() {
         let f = k.list[p.kind].fields[i]
-        if !k.shows(p, i) || f.key == around.skip { continue }
+        if !k.shows(p, i) || !around.skip.is_empty() && around.skip.split(" ").any({ x => x == f.key }) { continue }
         if f.group != group { group = f.group.clone(); open = ui.fold(group, starts_open: true, strong: true) }
         if !open { continue }
         let mixed: u32 = 0
@@ -104,9 +106,10 @@ priv fn show_value(mut ui: gui.Ui, k: scene.Kinds, key: str, type: scene.Type, m
             let x = if v is .Pick(n) { n } else { 0 }
             if ui.choice(key, names, mut x, off: off, mixed: many) { v = .Pick(x); changed = true }
         }
-        .Axes => {
+        .Axes(letters) => {
             let bits = if v is .Bits(b) { b } else { 0 }
             for (i, letter) in [(0u32, "X"), (1, "Y"), (2, "Z")] {
+                if !letters.contains(letter) { continue }
                 let on = (bits >> i) & 1 == 1
                 if ui.check(letter, mut on, off: off, mixed: many) { bits = if on { bits | (1u32 << i) } else { bits & ~(1u32 << i) }; v = .Bits(bits); changed = true }
                 ui.space(.Px(6.0), .Px(1.0))
@@ -117,6 +120,16 @@ priv fn show_value(mut ui: gui.Ui, k: scene.Kinds, key: str, type: scene.Type, m
             let bits = if v is .Bits(b) { b } else { 0 }
             if show_layers(mut ui, key, mut bits, around.layers, off, many) { v = .Bits(bits); changed = true }
         }
+        .Sorting => {
+            let x = if v is .Text(t) { t.clone() } else { "" }
+            let names = around.sorting.clone()
+            let now: u64 = names.find_index({ n => n == x }) ?? { names.push("$x (missing)"); names.len() - 1 }
+            let many_names = names.len()
+            names.push("-")
+            names.push("Add Sorting Layer…")
+            if ui.choice(key, names, mut now, off: off, mixed: many) { if now > many_names { return .Names }; if now < around.sorting.len() { v = .Text(around.sorting[now].clone()); changed = true } }
+        }
+        .Sortings => { if show_sortings(mut ui, key, mut v, around.sorting, off, many) { changed = true } }
         .Object(part) => {
             let x = if v is .Object(o) { o } else { 0 }
             let kind: u64 = if part.is_empty() { 0 } else { k.find(part) ?? 0 }
@@ -132,8 +145,8 @@ priv fn show_value(mut ui: gui.Ui, k: scene.Kinds, key: str, type: scene.Type, m
         }
         .Asset(kind) => {
             let x = if v is .Asset(a) { a.clone() } else { "" }
-            let fits = around.files.len() == 1 && around.kind == kind
-            let words = if many { "—" } else if x.is_empty() { if kind == "material" { "Default-Material (Material)" } else { "None (${asset_title(kind)})" } } else { stem(base_name(x)) }
+            let fits = around.files.len() == 1 && (around.kind == kind || !kind.starts_with("data") && scene.fits_kind(kind, around.files[0]))
+            let words = if many { "—" } else if x.is_empty() { if kind == "material" { "Default-Material (Material)" } else { "None (${asset_title(kind)})" } } else { asset_name(x) }
             let e = reference(mut ui, ui.key_at(key, at), words, if x.is_empty() && kind != "material" { "" } else { asset_icon(kind) }, off, fits)
             if e == .Pick { return .Pick(at) }
             if e == .Show { return if x.contains("/") { .Show(at) } else { .Nothing } }
@@ -209,6 +222,23 @@ fn reference(mut ui: gui.Ui, id: u64, words: str, icon: str, off: bool, fits: bo
     if on && (ui.input.take_key(gui.DELETE).is_some() || ui.input.take_key(gui.BACKSPACE).is_some()) { out = .Clear }
     if fits && over { out = .Over }
     out
+}
+
+/// A choice of several sorting layers at once.
+priv fn show_sortings(mut ui: gui.Ui, key: str, mut v: scene.Value, names: Vec<str>, off: bool, mixed: bool) -> bool {
+    let has: Vec<str> = if v is .List(x) { [if y is .Text(t) { t.clone() } else { "" } for y in x] } else { [] }
+    let all = has.contains(scene.EVERYTHING)
+    let id = ui.key(key)
+    let on = [n.clone() for n in names if all || has.contains(n)]
+    ui.choice_box(id, if mixed { "—" } else if all { "Everything" } else if on.is_empty() { "Nothing" } else if on.len() == 1 { on[0].clone() } else { "Mixed…" }, off: off)
+    // 0 and 1 stand for nothing and everything.
+    let items: Vec<gui.Item<u64>> = [gui.Item { text: "Nothing", act: .Some(0u64), on: .Some(on.is_empty()) }, gui.Item { text: "Everything", act: .Some(1u64), on: .Some(all) }]
+    for i in 0..names.len() { items.push(gui.Item { text: names[i].clone(), act: .Some(i + 2), on: .Some(on.contains(names[i])) }) }
+    let .Some(x) = ui.menu(gui.list_of(id), move items) else { return false }
+    if x == 1 { v = .List([.Text(scene.EVERYTHING)]); return true }
+    if x == 0 { on.clear() } else if on.contains(names[x - 2]) { on.retain({ n => n != names[x - 2] }) } else { on.push(names[x - 2].clone()) }
+    v = .List([scene.Value.Text(n.clone()) for n in names if on.contains(n)])
+    true
 }
 
 /// A choice of several layers at once.

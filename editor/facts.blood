@@ -5,10 +5,11 @@ namespace editor
 fn App.show_asset(mut a: App, path: str) needs { Desk } {
     let t = a.ui.theme
     let z = a.text_part()
-    let full = join(a.work.path, path)
+    let full = join(a.work.path, scene.file_of(path))
     if !Desk.exists(full) { a.ui.notice("file", "The file is gone", "$path was deleted, moved or renamed."); return }
     let folder = !a.work.files.all.contains(path)
     let kind = if folder { "folder" } else { asset_kind(path) }
+    if asset_kind(path) == "sprite" { a.show_sprite_facts(path); return }
     let title = asset_title(if folder { "folder" } else { a.work.files.kind_of(path) })
     let area = a.ui.area("file", gui.Style { pad: gui.Edges { b: 12.0 } })
 
@@ -29,7 +30,7 @@ fn App.show_asset(mut a: App, path: str) needs { Desk } {
     a.ui.group(w: gui.GROW, h: .Px(1.0), fill: t.heading_line)
     a.ui.close()
 
-    if kind == "material" || kind == "physics" || kind == "data" {
+    if kind == "data" || !scene.settings_kind(kind).is_empty() && kind != "texture" {
         a.want_asset(path)
         let lost: Option<str> = .None
         if a.stage.assets.get_view(path) is .Some(x) { if kind == "data" && x.part.kind == 0 { lost = .Some(x.part.name.clone()) } }
@@ -39,7 +40,8 @@ fn App.show_asset(mut a: App, path: str) needs { Desk } {
             a.ui.close()
         } else if a.stage.assets.contains_str(path) { a.asset_fields(path) } else { a.ui.group(w: gui.GROW, pad: gui.edges(8.0)); a.ui.help_box("This file cannot be read. The Console says what is wrong with it.", .Error); a.ui.close() }
     }
-    if kind == "texture" { a.show_texture(full) }
+    if a.stage.assets.contains_str(path) { match kind { "atlas" => a.show_atlas(path), "tile" | "animated tile" => a.show_tile(path), "rule tile" => a.show_rules(path), _ => {} } }
+    if kind == "texture" { a.show_import(path); a.show_texture(full) }
     if kind == "script" { a.script_facts(path) }
     if kind == "text" || kind == "scene" || kind == "script" || kind == "shader" || kind == "other" && !folder { a.show_start_of(full) }
     a.ui.group(dir: .Column, w: gui.GROW, pad: gui.Edges { l: 18.0, t: 6.0, r: 6.0 }, gap: 2.0)

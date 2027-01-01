@@ -20,6 +20,7 @@ struct Pages {
     wide: f32 = 170.0
     /// A new tag that is being typed.
     tag: str = ""
+    sorting: str = ""
     /// How long the list of steps was last time.
     seen_steps: u64 = 0
 }
@@ -290,6 +291,36 @@ priv fn App.show_tags(mut a: App) {
         if a.ui.button("Add Tag", off: !good) || e.entered && good { own.push(a.pages.tag.trim().clone()); a.pages.tag = ""; a.set_names("tags", own) }
         a.ui.close()
         a.ui.close()
+    }
+    if a.ui.fold("Sorting Layers", starts_open: true, strong: true) {
+        let own = sorting_of(a.work.project)
+        let change: Option<Vec<str>> = .None
+        a.ui.group(dir: .Column, w: gui.GROW, pad: gui.Edges { l: 14.0 }, gap: 2.0)
+        a.ui.text("For sprites and tilemaps. What is further down in this list is drawn later, and so in front.", color: .Some(t.text_dim), wrap: true, w: gui.GROW)
+        for i in 0..own.len() {
+            let fixed = own[i] == "Default"
+            a.ui.group(w: gui.GROW, y: .Middle, gap: 4.0)
+            a.ui.group(w: .Px(a.ui.label_width - 14.0))
+            a.ui.text("Layer $i", color: .Some(if fixed { t.text_dim } else { t.text }))
+            a.ui.close()
+            let name = own[i].clone()
+            if a.ui.field("sorting $i", mut name, off: fixed).changed && !name.trim().is_empty() && !own.contains(name.trim()) { let to = own.clone(); to[i] = name.trim().clone(); change = .Some(to) }
+            for way in [0u64, 1] {
+                if a.ui.button("Move sorting $i $way", face: .Flat, tight: true, icon: if way == 0 { "up" } else { "down" }, small: true, tip: if way == 0 { "Draw this layer earlier, behind the one above" } else { "Draw this layer later, in front of the one below" }, off: if way == 0 { i == 0 } else { i + 1 == own.len() }) { let to = own.clone(); let other = if way == 0 { i - 1 } else { i + 1 }; to[i] = own[other].clone(); to[other] = own[i].clone(); change = .Some(to) }
+            }
+            if a.ui.button("Remove sorting $i", face: .Flat, tight: true, icon: "minus", small: true, tip: "Remove this sorting layer. Sprites on it count as Default.", off: fixed) { let to = own.clone(); let _ = to.try_remove(i); change = .Some(to) }
+            a.ui.close()
+        }
+        a.ui.group(w: gui.GROW, y: .Middle, gap: 4.0)
+        a.ui.group(w: .Px(a.ui.label_width - 14.0))
+        a.ui.text("New Sorting Layer")
+        a.ui.close()
+        let e = a.ui.field("new sorting", mut a.pages.sorting, hint: "A name, such as Background")
+        let good = !a.pages.sorting.trim().is_empty() && !own.contains(a.pages.sorting.trim()) && own.len() < 32
+        if a.ui.button("Add Sorting Layer", off: !good) || e.entered && good { own.push(a.pages.sorting.trim().clone()); a.pages.sorting = ""; change = .Some(own.clone()) }
+        a.ui.close()
+        a.ui.close()
+        if change is .Some(names) { a.set_names("sorting_layers", names) }
     }
     if a.ui.fold("Layers", starts_open: true, strong: true) {
         let names = layers_of(a.work.project)

@@ -1,0 +1,290 @@
+/// Sprites, their masks, and the light of 2D lights.
+namespace show
+
+/// What a picture is used for, from the file beside it. `own` is false when there is no such file.
+pub struct Import { part: scene.Part, own: bool }
+
+/// A sprite, ready to be drawn: its surface, the part of the picture, and its size in meters.
+@derive(Copy, Eq)
+pub struct Cut {
+    surface: u64 = 0
+    picture: u64 = 0
+    piece: scene.Piece = scene.Piece {}
+    /// How many pixels make a meter, and how large the picture is that holds it.
+    unit: f64 = 100.0
+    wide: u32 = 1
+    high: u32 = 1
+    /// Its file is not here yet, or there is none.
+    empty: bool = false
+}
+pub fn Cut.w(c: Cut) -> f64 { c.piece.w.to_f64() / c.unit }
+pub fn Cut.h(c: Cut) -> f64 { c.piece.h.to_f64() / c.unit }
+/// A rectangle of pixels inside of the sprite as a part of the whole picture, from 0 to 1.
+fn Cut.part(c: Cut, x: f64, y: f64, w: f64, h: f64) -> math.Vec4 {
+    let (wide, high) = (c.wide.to_f64(), c.high.to_f64())
+    let (left, top) = (c.piece.x.to_f64() + x, c.piece.y.to_f64() + y)
+    math.Vec4 { x: (left / wide).to_f32(), y: (top / high).to_f32(), z: ((left + w) / wide).to_f32(), w: ((top + h) / high).to_f32() }
+}
+fn Cut.all(c: Cut) -> math.Vec4 { c.part(0.0, 0.0, c.piece.w.to_f64(), c.piece.h.to_f64()) }
+
+fn sprite_surface(picture: u64, sharp: bool) -> render.Surface { render.Surface { kind: 2.0, clear: true, back: true, sprite: true, clamps: true, sharp, picture } }
+
+/// How a picture is used. Until the file beside it is here, it is `None`.
+pub fn Stage.import_of(mut st: Stage, path: str) -> Option<Import> {
+    if st.imports.get_cloned_str(path) is .Some(x) { return .Some(x) }
+    st.want(path, .Import)
+    .None
+}
+
+/// Reads the settings of a picture again, because they changed.
+pub fn Stage.forget_import(mut st: Stage, path: str) {
+    st.imports.shift_remove(path)
+    st.times.shift_remove("$path${scene.SETTINGS_ENDING}")
+    st.cuts.clear()
+    st.outlines.clear()
+    st.dirty = true
+}
+
+/// Finds a sprite by its path, such as `Assets/Hero.png`, `Assets/Hero.png#Hero_3` or `Circle`.
+pub fn Stage.sprite(mut st: Stage, mut r: render.Renderer, mut g: gfx.Gpu, k: scene.Kinds, path: str) -> Cut {
+    if st.cuts.get_cloned_str(path) is .Some(c) { return c }
+    let c = st.find_sprite(mut r, mut g, k, path)
+    // What still waits for a file is looked up again.
+    if !c.empty { st.cuts.insert(path.clone(), c) }
+    c
+}
+
+priv fn Stage.find_sprite(mut st: Stage, mut r: render.Renderer, mut g: gfx.Gpu, k: scene.Kinds, path: str) -> Cut {
+    if path.is_empty() || !path.contains("/") {
+        let name = if scene.SHAPES.any({ s => s == path }) { path.clone() } else { "Square" }
+        let key = "shape:$name"
+        let picture = match st.pictures.get_cloned_str(key) { .Some(i) => i, .None => { let p = shape_picture(name); let i = r.add_picture(mut g, p.0, p.1, p.2, true); st.pictures.insert(key.clone(), i); st.sizes.insert(key.clone(), (p.0, p.1)); i } }
+        let (w, h) = st.sizes.get_cloned_str(key) ?? (1, 1)
+        let border: [u32; 4] = if name == "9-Sliced" { [32, 32, 32, 32] } else { [0, 0, 0, 0] }
+        return Cut { surface: st.sprite_coat(mut r, mut g, key, picture, false), picture, piece: scene.Piece { w, h, border }, unit: if name == "Square" { 1.0 } else { SHAPE_PIXELS.to_f64() }, wide: w, high: h }
+    }
+    let file = scene.file_of(path)
+    let .Some(import) = st.import_of(file) else { return Cut { surface: st.nothing(mut r, mut g), piece: scene.Piece { w: 1, h: 1 }, unit: 1.0, empty: true } }
+    let unit = std.f64.max(k.number(import.part, "pixels_per_unit"), 0.01)
+    let (picture, left, top, size) = match st.packed.get_cloned_str(file) {
+        .Some(p) => (p.picture, p.x, p.y, p.size)
+        .None => { let i = st.picture(file, .Colors); (i, 0u32, 0u32, st.sizes.get_cloned_str(file) ?? (0, 0)) }
+    }
+    let own = if left + top > 0 || st.packed.contains_str(file) { st.sizes.get_cloned_str(file) ?? (0, 0) } else { size }
+    if own.0 == 0 { return Cut { surface: if st.pictures.contains_str(file) { st.missing } else { st.nothing(mut r, mut g) }, piece: scene.Piece { w: 1, h: 1 }, unit: 1.0, empty: true } }
+    let name = scene.sprite_name(path)
+    let piece = k.whole_piece(import.part, own.0, own.1)
+    if !name.is_empty() || k.is_sheet(import.part) {
+        let all = k.sprites(import.part)
+        // A whole sheet stands for its first sprite.
+        let i = if name.is_empty() { 0 } else { all.find_index({ s => s.name == name }) ?? all.len() }
+        if i < all.len() { piece = all[i].piece } else if !name.is_empty() { return Cut { surface: st.missing, piece: scene.Piece { w: 1, h: 1 }, unit: 1.0 } }
+        piece = scene.Piece { w: std.num.min(piece.w, own.0 - std.num.min(piece.x, own.0 - 1)), h: std.num.min(piece.h, own.1 - std.num.min(piece.y, own.1 - 1)), x: std.num.min(piece.x, own.0 - 1), y: std.num.min(piece.y, own.1 - 1), ..piece }
+    }
+    piece.x += left
+    piece.y += top
+    let sharp = match st.packed.get_cloned_str(file) { .Some(p) => p.sharp, .None => k.picked(import.part, "filter_mode").starts_with("Point") }
+    let key = match st.packed.get_cloned_str(file) { .Some(p) => p.atlas.clone(), .None => file.clone() }
+    Cut { surface: st.sprite_coat(mut r, mut g, key, picture, sharp), picture, piece, unit, wide: if own == size { own.0 } else { size.0 }, high: if own == size { own.1 } else { size.1 } }
+}
+
+/// The surface that all sprites of one picture share.
+priv fn Stage.sprite_coat(mut st: Stage, mut r: render.Renderer, mut g: gfx.Gpu, key: str, picture: u64, sharp: bool) -> u64 {
+    if st.sprites.get_cloned_str(key) is .Some(x) { r.set_surface(mut g, x, sprite_surface(picture, sharp)); return x }
+    let x = r.add_surface(mut g, sprite_surface(picture, sharp))
+    st.sprites.insert(key.clone(), x)
+    x
+}
+/// A surface that nobody sees, for what waits for its picture.
+priv fn Stage.nothing(mut st: Stage, mut r: render.Renderer, mut g: gfx.Gpu) -> u64 {
+    if st.sprites.get_cloned_str("nothing") is .Some(x) { return x }
+    let x = r.add_surface(mut g, render.Surface { color: gfx.Color { r: 0.0, g: 0.0, b: 0.0, a: 0.0 }, ..sprite_surface(0, false) })
+    st.sprites.insert("nothing", x)
+    x
+}
+
+/// The Sorting Group above an object: its number, its order, and where it stands.
+@derive(Copy, Eq) struct Flank { id: u64, order: i32, spot: math.Vec3 }
+
+/// What sprites, tiles and lines have in common: where they lie among the others.
+fn Stage.ranked(st: Stage, k: scene.Kinds, p: scene.Part, one: render.Thing, flank: Option<Flank>) -> render.Thing {
+    let (layer, order) = (k.text(p, "sorting_layer"), k.number(p, "order_in_layer"))
+    let rank = scene.sorting_order(st.sorting, layer, order)
+    let lit = scene.sorting_number(st.sorting, layer).to_u32() + 1
+    if flank is .Some(f) { render.Thing { order: f.order, group: f.id, sub: rank, spot: .Some(f.spot), lit_by: lit, ..one } } else { render.Thing { order: rank, lit_by: lit, ..one } }
+}
+fn masked_of(k: scene.Kinds, p: scene.Part) -> u32 { match k.picked(p, "mask_interaction") { "Visible Inside Mask" => 1, "Visible Outside Mask" => 2, _ => 0 } }
+
+/// Adds the pieces of one Sprite Renderer: one, nine that are stretched, or many that repeat.
+fn Stage.add_sprite(mut st: Stage, mut r: render.Renderer, mut g: gfx.Gpu, k: scene.Kinds, o: scene.Object, p: scene.Part, here: math.DMat4, mark: u32, flank: Option<Flank>) {
+    let shown = match st.previews.get_cloned_str("${o.id}") { .Some(x) => x, .None => k.text(p, "sprite") }
+    let c = st.sprite(mut r, mut g, k, shown)
+    let quad = st.shape("Quad")
+    let base = render.Thing { shape: quad, surface: c.surface, matrix: math.Mat4.IDENTITY, tint: color_of(k.vector(p, "color")), layer: o.layer.to_u32() & 31, throws: false, mark, masked: masked_of(k, p), id: o.id }
+    let (flip_x, flip_y) = (k.on(p, "flip_x"), k.on(p, "flip_y"))
+    let free = flank.is_some()
+    if k.picked(p, "sprite_sort_point") == "Pivot" { base.spot = .Some(here.w_axis.truncate().to_f32()); free = true }
+    let one = st.ranked(k, p, base, flank)
+    let mode = k.picked(p, "draw_mode")
+    let size = k.vector(p, "size")
+    let (w, h) = if mode == "Simple" { (c.w(), c.h()) } else { (std.f64.abs(size.x), std.f64.abs(size.y)) }
+    // Each part: its place from the lower left corner and its size in meters, and the part of the picture in pixels.
+    let parts: Vec<Patch> = [Patch { x: 0.0, y: 0.0, w, h, left: 0.0, top: 0.0, wide: c.piece.w.to_f64(), high: c.piece.h.to_f64() }]
+    if mode != "Simple" { parts = patches(c, w, h, mode == "Tiled") }
+    for s in parts {
+        let (x, y) = (s.x + s.w * 0.5 - w * c.piece.pivot_x, s.y + s.h * 0.5 - h * c.piece.pivot_y)
+        let cut = c.part(s.left, s.top, s.wide, s.high)
+        if flip_x { x = -x; cut = math.Vec4 { x: cut.z, z: cut.x, ..cut } }
+        if flip_y { y = -y; cut = math.Vec4 { y: cut.w, w: cut.y, ..cut } }
+        let lies = math.DMat4.from_scale_rotation_translation(math.DVec3 { x: s.w, y: s.h, z: 1.0 }, math.DQuat.IDENTITY, math.DVec3 { x, y, z: 0.0 })
+        st.world.things.push(render.Thing { matrix: here.mul(lies).to_f32(), cut, ..one })
+        st.lies.push(if free { .Free } else { .Sized(lies) })
+    }
+}
+
+/// A rectangle of a sprite that is sliced or tiled.
+@derive(Copy, Eq) struct Patch { x: f64, y: f64, w: f64, h: f64, left: f64, top: f64, wide: f64, high: f64 }
+
+/// Cuts a sprite along its border to fill `w` x `h` meters. The corners keep their size, and what is
+/// between them is stretched, or repeated when `repeats`.
+fn patches(c: Cut, w: f64, h: f64, repeats: bool) -> Vec<Patch> {
+    let b = c.piece.border
+    let (wide, high) = (c.piece.w.to_f64(), c.piece.h.to_f64())
+    let (left, low, right, top) = (std.f64.min(b[0].to_f64(), wide), std.f64.min(b[1].to_f64(), high), std.f64.min(b[2].to_f64(), wide), std.f64.min(b[3].to_f64(), high))
+    // A border that is wider than the whole becomes narrower.
+    let (small_x, small_y) = (std.f64.min(1.0, w * c.unit / std.f64.max(left + right, 0.000001)), std.f64.min(1.0, h * c.unit / std.f64.max(low + top, 0.000001)))
+    let columns = strips(w, left, right, wide, c.unit, small_x, repeats)
+    let rows = strips(h, low, top, high, c.unit, small_y, repeats)
+    let out: Vec<Patch> = []
+    // Rows go up, and pixels count from the top.
+    for y in rows { for x in columns { out.push(Patch { x: x.0, y: y.0, w: x.1, h: y.1, left: x.2, top: high - y.2 - y.3, wide: x.3, high: y.3 }) } }
+    out
+}
+/// Parts a length into the two ends and what is between them: from where and how long in meters, and the same in pixels.
+priv fn strips(long: f64, start: f64, end: f64, pixels: f64, unit: f64, small: f64, repeats: bool) -> Vec<(f64, f64, f64, f64)> {
+    let out: Vec<(f64, f64, f64, f64)> = []
+    let (a, b) = (start / unit * small, end / unit * small)
+    if start > 0.0 { out.push((0.0, a, 0.0, start)) }
+    let (room, middle) = (long - a - b, pixels - start - end)
+    if room > 0.000001 && middle > 0.0 {
+        let each = middle / unit
+        if repeats && room / each <= 400.0 {
+            let at = 0.0
+            while at < room - 0.000001 { let w = std.f64.min(each, room - at); out.push((a + at, w, start, middle * w / each)); at += each }
+        } else { out.push((a, room, start, middle)) }
+    }
+    if end > 0.0 { out.push((long - b, b, pixels - end, end)) }
+    out
+}
+
+/// What an object adds to the light of a 2D scene: lights, what throws shadows, and masks.
+@derive(Eq, std.Default) struct Glow { lights: Vec<render.FlatLight> = [], walls: Vec<render.Wall> = [], masks: Vec<render.Stencil> = [] }
+
+/// A sprite as a square that stands where the object is.
+priv fn lies_of(c: Cut, here: math.DMat4) -> math.Mat4 {
+    let (w, h) = (c.w(), c.h())
+    here.mul(math.DMat4.from_scale_rotation_translation(math.DVec3 { x: w, y: h, z: 1.0 }, math.DQuat.IDENTITY, math.DVec3 { x: (0.5 - c.piece.pivot_x) * w, y: (0.5 - c.piece.pivot_y) * h, z: 0.0 })).to_f32()
+}
+
+fn Stage.add_mask(mut st: Stage, mut r: render.Renderer, mut g: gfx.Gpu, k: scene.Kinds, p: scene.Part, here: math.DMat4, id: u64, mut out: Glow) {
+    let c = st.sprite(mut r, mut g, k, k.text(p, "sprite"))
+    if c.empty { return }
+    out.masks.push(render.Stencil { matrix: lies_of(c, here), picture: c.picture, cut: c.all(), from: std.f32.max(k.number(p, "alpha_cutoff").to_f32(), 0.004), id })
+}
+
+fn Stage.add_flat_light(mut st: Stage, mut r: render.Renderer, mut g: gfx.Gpu, k: scene.Kinds, p: scene.Part, here: math.DMat4, id: u64, mut out: Glow) {
+    let kind = k.picked(p, "light_type")
+    let up = here.y_axis.truncate().normalize_or_zero()
+    let right = here.x_axis.truncate().normalize_or_zero()
+    let shadows = k.on(p, "shadows") && (kind == "Spot" || kind == "Freeform")
+    let l = render.FlatLight {
+        beam: match kind { "Global" => .Global, "Freeform" => .Free, "Sprite" => .Sprite, _ => .Spot }
+        matrix: math.DMat4.from_cols(right.extend(0.0), up.extend(0.0), here.z_axis.truncate().normalize_or_zero().extend(0.0), here.w_axis).to_f32()
+        color: color_of(k.vector(p, "color")), strength: k.number(p, "intensity").to_f32()
+        inner: k.number(p, "inner_radius").to_f32(), outer: k.number(p, "outer_radius").to_f32(), inner_angle: k.number(p, "inner_spot_angle").to_f32(), outer_angle: k.number(p, "outer_spot_angle").to_f32()
+        falloff: k.number(p, "falloff_strength").to_f32(), layers: scene.sorting_bits(st.sorting, k.texts(p, "target_sorting_layers")), order: k.number(p, "light_order").to_i32(), over: k.picked(p, "overlap_operation") == "Alpha Blend"
+        dark: if shadows { k.number(p, "shadow_strength").to_f32() } else { 0.0 }, soft: k.number(p, "shadow_softness").to_f32(), id
+    }
+    if kind == "Freeform" {
+        let points = [p.to_f32() for p in k.points(p, "shape_path")]
+        let falloff = k.number(p, "falloff").to_f32()
+        l.matrix = here.to_f32()
+        for x in points { l.outer = std.f32.max(l.outer, l.matrix.transform_vector3(math.Vec3 { x: x.x, y: x.y, z: 0.0 }).length() + falloff * l.matrix.x_axis.length()) }
+        let made: (Vec<math.Vec2>, f32) = (points, falloff)
+        l.shape = match st.light_shapes.get_cloned(id) {
+            .Some(x) => { if x.1 != made { r.set_shape(mut g, x.0, render.light_shape(made.0, falloff)); st.light_shapes.insert(id, (x.0, made)) }; x.0 }
+            .None => { let i = r.add_shape(mut g, render.light_shape(made.0, falloff)); st.light_shapes.insert(id, (i, made)); i }
+        }
+    } else if kind == "Sprite" {
+        let c = st.sprite(mut r, mut g, k, k.text(p, "sprite"))
+        if c.empty { return }
+        l.matrix = lies_of(c, here)
+        l.picture = c.picture
+        l.cut = c.all()
+    }
+    out.lights.push(l)
+}
+
+/// Adds the sides of a shape that throws shadows. The points are in the space of the object.
+fn add_walls(mut out: Glow, points: Vec<math.DVec2>, here: math.DMat4, layers: u32, on_itself: bool, id: u64) {
+    let p = [here.transform_point3(math.DVec3 { x: q.x, y: q.y, z: 0.0 }).truncate().to_f32() for q in points]
+    if p.len() < 3 { return }
+    if render.area_of(p) < 0.0 { p.reverse() }
+    for i in 0..p.len() { out.walls.push(render.Wall { a: p[i], b: p[(i + 1) % p.len()], layers, on_itself, id }) }
+}
+
+fn Stage.add_shade(st: Stage, k: scene.Kinds, o: scene.Object, p: scene.Part, here: math.DMat4, mut out: Glow) {
+    let option = k.picked(p, "casting_option")
+    if option == "No Shadow" { return }
+    let layers = scene.sorting_bits(st.sorting, k.texts(p, "target_sorting_layers"))
+    let on_itself = option != "Cast Shadow"
+    if k.picked(p, "casting_source") == "Shape Editor" { add_walls(mut out, k.points(p, "shape_path"), here, layers, on_itself, o.id); return }
+    for x in o.parts { if x.on && x.kind != 0 { for points in scene.flat_outlines(k, x) { add_walls(mut out, points, here, layers, on_itself, o.id) } } }
+    if st.maps.get_view(o.id) is .Some(m) { for points in m.outlines { add_walls(mut out, points, here, layers, on_itself, o.id) } }
+}
+
+/// Puts the lights of all objects into the lists of the renderer.
+fn Stage.gather_lights(mut st: Stage) {
+    st.glow_changed = false
+    let (lights, walls) = (Vec<render.FlatLight>.new(), Vec<render.Wall>.new())
+    st.world.masks.clear()
+    for x in st.glows.values_view() { for l in x.lights { lights.push(l) }; for w in x.walls { walls.push(w) }; for m in x.masks { st.world.masks.push(m) } }
+    st.count += 1
+    st.world.plan = render.plan_flats(lights, walls, std.num.max(st.sorting.len(), 1).to_u32(), st.count)
+    st.world.flats = lights
+}
+
+/// How many pixels make a meter in the built-in sprites.
+priv const SHAPE_PIXELS: u32 = 128
+
+/// Draws one of the built-in sprites in white.
+pub fn shape_picture(name: str) -> (u32, u32, Vec<u8>) {
+    if name == "Square" { return (1, 1, [255, 255, 255, 255]) }
+    let (w, h) = match name { "Capsule" => (SHAPE_PIXELS, SHAPE_PIXELS * 2), "Isometric Diamond" => (SHAPE_PIXELS, SHAPE_PIXELS / 2), _ => (SHAPE_PIXELS, SHAPE_PIXELS) }
+    let out: Vec<u8> = []
+    for y in 0..h { for x in 0..w {
+        let hits: u32 = 0
+        for i in 0..16u32 { if in_shape(name, (x.to_f32() + (i % 4).to_f32() * 0.25 + 0.125) / SHAPE_PIXELS.to_f32(), (y.to_f32() + (i / 4).to_f32() * 0.25 + 0.125) / SHAPE_PIXELS.to_f32()) { hits += 1 } }
+        out.push(255)
+        out.push(255)
+        out.push(255)
+        out.push((hits * 255 / 16).to_u8())
+    } }
+    (w, h, out)
+}
+/// Whether a point belongs to the shape. `y` counts down from the top.
+priv fn in_shape(name: str, x: f32, y: f32) -> bool {
+    let (dx, dy) = (std.f32.abs(x - 0.5), std.f32.abs(y - 0.5))
+    match name {
+        "Circle" => dx * dx + dy * dy <= 0.25
+        "Capsule" => { let far = std.f32.max(std.f32.abs(y - 1.0) - 0.5, 0.0); dx * dx + far * far <= 0.25 }
+        "Triangle" => y >= 2.0 * dx
+        // Hexagons with equal sides that are one meter wide from corner to corner.
+        "Hexagon Flat-Top" => dy <= 0.433_012_7 && dx * 1.732_050_8 + dy <= 0.866_025_4
+        "Hexagon Pointed-Top" => dx <= 0.433_012_7 && dy * 1.732_050_8 + dx <= 0.866_025_4
+        "Isometric Diamond" => dx * 2.0 + std.f32.abs(y - 0.25) * 4.0 <= 1.0
+        "9-Sliced" => { let (a, b) = (std.f32.max(dx - 0.25, 0.0), std.f32.max(dy - 0.25, 0.0)); a * a + b * b <= 0.0625 }
+        _ => true
+    }
+}
+

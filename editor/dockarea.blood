@@ -234,6 +234,7 @@ priv fn App.show_win(mut a: App, mut g: gfx.Gpu, tab: Tab) needs { Desk } {
         .Lighting => a.show_lighting()
         .Statistics => a.show_statistics()
         .Profiler => a.show_profiler()
+        .SpriteEditor => a.show_sprite_editor()
     }
 }
 

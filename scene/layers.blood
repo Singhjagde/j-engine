@@ -1,0 +1,16 @@
+/// Sorting layers: names in an order, where what belongs to a later one lies in front.
+namespace scene
+
+/// The number of a sorting layer. A name that is gone counts as Default, like in Unity.
+pub fn sorting_number(names: Vec<str>, name: str) -> u64 { names.find_index({ n => n == name }) ?? names.find_index({ n => n == "Default" }) ?? 0 }
+
+/// What something is sorted by among everything that is drawn: first its sorting layer, then its order in there.
+pub fn sorting_order(names: Vec<str>, name: str, order: f64) -> i32 { (sorting_number(names, name).to_i32() - sorting_number(names, "Default").to_i32()) * 65536 + std.f64.clamp(order, -32768.0, 32767.0).to_i32() }
+
+/// One bit for each sorting layer that a list names.
+pub fn sorting_bits(names: Vec<str>, list: Vec<str>) -> u32 {
+    if list.any({ n => n == EVERYTHING }) { return 0xffffffff }
+    let out: u32 = 0
+    for i in 0..std.num.min(names.len(), 32) { if list.any({ n => n == names[i] }) { out |= 1u32 << i.to_u32() } }
+    out
+}

@@ -43,6 +43,8 @@ struct Pixel {
     @location(5) @interpolate(flat) border: vec4f,
     @location(6) @interpolate(flat) radius: vec4f,
     @location(7) @interpolate(flat) look: vec4f,
+    // The part of the picture, as its two corners.
+    @location(8) @interpolate(flat) part: vec4f,
 }
 
 @group(0) @binding(0) var<uniform> screen: Screen;
@@ -69,7 +71,9 @@ struct Pixel {
         at = q.place.xy - room + unit * (q.place.zw + 2.0 * room);
         out.half_size = q.place.zw * 0.5;
         out.from_middle = at - q.place.xy - out.half_size;
-        out.source = q.source.xy + (at - q.place.xy) / max(q.place.zw, vec2f(0.0001)) * q.source.zw;
+        let along = (at - q.place.xy) / max(q.place.zw, vec2f(0.0001));
+        // 2 and 3 are pictures that lie on their side.
+        out.source = q.source.xy + select(along, along.yx, q.look.w > 1.5) * q.source.zw;
         out.radius = q.radius;
         out.look = q.look;
     }
@@ -77,6 +81,7 @@ struct Pixel {
     out.clip = q.clip;
     out.fill = q.fill;
     out.border = q.border;
+    out.part = vec4f(min(q.source.xy, q.source.xy + q.source.zw), max(q.source.xy, q.source.xy + q.source.zw));
     return out;
 }
 
@@ -92,7 +97,10 @@ fn premultiplied(c: vec4f) -> vec4f { return vec4f(c.rgb * c.a, c.a); }
 
 @fragment fn fs(in: Pixel) -> @location(0) vec4f {
     // Colors leave this shader multiplied by their own opacity.
-    let texel = textureSampleLevel(picture, smooth_sampler, in.source, 0.0);
+    // A part of a picture shows nothing of what is beside it.
+    let half_pixel = 0.5 / vec2f(textureDimensions(picture));
+    let inside = clamp(in.source, in.part.xy + half_pixel, max(in.part.zw - half_pixel, in.part.xy + half_pixel));
+    let texel = textureSampleLevel(picture, smooth_sampler, select(in.source, inside, in.look.w > 0.5), 0.0);
     if in.at.x < in.clip.x || in.at.y < in.clip.y || in.at.x > in.clip.z || in.at.y > in.clip.w { discard; }
     let kind = in.look.z;
     let d = box_distance(in.from_middle, in.half_size, in.radius);

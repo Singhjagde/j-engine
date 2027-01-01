@@ -26,6 +26,12 @@ pub struct Surface {
     front: bool = true
     back: bool = false
     shaded: bool = true
+    /// A picture that stands in the scene by itself. 2D lights shine on it, and no others.
+    sprite: bool = false
+    /// Pixels stay squares however near they are.
+    sharp: bool = false
+    /// Beyond its edges the picture goes on with the last pixels, instead of beginning again.
+    clamps: bool = false
 }
 
 /// One thing to draw.
@@ -46,12 +52,39 @@ pub struct Thing {
     mark: u32 = 0
     /// Things with a higher number are drawn over others that let light through.
     order: i32 = 0
+    /// Things of one group have the same `order` and `spot`, and stay together. `sub` is their order in it.
+    group: u64 = 0
+    sub: i32 = 0
+    /// The place that counts when things are sorted by how far away they are. Without one it is the middle.
+    spot: Option<math.Vec3> = .None
+    /// The part of the picture that shows: its left, top, right and lower edge, from 0 to 1.
+    cut: math.Vec4 = WHOLE
+    /// For sprites: the sorting layer whose lights shine on it, from 1, and 0 for none. And whether it
+    /// shows only inside of masks (1) or outside (2).
+    lit_by: u32 = 0
+    masked: u32 = 0
+    /// Many of this shape at once, in a flock that `add_flock` made. 0 is none.
+    flock: u64 = 0
     /// Whose it is, for picking.
     id: u64 = 0
 }
+pub const WHOLE: math.Vec4 = math.Vec4 { x: 0.0, y: 0.0, z: 1.0, w: 1.0 }
+
+/// One of a flock: many things with the same shape and surface that stay where they are, such as the
+/// tiles of a map. They go to the card once, and are drawn in one go.
+@derive(Copy, Eq) pub struct One { matrix: math.Mat4, cut: math.Vec4 = WHOLE, tint: gfx.Color = gfx.Color { r: 1.0, g: 1.0, b: 1.0, a: 1.0 } }
+struct Flock { ones: Vec<One> = [], buffer: Room = Room {}, middle: math.Vec3 = math.Vec3.ZERO, radius: f32 = 0.0, used: bool = false, written: Option<Thing> = .None }
 
 @derive(std.Default)
-pub struct World { things: Vec<Thing> = [], lamps: Vec<Lamp> = [], air: Air = Air {} }
+pub struct World {
+    things: Vec<Thing> = []
+    lamps: Vec<Lamp> = []
+    air: Air = Air {}
+    /// 2D lights with what `plan_flats` worked out for them, and the masks of sprites.
+    flats: Vec<FlatLight> = []
+    plan: Plan = Plan {}
+    masks: Vec<Stencil> = []
+}
 
 /// A line in the scene, with a width in pixels.
 @derive(Copy, Eq) pub struct Line { a: math.Vec3, b: math.Vec3, color: gfx.Color, width: f32 = 1.5 }
@@ -102,6 +135,7 @@ struct Held {
 
 pub struct Renderer {
     shapes: Vec<Held> = []
+    flocks: Vec<Flock> = []
     pictures: Vec<Picture> = []
     coats: Vec<Coat> = []
     ready: bool = false
@@ -116,14 +150,23 @@ pub struct Renderer {
     shadow_shader: gfx.Shader = gfx.Shader {}
     post_shader: gfx.Shader = gfx.Shader {}
     helper_shader: gfx.Shader = gfx.Shader {}
+    flat_shader: gfx.Shader = gfx.Shader {}
     frame_layout: gfx.Layout = gfx.Layout {}
     surface_layout: gfx.Layout = gfx.Layout {}
     light_layout: gfx.Layout = gfx.Layout {}
     post_layout: gfx.Layout = gfx.Layout {}
     helper_layout: gfx.Layout = gfx.Layout {}
+    flat_layout: gfx.Layout = gfx.Layout {}
     repeats: gfx.Sampler = gfx.Sampler {}
     clamps: gfx.Sampler = gfx.Sampler {}
+    /// The same for pictures with clear edges, and for pixels that stay squares.
+    stops: gfx.Sampler = gfx.Sampler {}
+    sharp_repeats: gfx.Sampler = gfx.Sampler {}
+    sharp_stops: gfx.Sampler = gfx.Sampler {}
     closer: gfx.Sampler = gfx.Sampler {}
+    quad_shape: u64 = 0
+    /// How often pictures were freed, so that views forget what they hold of them.
+    trims: u64 = 1
     /// Made when they are first needed, by a number that stands for their settings.
     pipelines: Map<u32, gfx.Pipeline> = Map.new()
     /// What the last frames drew, for the statistics.
@@ -136,14 +179,14 @@ priv const LAMP_LAYERS: u32 = 12
 priv const LAMP_SIZE: u32 = 1024
 priv const MOST_LAMPS: u64 = 32
 priv const GLOWS: u64 = 5
-priv const FRAME_BYTES: u32 = 3408
-priv const ONE_BYTES: u32 = 80
+priv const FRAME_BYTES: u32 = 3536
+priv const ONE_BYTES: u32 = 96
 priv const HELPER_BYTES: u32 = 208
 
 /// The shaders are `kind` files: `spv` for Vulkan, `wgsl` for browsers.
 pub fn Renderer.open(p: pack.Pack, kind: str) -> Renderer fails { Missing } {
     let code: Vec<Vec<u8>> = []
-    for name in ["scene", "shadow", "post", "helper"] {
+    for name in ["scene", "shadow", "post", "helper", "flat"] {
         let file = "shaders/$name.$kind"
         code.push((p.get(file) ?? (fail Missing { name: file })).to_vec())
     }
@@ -159,11 +202,16 @@ fn Renderer.prepare(mut r: Renderer, mut g: gfx.Gpu) {
     r.shadow_shader = g.shader(r.code[1])
     r.post_shader = g.shader(r.code[2])
     r.helper_shader = g.shader(r.code[3])
-    r.frame_layout = g.layout([gfx.Slot { kind: .Uniform, vertex: true }, gfx.Slot { kind: .DepthArray }, gfx.Slot { kind: .DepthArray }, gfx.Slot { kind: .CompareSampler }])
+    r.flat_shader = g.shader(r.code[4])
+    r.frame_layout = g.layout([gfx.Slot { kind: .Uniform, vertex: true }, gfx.Slot { kind: .DepthArray }, gfx.Slot { kind: .DepthArray }, gfx.Slot { kind: .CompareSampler }, gfx.Slot { kind: .TextureArray }, gfx.Slot { kind: .Sampler }])
     r.surface_layout = g.layout([gfx.Slot { kind: .Uniform, vertex: true }, gfx.Slot { kind: .Texture }, gfx.Slot { kind: .Texture }, gfx.Slot { kind: .Sampler }])
     r.light_layout = g.layout([gfx.Slot { kind: .UniformOffset, vertex: true, fragment: false }])
     r.post_layout = g.layout([gfx.Slot { kind: .Uniform }, gfx.Slot { kind: .Texture }, gfx.Slot { kind: .Texture }, gfx.Slot { kind: .Sampler }])
     r.helper_layout = g.layout([gfx.Slot { kind: .Uniform, vertex: true }, gfx.Slot { kind: .Texture }])
+    r.flat_layout = g.layout([gfx.Slot { kind: .Uniform, vertex: true }, gfx.Slot { kind: .Texture }, gfx.Slot { kind: .Sampler }, gfx.Slot { kind: .Texture }])
+    r.stops = g.sampler(gfx.SamplerInfo { mips: true, anisotropy: 8 })
+    r.sharp_repeats = g.sampler(gfx.SamplerInfo { smooth: false, repeat: true })
+    r.sharp_stops = g.sampler(gfx.SamplerInfo { smooth: false })
     r.repeats = g.sampler(gfx.SamplerInfo { repeat: true, mips: true, anisotropy: 8 })
     r.clamps = g.sampler(gfx.SamplerInfo {})
     r.closer = g.sampler(gfx.SamplerInfo { compare: true })
@@ -171,11 +219,24 @@ fn Renderer.prepare(mut r: Renderer, mut g: gfx.Gpu) {
     let _ = r.add_picture(mut g, 1, 1, [255, 255, 255, 255], true)
     let _ = r.add_picture(mut g, 1, 1, [128, 128, 255, 255], false)
     let _ = r.add_surface(mut g, Surface {})
+    r.quad_shape = r.add_shape(mut g, quad())
 }
 
 /// Puts a mesh on the card and returns its number.
 pub fn Renderer.add_shape(mut r: Renderer, mut g: gfx.Gpu, move s: Shape) -> u64 {
     r.prepare(mut g)
+    let h = r.held(mut g, s)
+    r.shapes.push(h)
+    r.shapes.len() - 1
+}
+/// Puts another mesh in the place of one.
+pub fn Renderer.set_shape(mut r: Renderer, mut g: gfx.Gpu, i: u64, move s: Shape) {
+    let h = r.held(mut g, s)
+    let old = std.mem.replace(mut r.shapes[i], h)
+    for b in [old.points, old.corners, old.edges] { if b.id != 0 { g.free_buffer(b) } }
+}
+priv fn Renderer.held(r: Renderer, mut g: gfx.Gpu, move s: Shape) -> Held {
+    let _ = r.ready
     let at = g.start()
     for i in 0..s.points.len() { put3(mut g, s.points[i]); put3(mut g, s.normals[i]); put(mut g, s.uvs[i].x); put(mut g, s.uvs[i].y) }
     let points = g.buffer(.Vertex, std.num.max(s.points.len().to_u32() * 32, 32))
@@ -187,8 +248,52 @@ pub fn Renderer.add_shape(mut r: Renderer, mut g: gfx.Gpu, move s: Shape) -> u64
     let middle = s.low.add(s.high).scale(0.5)
     let radius = 0.0f32
     for p in s.points { radius = std.f32.max(radius, p.distance(middle)) }
-    r.shapes.push(Held { shape: s, points, corners, middle, radius })
-    r.shapes.len() - 1
+    Held { shape: s, points, corners, middle, radius }
+}
+
+/// Makes a flock and returns its number for `Thing.flock`. It goes to the card when it is first drawn.
+pub fn Renderer.add_flock(mut r: Renderer, shape: u64, move ones: Vec<One>) -> u64 {
+    let i = r.flocks.find_index({ f => !f.used }) ?? { r.flocks.push(Flock {}); r.flocks.len() - 1 }
+    r.flocks[i].used = true
+    r.set_flock(i + 1, shape, ones)
+    i + 1
+}
+/// Changes who is in a flock.
+pub fn Renderer.set_flock(mut r: Renderer, flock: u64, shape: u64, move ones: Vec<One>) {
+    let (low, high) = (math.Vec3.ZERO, math.Vec3.ZERO)
+    let reach = r.shapes[shape].middle.length() + r.shapes[shape].radius
+    for i in 0..ones.len() {
+        let m = ones[i].matrix
+        let p = m.w_axis.truncate()
+        let far = reach * std.f32.sqrt(std.f32.max(m.x_axis.truncate().length_sq(), std.f32.max(m.y_axis.truncate().length_sq(), m.z_axis.truncate().length_sq())))
+        let pad = math.Vec3 { x: far, y: far, z: far }
+        low = if i == 0 { p.sub(pad) } else { low.min(p.sub(pad)) }
+        high = if i == 0 { p.add(pad) } else { high.max(p.add(pad)) }
+    }
+    let i = flock - 1
+    r.flocks[i].middle = low.add(high).scale(0.5)
+    r.flocks[i].radius = low.distance(high) * 0.5
+    r.flocks[i].ones = ones
+    r.flocks[i].written = .None
+}
+/// Its number may belong to another flock from now on.
+pub fn Renderer.drop_flock(mut r: Renderer, mut g: gfx.Gpu, flock: u64) {
+    if r.flocks[flock - 1].buffer.size > 0 { g.free_buffer(r.flocks[flock - 1].buffer.buffer) }
+    r.flocks[flock - 1] = Flock {}
+}
+pub fn Renderer.flock(r: Renderer, flock: u64) -> view Vec<One> { r.flocks[flock - 1].ones }
+
+/// Gives the card everyone in a flock, unless it has them already.
+priv fn Renderer.write_flock(mut r: Renderer, mut g: gfx.Gpu, t: Thing) {
+    let i = t.flock - 1
+    if r.flocks[i].written == .Some(t) || r.flocks[i].ones.is_empty() { return }
+    r.flocks[i].written = .Some(t)
+    r.flocks[i].buffer.fit(mut g, r.flocks[i].ones.len().to_u32() * ONE_BYTES)
+    let at = g.start()
+    let more: [f32; 4] = [t.lit_by.to_f32(), if t.mark == 1 { 1.0 } else { 0.0 }, if t.mark == 2 { 1.0 } else { 0.0 }, t.masked.to_f32()]
+    let all = light_of(t.tint)
+    for x in r.flocks[i].ones { put_one(mut g, t.matrix.mul(x.matrix), light_of(x.tint).mul(all), x.tint.a * t.tint.a, more, x.cut) }
+    g.write_since(r.flocks[i].buffer.buffer, 0, at)
 }
 pub fn Renderer.shape(r: Renderer, i: u64) -> view Shape { r.shapes[i].shape }
 
@@ -231,6 +336,7 @@ pub fn Renderer.marks(r: Renderer) -> (u64, u64) { (r.pictures.len(), r.coats.le
 pub fn Renderer.trim(mut r: Renderer, mut g: gfx.Gpu, marks: (u64, u64)) {
     for i in marks.1..r.coats.len() { if r.coats[i].group.id != 0 { g.free_group(r.coats[i].group) } }
     for i in marks.0..r.pictures.len() { g.free_texture(r.pictures[i].texture) }
+    r.trims += 1
     r.coats.truncate(marks.1)
     r.pictures.truncate(marks.0)
 }
@@ -267,7 +373,7 @@ priv fn Renderer.write_surface(mut r: Renderer, mut g: gfx.Gpu, i: u64) {
     let s = r.coats[i].surface
     if r.coats[i].group.id != 0 { g.free_group(r.coats[i].group) }
     let bumps = if s.bumps == 0 { 1u64 } else { s.bumps }
-    r.coats[i].group = g.group(r.surface_layout, [.Buffer { buffer: r.surfaces, at: slot, size: 80 }, .Texture(r.pictures[s.picture].texture), .Texture(r.pictures[bumps].texture), .Sampler(r.repeats)])
+    r.coats[i].group = g.group(r.surface_layout, [.Buffer { buffer: r.surfaces, at: slot, size: 80 }, .Texture(r.pictures[s.picture].texture), .Texture(r.pictures[bumps].texture), .Sampler(if s.sharp { if s.clamps { r.sharp_stops } else { r.sharp_repeats } } else if s.clamps { r.stops } else { r.repeats })])
     let at = g.start()
     let c = light_of(s.color)
     put3(mut g, c)
@@ -284,11 +390,12 @@ fn put4(mut g: gfx.Gpu, v: math.Vec3, w: f32) { put3(mut g, v); put(mut g, w) }
 fn put_matrix(mut g: gfx.Gpu, m: math.Mat4) { for c in [m.x_axis, m.y_axis, m.z_axis, m.w_axis] { put(mut g, c.x); put(mut g, c.y); put(mut g, c.z); put(mut g, c.w) } }
 fn put_color(mut g: gfx.Gpu, c: gfx.Color) { for x in [c.r, c.g, c.b, c.a] { g.bytes.push(std.f32.round(std.f32.clamp(x, 0.0, 1.0) * 255.0).to_u8()) } }
 
-/// The three rows of a matrix, a tint in amounts of light, and four more numbers.
-fn put_one(mut g: gfx.Gpu, m: math.Mat4, color: math.Vec3, alpha: f32, more: [f32; 4]) {
+/// The three rows of a matrix, a tint in amounts of light, four more numbers, and a part of a picture.
+fn put_one(mut g: gfx.Gpu, m: math.Mat4, color: math.Vec3, alpha: f32, more: [f32; 4], cut: math.Vec4 = WHOLE) {
     for (a, b, c, d) in [(m.x_axis.x, m.y_axis.x, m.z_axis.x, m.w_axis.x), (m.x_axis.y, m.y_axis.y, m.z_axis.y, m.w_axis.y), (m.x_axis.z, m.y_axis.z, m.z_axis.z, m.w_axis.z)] { put(mut g, a); put(mut g, b); put(mut g, c); put(mut g, d) }
     put4(mut g, color, alpha)
     for x in more { put(mut g, x) }
+    for x in [cut.x, cut.y, cut.z, cut.w] { put(mut g, x) }
 }
 
 /// A buffer that grows when more has to fit in.
@@ -332,6 +439,7 @@ pub struct Screen {
     corner_group: gfx.Group = gfx.Group {}
     ones: Room = Room {}
     lines: Room = Room {}
+    glimmer: Glimmer = Glimmer {}
 }
 
 /// Whether `fit` would make new pictures. Whoever shows the old one must forget it first.
@@ -343,6 +451,7 @@ pub fn Screen.free(mut s: Screen, mut g: gfx.Gpu) {
     for b in [s.frame, s.lights, s.post, s.helper, s.corner, s.ones.buffer, s.lines.buffer] { if b.id != 0 { g.free_buffer(b) } }
     for x in [s.frame_group, s.light_group, s.helper_group, s.corner_group] { if x.id != 0 { g.free_group(x) } }
     for x in s.post_groups { g.free_group(x) }
+    s.glimmer.free(mut g)
     s = Screen {}
 }
 
@@ -399,26 +508,29 @@ priv const SOLID: u32 = 0xa00
 priv const TURNED: u32 = 1
 priv const BOTH: u32 = 2
 priv const CLEAR: u32 = 4
+/// It is a sprite.
+priv const SPRITE: u32 = 8
 
-priv fn mesh_buffers() -> Vec<gfx.VertexBuffer> {
+fn mesh_buffers() -> Vec<gfx.VertexBuffer> {
     [
         gfx.VertexBuffer { stride: 32, fields: [gfx.Field { kind: .F32x3, at: 0 }, gfx.Field { kind: .F32x3, at: 12 }, gfx.Field { kind: .F32x2, at: 24 }] }
-        gfx.VertexBuffer { stride: ONE_BYTES, per_instance: true, fields: [gfx.Field { kind: .F32x4, at: 0 }, gfx.Field { kind: .F32x4, at: 16 }, gfx.Field { kind: .F32x4, at: 32 }, gfx.Field { kind: .F32x4, at: 48 }, gfx.Field { kind: .F32x4, at: 64 }] }
+        gfx.VertexBuffer { stride: ONE_BYTES, per_instance: true, fields: [gfx.Field { kind: .F32x4, at: 0 }, gfx.Field { kind: .F32x4, at: 16 }, gfx.Field { kind: .F32x4, at: 32 }, gfx.Field { kind: .F32x4, at: 48 }, gfx.Field { kind: .F32x4, at: 64 }, gfx.Field { kind: .F32x4, at: 80 }] }
     ]
 }
 
-priv fn Renderer.pipeline(mut r: Renderer, mut g: gfx.Gpu, what: u32) -> gfx.Pipeline {
+fn Renderer.pipeline(mut r: Renderer, mut g: gfx.Gpu, what: u32) -> gfx.Pipeline {
     if r.pipelines.get_cloned(what) is .Some(p) { return p }
     let cull: gfx.Cull = if what & BOTH > 0 { .None } else if what & TURNED > 0 { .Front } else { .Back }
     let scene = gfx.PipelineInfo { shader: r.scene_shader, layouts: [r.frame_layout, r.surface_layout], buffers: mesh_buffers(), cull, color: .Rgba16Float, depth: .Depth32, depth_test: .Greater, samples: r.samples }
+    let flat = r.flat_pipeline(what & 0xff)
     let helper = gfx.PipelineInfo { shader: r.helper_shader, layouts: [r.helper_layout], blend: .Over, depth: .Depth32, depth_write: false, depth_test: .GreaterEqual, samples: r.samples }
     let line: Vec<gfx.VertexBuffer> = [gfx.VertexBuffer { stride: 32, per_instance: true, fields: [gfx.Field { kind: .F32x3, at: 0 }, gfx.Field { kind: .F32x3, at: 12 }, gfx.Field { kind: .Color, at: 24 }, gfx.Field { kind: .F32, at: 28 }] }]
     let info = match what & 0xff00 {
-        LIT => if what & CLEAR > 0 { gfx.PipelineInfo { blend: .Over, depth_write: false, ..scene } } else { scene }
+        LIT => if what & CLEAR > 0 { gfx.PipelineInfo { fragment: if what & SPRITE > 0 { "fs_sprite" } else { "fs" }, blend: .Over, depth_write: false, ..scene } } else { scene }
         // The sky uses no surface, but SwiftShader crashes when a layout misses anything of the shader's file.
         SKY => gfx.PipelineInfo { vertex: "vs_sky", fragment: "fs_sky", buffers: [], cull: .None, depth_write: false, depth_test: .GreaterEqual, ..scene }
         SHADOW => gfx.PipelineInfo { shader: r.shadow_shader, fragment: "", layouts: [r.light_layout], buffers: mesh_buffers(), cull, color: .None, depth: .Depth32, depth_test: .LessEqual, depth_bias: 1, depth_bias_slope: 1.5 }
-        MASK => gfx.PipelineInfo { fragment: "fs_mask", cull: .None, color: .Rgba8, depth: .None, samples: 1, ..scene }
+        MASK => gfx.PipelineInfo { fragment: if what & SPRITE > 0 { "fs_sprite_mask" } else { "fs_mask" }, cull: .None, color: .Rgba8, depth: .None, samples: 1, ..scene }
         WIRE => gfx.PipelineInfo { fragment: "fs_wire", topology: .Lines, cull: .None, blend: .Over, depth_write: false, depth_test: .GreaterEqual, ..scene }
         POST => match what & 0xff {
             0 => gfx.PipelineInfo { shader: r.post_shader, fragment: "fs_bright", layouts: [r.post_layout], color: .Rgba16Float }
@@ -428,6 +540,7 @@ priv fn Renderer.pipeline(mut r: Renderer, mut g: gfx.Gpu, what: u32) -> gfx.Pip
             // For a view without helpers, which needs no smooth edges any more.
             _ => gfx.PipelineInfo { shader: r.post_shader, layouts: [r.post_layout] }
         }
+        FLAT => flat
         GRID => gfx.PipelineInfo { vertex: "vs_grid", fragment: "fs_grid", ..helper }
         EDGE => gfx.PipelineInfo { vertex: "vs_grid", fragment: "fs_edge", depth_test: .Always, ..helper }
         LINE => match what & 0xff {
@@ -443,18 +556,19 @@ priv fn Renderer.pipeline(mut r: Renderer, mut g: gfx.Gpu, what: u32) -> gfx.Pip
 }
 
 /// Several things with the same mesh and material, drawn in one go.
-@derive(Copy) priv struct Batch { pipeline: u32, shape: u64, span: u64, surface: u64, first: u32, count: u32 }
+@derive(Copy) priv struct Batch { pipeline: u32, shape: u64, span: u64, surface: u64, first: u32, count: u32, flock: u64 = 0, thing: u64 = 0 }
 
-/// A thing that shows, with what it is sorted by.
-@derive(Copy) priv struct Seen { thing: u64, key: u64, far: f32 }
+/// A thing that shows, with what it is sorted by: what is equal comes together by `key`, and what lets
+/// light through by `far`, and inside of a group by `near`.
+@derive(Copy) priv struct Seen { thing: u64, key: u64, far: i64 = 0, near: i64 = 0 }
 
 priv fn mirrored(m: math.Mat4) -> bool { m.x_axis.truncate().cross(m.y_axis.truncate()).dot(m.z_axis.truncate()) < 0.0 }
 
 /// The middle of a thing in the scene and how far it reaches from there.
 priv fn Renderer.ball(r: Renderer, t: Thing) -> (math.Vec3, f32) {
-    let h = r.shapes[t.shape]
+    let (from, reach) = if t.flock > 0 { (r.flocks[t.flock - 1].middle, r.flocks[t.flock - 1].radius) } else { (r.shapes[t.shape].middle, r.shapes[t.shape].radius) }
     let size = std.f32.max(t.matrix.x_axis.truncate().length_sq(), std.f32.max(t.matrix.y_axis.truncate().length_sq(), t.matrix.z_axis.truncate().length_sq()))
-    (t.matrix.transform_point3(h.middle), h.radius * std.f32.sqrt(size))
+    (t.matrix.transform_point3(from), reach * std.f32.sqrt(size))
 }
 
 /// Draws the world into the view's picture.
@@ -502,7 +616,7 @@ pub fn Renderer.draw(mut r: Renderer, mut g: gfx.Gpu, mut s: Screen, eye: Eye, w
         lamps.push(l)
         firsts.push(first)
     }
-    r.fit_shadows(mut g, mut s, lamp_parts.len().to_u32())
+    r.fit_shadows(mut g, mut s, lamp_parts.len().to_u32(), w)
 
     // What the camera sees, sorted so that equal things come together.
     let planes = sides_of(see)
@@ -516,20 +630,26 @@ pub fn Renderer.draw(mut r: Renderer, mut g: gfx.Gpu, mut s: Screen, eye: Eye, w
         if (eye.mask >> t.layer) & 1 == 0 { continue }
         let (middle, radius) = r.ball(t)
         let coat = r.coats[t.surface].surface
-        if need_shadows && t.throws && !coat.clear { throwers.push(Seen { thing: i, key: (t.shape << 20) | (t.span << 4) | if mirrored(t.matrix) { 1 } else { 0 }, far: 0.0 }) }
+        if need_shadows && t.throws && !coat.clear { throwers.push(Seen { thing: i, key: (t.shape << 20) | (t.span << 4) | if mirrored(t.matrix) { 1 } else { 0 } }) }
         if !t.shows { continue }
         let out = false
         for p in planes { if p.x * middle.x + p.y * middle.y + p.z * middle.z + p.w < -radius { out = true; break } }
         if out { continue }
-        let kind = (if coat.front && coat.back { BOTH } else if mirrored(t.matrix) != coat.back { TURNED } else { 0 }) | if coat.clear { CLEAR } else { 0 }
+        let kind = (if coat.front && coat.back { BOTH } else if mirrored(t.matrix) != coat.back { TURNED } else { 0 }) | (if coat.clear { CLEAR } else { 0 }) | if coat.sprite { SPRITE } else { 0 }
         let key = (kind.to_u64() << 56) | (t.surface << 36) | (t.shape << 12) | (t.span & 4095)
-        let seen = Seen { thing: i, key, far: middle.sub(eye.position).dot(eye.ahead()) }
+        let seen = Seen { thing: i, key }
+        if coat.clear {
+            // How far away it is, or how far along the way that the project sorts by.
+            let (from, way) = if w.air.sort_by is .Some(axis) { (math.Vec3.ZERO, axis) } else { (eye.position, eye.ahead()) }
+            seen.far = ((t.spot ?? middle).sub(from).dot(way) * 1000.0).to_i64()
+            seen.near = if t.group == 0 { 0 } else { (middle.sub(from).dot(way) * 1000.0).to_i64() }
+        }
         if coat.clear { clear.push(seen) } else { solid.push(seen) }
         if t.mark > 0 && help.marks { marked.push(seen) }
     }
     solid.sort_by_key({ x => x.key })
     // Far ones first, so that near ones shine over them.
-    clear.sort_by_key({ x => ((w.things[x.thing].order.to_i64()) << 40) - (x.far * 1000.0).to_i64() })
+    clear.sort_by_key({ x => let t = w.things[x.thing]; ((t.order, -x.far), (t.group, t.sub, -x.near)) })
     throwers.sort_by_key({ x => x.key })
 
     // All of them go into one buffer, list after list.
@@ -548,12 +668,16 @@ pub fn Renderer.draw(mut r: Renderer, mut g: gfx.Gpu, mut s: Screen, eye: Eye, w
     let top_count = help.top_lines.len().to_u32()
     if line_count + top_count > 0 { s.lines.fit(mut g, (line_count + top_count) * 32); g.write_since(s.lines.buffer, 0, lines_from) }
 
-    r.write_frame(mut g, s, eye, w.air, see, sun, sun_shadows, parts, ends, grains, lamps, firsts, lamp_parts)
+    for b in solid_batches { if b.flock > 0 { r.write_flock(mut g, w.things[b.thing]) } }
+    for b in clear_batches { if b.flock > 0 { r.write_flock(mut g, w.things[b.thing]) } }
+    r.write_frame(mut g, s, eye, w.air, if eye.unlit { [] } else { w.plan.of_layer.clone() }, see, sun, sun_shadows, parts, ends, grains, lamps, firsts, lamp_parts)
 
     // Shadows first.
     let light: u32 = 0
     for i in 0..parts.len() { r.shadow_pass(mut g, s, s.sun, i.to_u32(), light, r.shadow_size, shadow_batches); light += 1 }
     for i in 0..lamp_parts.len() { r.shadow_pass(mut g, s, s.lamps, i.to_u32(), light, LAMP_SIZE, shadow_batches); light += 1 }
+
+    r.draw_flats(mut g, mut s.glimmer, see, w)
 
     // The scene in amounts of light.
     let back = light_of(eye.back)
@@ -639,8 +763,8 @@ priv fn Renderer.draw_solids(r: Renderer, mut g: gfx.Gpu, s: Screen, list: Vec<S
 }
 
 /// Makes the pictures for shadows when they are missing or too small.
-priv fn Renderer.fit_shadows(mut r: Renderer, mut g: gfx.Gpu, mut s: Screen, layers: u32) {
-    let changed = s.frame_group.id == 0
+priv fn Renderer.fit_shadows(mut r: Renderer, mut g: gfx.Gpu, mut s: Screen, layers: u32, w: World) {
+    let changed = s.glimmer.fit(mut g, s.width, s.height, w) || s.frame_group.id == 0
     if s.sun_size != r.shadow_size {
         if s.sun.id != 0 { g.free_texture(s.sun) }
         s.sun_size = r.shadow_size
@@ -658,7 +782,7 @@ priv fn Renderer.fit_shadows(mut r: Renderer, mut g: gfx.Gpu, mut s: Screen, lay
     }
     if !changed { return }
     if s.frame_group.id != 0 { g.free_group(s.frame_group) }
-    s.frame_group = g.group(r.frame_layout, [.Buffer { buffer: s.frame, at: 0, size: FRAME_BYTES }, .Texture(s.sun), .Texture(s.lamps), .Sampler(r.closer)])
+    s.frame_group = g.group(r.frame_layout, [.Buffer { buffer: s.frame, at: 0, size: FRAME_BYTES }, .Texture(s.sun), .Texture(s.lamps), .Sampler(r.closer), .Texture(s.glimmer.texture), .Sampler(r.clamps)])
 }
 
 /// The six planes around what the camera sees; a place inside is on the positive side of all.
@@ -678,12 +802,21 @@ priv fn Renderer.batch(r: Renderer, mut g: gfx.Gpu, w: World, list: Vec<Seen>, w
     for x in list {
         let t = w.things[x.thing]
         // Shadows of one mesh go together whatever its material is.
+        let coat = r.coats[t.surface].surface
+        let kind = if what == LIT { (x.key >> 56).to_u32() } else if what == SHADOW { (x.key & 1).to_u32() } else if coat.sprite { SPRITE } else { 0 }
+        if t.flock > 0 {
+            // A flock has a buffer of its own.
+            let count = r.flocks[t.flock - 1].ones.len().to_u32()
+            if count > 0 { out.push(Batch { pipeline: what | kind, shape: t.shape, span: t.span, surface: t.surface, first: 0, count, flock: t.flock, thing: x.thing }) }
+            last = 0xffffffffffffffff
+            continue
+        }
         if out.len() > 0 && x.key == last { let i = out.len() - 1; out[i].count += 1 } else {
-            out.push(Batch { pipeline: what | if what == LIT { (x.key >> 56).to_u32() } else if what == SHADOW { (x.key & 1).to_u32() } else { 0 }, shape: t.shape, span: t.span, surface: t.surface, first: n, count: 1 })
+            out.push(Batch { pipeline: what | kind, shape: t.shape, span: t.span, surface: t.surface, first: n, count: 1 })
         }
         last = x.key
         let c = light_of(t.tint)
-        put_one(mut g, t.matrix, c, t.tint.a, [if t.takes { 1.0 } else { 0.0 }, if t.mark == 1 { 1.0 } else { 0.0 }, if t.mark == 2 { 1.0 } else { 0.0 }, 0.0])
+        put_one(mut g, t.matrix, c, t.tint.a, [if coat.sprite { t.lit_by.to_f32() } else if t.takes { 1.0 } else { 0.0 }, if t.mark == 1 { 1.0 } else { 0.0 }, if t.mark == 2 { 1.0 } else { 0.0 }, t.masked.to_f32()], t.cut)
         n += 1
     }
     out
@@ -698,7 +831,7 @@ priv fn Renderer.draw_batches(mut r: Renderer, mut g: gfx.Gpu, s: Screen, list: 
         let Span { first, count } = h.shape.spans[std.num.min(b.span, h.shape.spans.len() - 1)]
         g.use_group(1, r.coats[b.surface].group)
         g.use_vertices(0, h.points, 0)
-        g.use_vertices(1, s.ones.buffer, b.first * ONE_BYTES)
+        g.use_vertices(1, if b.flock > 0 { r.flocks[b.flock - 1].buffer.buffer } else { s.ones.buffer }, b.first * ONE_BYTES)
         g.use_indices(h.corners, 0)
         g.draw_indexed(count, b.count, first, 0, 0)
         r.drawn.calls += 1
@@ -717,7 +850,7 @@ priv fn Renderer.draw_wires(mut r: Renderer, mut g: gfx.Gpu, s: Screen, list: Ve
         if b.span > 0 { continue }
         g.use_group(1, r.coats[b.surface].group)
         g.use_vertices(0, h.points, 0)
-        g.use_vertices(1, s.ones.buffer, b.first * ONE_BYTES)
+        g.use_vertices(1, if b.flock > 0 { r.flocks[b.flock - 1].buffer.buffer } else { s.ones.buffer }, b.first * ONE_BYTES)
         g.use_indices(h.edges, 0)
         g.draw_indexed(h.edge_count, b.count, 0, 0, 0)
     }
@@ -766,7 +899,7 @@ priv fn Renderer.shadow_pass(mut r: Renderer, mut g: gfx.Gpu, s: Screen, to: gfx
 }
 
 /// Everything that the shader of surfaces reads, in the order of its `Frame`.
-priv fn Renderer.write_frame(r: Renderer, mut g: gfx.Gpu, s: Screen, e: Eye, a: Air, see: math.Mat4, sun: Option<Lamp>, sun_shadows: bool, parts: Vec<math.Mat4>, ends: [f32; 4], grains: [f32; 4], lamps: Vec<Lamp>, firsts: Vec<i32>, lamp_parts: Vec<math.Mat4>) {
+priv fn Renderer.write_frame(r: Renderer, mut g: gfx.Gpu, s: Screen, e: Eye, a: Air, sets: Vec<u32>, see: math.Mat4, sun: Option<Lamp>, sun_shadows: bool, parts: Vec<math.Mat4>, ends: [f32; 4], grains: [f32; 4], lamps: Vec<Lamp>, firsts: Vec<i32>, lamp_parts: Vec<math.Mat4>) {
     let (wide, k) = (s.width.to_f32() / s.height.to_f32(), e.reach())
     let at = g.start()
     put_matrix(mut g, see)
@@ -789,7 +922,7 @@ priv fn Renderer.write_frame(r: Renderer, mut g: gfx.Gpu, s: Screen, e: Eye, a: 
     for x in ends { put(mut g, x) }
     for x in grains { put(mut g, x) }
     for i in 0..4 { put_matrix(mut g, if i < parts.len() { parts[i] } else { math.Mat4.IDENTITY }) }
-    for x in [lamps.len().to_f32(), 0.0f32, 0.0, 0.0] { put(mut g, x) }
+    for x in [lamps.len().to_f32(), e.snap, 0.0, 0.0] { put(mut g, x) }
     for i in 0..MOST_LAMPS {
         if i >= lamps.len() { for _ in 0..16 { put(mut g, 0.0) }; continue }
         let l = lamps[i]
@@ -803,6 +936,7 @@ priv fn Renderer.write_frame(r: Renderer, mut g: gfx.Gpu, s: Screen, e: Eye, a: 
         for x in [scale, -outer * scale, l.dark, pixel] { put(mut g, x) }
     }
     for i in 0..LAMP_LAYERS.to_u64() { put_matrix(mut g, if i < lamp_parts.len() { lamp_parts[i] } else { math.Mat4.IDENTITY }) }
+    for i in 0u64..32u64 { put(mut g, if i < sets.len() { sets[i].to_f32() } else { 0.0 }) }
     g.write_since(s.frame, 0, at)
     let n: u32 = 0
     for list in [parts.clone(), lamp_parts.clone()] { for m in list { let to = g.start(); put_matrix(mut g, m); g.write_since(s.lights, n * 256, to); n += 1 } }
@@ -835,6 +969,15 @@ pub fn Renderer.pick_all(r: Renderer, w: World, from: math.Vec3, way: math.Vec3,
         let t = w.things[i]
         if !t.shows || (mask >> t.layer) & 1 == 0 { continue }
         let .Some(back) = t.matrix.try_inverse() else { continue }
+        if t.flock > 0 {
+            let best: Option<f32> = .None
+            for x in r.flocks[t.flock - 1].ones {
+                let .Some(in_one) = t.matrix.mul(x.matrix).try_inverse() else { continue }
+                if r.shapes[t.shape].shape.hit(in_one.transform_point3(from), in_one.transform_vector3(way)) is .Some(d) { if best is .Some(old) { if d >= old { continue } }; best = .Some(d) }
+            }
+            if best is .Some(d) { out.push((i, d)) }
+            continue
+        }
         let h = r.shapes[t.shape]
         let span = h.shape.spans[std.num.min(t.span, h.shape.spans.len() - 1)]
         if h.shape.hit(back.transform_point3(from), back.transform_vector3(way), .Some(span)) is .Some(d) { out.push((i, d)) }

@@ -13,7 +13,7 @@ priv struct Studio { r: render.Renderer, g: gfx.Gpu, s: render.Screen, paint: gu
 
 priv fn studio(screen: gfx.Format) -> Studio needs { std.sys.Fs } fails { std.sys.IoError, pack.Damaged, render.Missing, gui.MissingAsset } {
     let files: Vec<pack.File> = []
-    for name in ["shaders/scene.spv", "shaders/shadow.spv", "shaders/post.spv", "shaders/helper.spv", "fonts/Inter-Regular.ttf", "fonts/Inter-SemiBold.ttf", "fonts/JetBrainsMono-Regular.ttf"] { files.push(pack.File { name: name.clone(), bytes: std.sys.Fs.read("assets/$name")? }) }
+    for name in ["shaders/scene.spv", "shaders/shadow.spv", "shaders/post.spv", "shaders/helper.spv", "shaders/flat.spv", "fonts/Inter-Regular.ttf", "fonts/Inter-SemiBold.ttf", "fonts/JetBrainsMono-Regular.ttf"] { files.push(pack.File { name: name.clone(), bytes: std.sys.Fs.read("assets/$name")? }) }
     let p = pack.read(pack.write(files))?
     let g = gfx.Gpu.new(screen)
     let r = render.Renderer.open(p, "spv")?
@@ -118,6 +118,52 @@ test "lamps, glass and what the editor draws on top" {
         // Wires of everything, without surfaces.
         let wires = t.show(mut card, render.Eye { flat: true, half: 3.0, sky: false, ..eye }, render.Helpers { only_wires: true }, "wires")
         assert wires.len() == p.len() && wires != p
+        card.close()
+    }
+}
+
+test "sprites in their order, masks, flocks and 2D lights" {
+    provide { glfw.Glfw, gfx.vulkan.Vk, std.Unsafe, std.sys.Host } {
+        let .Some(card) = open_card() else { return }
+        let t = studio(card.screen_format())?
+        let quad = t.r.add_shape(mut t.g, render.named_shape("Quad") ?? render.cube())
+        let white = t.r.add_surface(mut t.g, render.Surface { kind: 2.0, clear: true, back: true, sprite: true, clamps: true })
+        // A picture with a red half and a blue one.
+        let halves = t.r.add_picture(mut t.g, 2, 1, [255, 0, 0, 255, 0, 0, 255, 255], true)
+        let sheet = t.r.add_surface(mut t.g, render.Surface { kind: 2.0, clear: true, back: true, sprite: true, clamps: true, sharp: true, picture: halves })
+        let (red, green) = (gfx.Color { r: 1.0, g: 0.0, b: 0.0, a: 1.0 }, gfx.Color { r: 0.0, g: 1.0, b: 0.0, a: 1.0 })
+        let flat = render.Eye { position: v(0.0, 0.0, -10.0), flat: true, half: 5.0, sky: false, post: false, shadows: false, back: gfx.Color { r: 0.0, g: 0.0, b: 0.0, a: 1.0 } }
+        // The green one is further away, and still in front because of its order.
+        t.w.things.push(render.Thing { shape: quad, surface: white, matrix: place(v(-6.0, 3.0, 0.0), 2.0, 0.0), tint: red, throws: false, takes: false })
+        t.w.things.push(render.Thing { shape: quad, surface: white, matrix: place(v(-5.0, 3.0, 2.0), 2.0, 0.0), tint: green, order: 1, throws: false, takes: false })
+        // The right half of the sheet alone.
+        t.w.things.push(render.Thing { shape: quad, surface: sheet, matrix: place(v(-2.0, 3.0, 0.0), 2.0, 0.0), cut: math.Vec4 { x: 0.5, y: 0.0, z: 1.0, w: 1.0 }, throws: false, takes: false })
+        // One shows inside of the mask, and the other outside.
+        t.w.masks.push(render.Stencil { matrix: place(v(2.0, 3.0, 0.0), 1.0, 0.0) })
+        t.w.things.push(render.Thing { shape: quad, surface: white, matrix: place(v(2.0, 3.0, 0.0), 2.0, 0.0), tint: red, masked: 1, throws: false, takes: false })
+        t.w.masks.push(render.Stencil { matrix: place(v(6.0, 3.0, 0.0), 1.0, 0.0) })
+        t.w.things.push(render.Thing { shape: quad, surface: white, matrix: place(v(6.0, 3.0, 0.0), 2.0, 0.0), tint: green, masked: 2, throws: false, takes: false })
+        // Three tiles at once.
+        let ones = [render.One { matrix: place(v(i.to_f32() * 2.0, 0.0, 0.0), 1.0, 0.0) } for i in 0..3]
+        let flock = t.r.add_flock(quad, ones)
+        t.w.things.push(render.Thing { shape: quad, surface: white, matrix: place(v(-6.0, 0.0, 0.0), 1.0, 0.0), flock, throws: false, takes: false })
+        // Two sprites in the light of a lamp, with a wall between it and the right one.
+        for x in [-2.0f32, 6.0] { t.w.things.push(render.Thing { shape: quad, surface: white, matrix: place(v(x, -3.0, 0.0), 1.0, 0.0), lit_by: 1, throws: false, takes: false }) }
+        t.w.things.push(render.Thing { shape: quad, surface: white, matrix: place(v(1.5, -3.0, 0.0), 1.0, 0.0), lit_by: 1, throws: false, takes: false })
+        t.w.flats.push(render.FlatLight { beam: .Global, strength: 0.1 })
+        t.w.flats.push(render.FlatLight { matrix: place(v(1.5, -3.0, 0.0), 1.0, 0.0), inner: 5.0, outer: 6.0, dark: 1.0 })
+        let box: Vec<math.Vec2> = [math.Vec2 { x: 3.0, y: -4.0 }, math.Vec2 { x: 3.5, y: -4.0 }, math.Vec2 { x: 3.5, y: -2.0 }, math.Vec2 { x: 3.0, y: -2.0 }]
+        t.w.plan = render.plan_flats(t.w.flats, [render.Wall { a: box[i], b: box[(i + 1) % 4] } for i in 0..4], 1, 1)
+        let _ = t.show(mut card, flat, render.Helpers {}, "flat")
+        let p = t.show(mut card, flat, render.Helpers {}, "flat")
+        assert p.len() > 0
+        let at: Vec<[i32; 3]> = [seen(p, flat, v(q.0, q.1, 0.0)) for q in [(-6.5f32, 3.0f32), (-5.5, 3.0), (-2.5, 3.0), (2.0, 3.0), (2.8, 3.0), (6.0, 3.0), (6.8, 3.0), (-4.0, 0.0), (-3.0, 0.0), (-2.0, -3.0), (6.0, -3.0), (1.5, -3.0)]]
+        assert at[0][0] > 200 && at[0][1] < 30 && at[1][1] > 200 && at[1][0] < 30
+        assert at[2][2] > 200 && at[2][0] < 30
+        assert at[3][0] > 200 && bright(at[4]) < 5 && bright(at[5]) < 5 && at[6][1] > 200
+        assert bright(at[7]) > 200 && bright(at[8]) < 5
+        // Light, the shadow of the wall, and the middle of the lamp.
+        assert bright(at[9]) > 200 && bright(at[10]) < 120 && bright(at[10]) > 20 && bright(at[11]) > 200
         card.close()
     }
 }

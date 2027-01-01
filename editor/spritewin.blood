@@ -1,0 +1,425 @@
+/// The Sprite Editor: cuts a picture into sprites, and sets the pivot and the border of each.
+namespace editor
+
+/// What the mouse is doing: nothing, drawing a new sprite, moving one, pulling its sides (bits: left, right,
+/// top, bottom), moving the pivot, or pulling a line of the border.
+@derive(Copy, Eq, Show) enum Hold { Nothing, New, Move, Sides(u32), Pivot, Border(u32), View }
+
+struct SpriteEdit {
+    /// The picture, and how it is used, with the sprites as they are now.
+    path: str = ""
+    part: scene.Part = scene.Part {}
+    list: Vec<scene.Sprite> = []
+    /// The picture is one single sprite.
+    single: bool = false
+    changed: bool = false
+    chosen: Option<u64> = .None
+    /// Its pixels, for cutting by what shows.
+    w: u32 = 0
+    h: u32 = 0
+    pixels: Vec<u8> = []
+    /// How many points a pixel takes up, and which place of the picture is in the middle. 0 fits it in.
+    zoom: f32 = 0.0
+    x: f32 = 0.0
+    y: f32 = 0.0
+    grab: Hold = .Nothing
+    /// Where the mouse went down, in pixels, and the sprite as it was then.
+    from: math.Vec2 = math.Vec2 { x: 0.0, y: 0.0 }
+    start: scene.Piece = scene.Piece {}
+    /// Earlier and later states, for Undo and Redo.
+    past: Vec<Vec<scene.Sprite>> = []
+    future: Vec<Vec<scene.Sprite>> = []
+    /// What the Slice window asks for: automatic, cell size or cell count.
+    way: u64 = 0
+    size_x: f64 = 32.0
+    size_y: f64 = 32.0
+    count_x: f64 = 4.0
+    count_y: f64 = 4.0
+    offset_x: f64 = 0.0
+    offset_y: f64 = 0.0
+    gap_x: f64 = 0.0
+    gap_y: f64 = 0.0
+    pivot: u64 = 0
+    keep_empty: bool = false
+}
+
+fn SpriteEdit.pick(mut e: SpriteEdit, name: str) { e.chosen = e.list.find_index({ s => s.name == name }) }
+/// Keeps the state before a change.
+priv fn SpriteEdit.keep(mut e: SpriteEdit) { e.past.push(e.list.clone()); if e.past.len() > 100 { let _ = e.past.try_remove(0) }; e.future.clear(); e.changed = true }
+fn SpriteEdit.can_undo(e: SpriteEdit) -> bool { !e.past.is_empty() }
+fn SpriteEdit.can_redo(e: SpriteEdit) -> bool { !e.future.is_empty() }
+fn SpriteEdit.undo(mut e: SpriteEdit) { if (try e.past.pop()).ok() is .Some(x) { e.future.push(std.mem.replace(mut e.list, x)); e.changed = true; e.fix() } }
+fn SpriteEdit.redo(mut e: SpriteEdit) { if (try e.future.pop()).ok() is .Some(x) { e.past.push(std.mem.replace(mut e.list, x)); e.changed = true; e.fix() } }
+priv fn SpriteEdit.fix(mut e: SpriteEdit) { if e.chosen is .Some(i) { if i >= e.list.len() { e.chosen = .None } } }
+
+/// Opens the window for a picture.
+fn App.edit_sprites(mut a: App, path: str) needs { Desk } {
+    if a.sprites.path != path || !a.sprites.changed { a.load_sprite_edit(path) }
+    a.open_win(.SpriteEditor)
+}
+
+fn App.load_sprite_edit(mut a: App, path: str) needs { Desk } {
+    let old = std.mem.replace(mut a.sprites, SpriteEdit {})
+    let same = old.path == path
+    let e = SpriteEdit { path: path.clone(), way: old.way, size_x: old.size_x, size_y: old.size_y, count_x: old.count_x, count_y: old.count_y, pivot: old.pivot, keep_empty: old.keep_empty, zoom: if same { old.zoom } else { 0.0 }, x: if same { old.x } else { 0.0 }, y: if same { old.y } else { 0.0 }, chosen: if same { old.chosen } else { .None } }
+    if !path.is_empty() {
+        if show.read_picture(Desk.read(join(a.work.path, path)) ?? []) is .Some(p) { e.w = p.0; e.h = p.1; e.pixels = p.2.clone() }
+        let problems: Vec<str> = []
+        e.part = a.kinds.make("TextureImporter")
+        let beside = join(a.work.path, "$path${scene.SETTINGS_ENDING}")
+        if Desk.exists(beside) { if (try { let text = read_text(beside)?; a.kinds.load_part("TextureImporter", text, mut problems) catch { x => fail Trouble { why: x.why } } }) is .Ok(p) { e.part = p } }
+        e.single = !a.kinds.is_sheet(e.part)
+        e.list = if e.single { [scene.Sprite { name: stem(base_name(path)), piece: a.kinds.whole_piece(e.part, e.w, e.h) }] } else { a.kinds.sprites(e.part) }
+        if e.single { e.chosen = .Some(0) }
+        e.fix()
+    }
+    a.sprites = e
+}
+
+/// Saves the sprites. Everything that names one with another name now gets the new one.
+fn App.apply_sprites(mut a: App, names: Vec<(str, str)> = []) needs { Desk } {
+    let e = a.sprites
+    let part = e.part.clone()
+    if e.single {
+        if e.list.is_empty() { return }
+        let p = e.list[0].piece
+        let at = scene.PIVOTS.find_index({ x => x.1 == p.pivot_x && x.2 == p.pivot_y })
+        a.kinds.set(mut part, "pivot", .Pick(at ?? scene.PIVOTS.len()))
+        a.kinds.set(mut part, "custom_pivot", .Vector(scene.Four { x: p.pivot_x, y: p.pivot_y, z: 0.0, w: 0.0 }))
+        a.kinds.set(mut part, "border", .Vector(scene.Four { x: p.border[0].to_f64(), y: p.border[1].to_f64(), z: p.border[2].to_f64(), w: p.border[3].to_f64() }))
+    } else { a.kinds.set(mut part, "sprites", .List([scene.Value.Text(s.write()) for s in e.list])) }
+    let path = e.path.clone()
+    if !a.save_import(path, part) { return }
+    for (old, new) in names { if old != new { a.follow_file("$path#$old", "$path#$new") } }
+    a.sprites.part = part
+    a.sprites.changed = false
+}
+
+priv fn count(x: f64) -> u32 { std.f64.clamp(x, 0.0, 16384.0).to_u32() }
+
+/// Cuts a picture into sprites with the settings of the Slice window.
+fn App.slice_sprites(mut a: App) {
+    let e = a.sprites
+    let pieces = if e.way == 0 { scene.cut_islands(e.pixels, e.w, e.h) } else {
+        let offset = (count(e.offset_x), count(e.offset_y))
+        let gap = (count(e.gap_x), count(e.gap_y))
+        let cell = if e.way == 1 { (count(e.size_x), count(e.size_y)) } else {
+            let (cx, cy) = (std.num.max(count(e.count_x), 1), std.num.max(count(e.count_y), 1))
+            let (rx, ry) = (offset.0 + gap.0 * (cx - 1), offset.1 + gap.1 * (cy - 1))
+            (if e.w > rx { (e.w - rx) / cx } else { 0 }, if e.h > ry { (e.h - ry) / cy } else { 0 })
+        }
+        scene.cut_grid(e.pixels, e.w, e.h, cell, offset, gap, e.keep_empty)
+    }
+    let p = scene.PIVOTS[std.num.min(e.pivot, scene.PIVOTS.len() - 1)]
+    let list = scene.named_pieces(stem(base_name(e.path)), [scene.Piece { pivot_x: p.1, pivot_y: p.2, ..x } for x in pieces])
+    a.sprites.keep()
+    a.sprites.list = list
+    a.sprites.chosen = .None
+    a.ui.again = true
+}
+
+fn App.show_sprite_editor(mut a: App) needs { Desk } {
+    let t = a.ui.theme
+    let z = a.text_part()
+    // It follows the Project window as long as nothing would be lost.
+    let chosen = a.chosen_file()
+    let file = scene.file_of(chosen)
+    if asset_kind(file) == "texture" && a.work.files.all.contains(file) && !a.sprites.changed && a.sprites.path != file { a.load_sprite_edit(file) }
+    let root = a.work.path.clone()
+    if !a.sprites.path.is_empty() && !Desk.exists(join(root, a.sprites.path)) { a.load_sprite_edit("") }
+    let has = !a.sprites.path.is_empty() && a.sprites.w > 0
+    let single = a.sprites.single
+
+    a.ui.bar(a.ui.key("sprite bar"), 4.0, 2.0)
+    a.ui.text(if has { base_name(a.sprites.path) } else { "Sprite Editor" }, font: .Strong, color: .Some(t.text_strong))
+    let slice = a.ui.key("slice")
+    if a.ui.button("Slice", face: .Bar, arrow: true, off: !has || single, tip: if has && single { "Set Sprite Mode to Multiple in the Inspector first. Then this picture can hold several sprites." } else { "Cut the whole picture at once" }) { let b = a.ui.button_id("Slice"); a.below(slice, b) }
+    if a.ui.button("Trim", face: .Bar, off: !has || single || a.sprites.chosen.is_none(), tip: "Make the chosen sprite as small as what shows in it") {
+        if a.sprites.chosen is .Some(i) { a.sprites.keep(); a.sprites.list[i].piece = scene.trimmed(a.sprites.pixels, a.sprites.w, a.sprites.list[i].piece) }
+    }
+    a.ui.fill()
+    if has { a.ui.text("${a.sprites.w} x ${a.sprites.h}", color: .Some(t.text_dim)) }
+    if a.ui.button("Revert", face: .Bar, off: !a.sprites.changed, tip: "Back to what is saved") { let p = a.sprites.path.clone(); a.sprites.changed = false; a.load_sprite_edit(p) }
+    if a.ui.button("Apply", face: .Bar, off: !a.sprites.changed, tip: "Save the sprites") { let names = a.sprites.renamed(a.kinds); a.apply_sprites(names) }
+    a.ui.end_bar()
+    a.slice_window(slice)
+    if !has { a.ui.notice("c-sprite", "No picture is chosen", "Choose a picture in the Project window. With Sprite Mode set to Multiple in the Inspector, this window cuts it into sprites."); return }
+    a.sprite_canvas()
+}
+
+/// The names that changed since the last Apply, in the order of the list.
+fn SpriteEdit.renamed(e: SpriteEdit, k: scene.Kinds) -> Vec<(str, str)> {
+    if e.single { return [] }
+    let out: Vec<(str, str)> = []
+    let old = k.sprites(e.part)
+    for s in e.list {
+        // The same place with another name is the same sprite.
+        if old.any({ o => o.name == s.name }) { continue }
+        if old.find_index({ o => o.piece.x == s.piece.x && o.piece.y == s.piece.y && o.piece.w == s.piece.w && o.piece.h == s.piece.h }) is .Some(i) { if !e.list.any({ n => n.name == old[i].name }) { out.push((old[i].name.clone(), s.name.clone())) } }
+    }
+    out
+}
+
+priv fn App.slice_window(mut a: App, id: u64) {
+    if !a.ui.popup(id, gui.Style { dir: .Column, w: .Px(300.0 * a.text_part()), pad: gui.edges(8.0), gap: 3.0 }) { return }
+    let _ = a.ui.prop("Type")
+    let _ = a.ui.choice("slice type", ["Automatic", "Grid By Cell Size", "Grid By Cell Count"], mut a.sprites.way)
+    a.ui.close()
+    if a.sprites.way == 1 { a.two_numbers("Pixel Size", 0) } else if a.sprites.way == 2 { a.two_numbers("Column & Row", 1) }
+    if a.sprites.way > 0 { a.two_numbers("Offset", 2); a.two_numbers("Padding", 3); let _ = a.ui.prop("Keep Empty Rects"); let _ = a.ui.check("keep empty", mut a.sprites.keep_empty); a.ui.close() }
+    let _ = a.ui.prop("Pivot")
+    let _ = a.ui.choice("slice pivot", [p.0.clone() for p in scene.PIVOTS], mut a.sprites.pivot)
+    a.ui.close()
+    if !a.sprites.list.is_empty() { a.ui.help_box("This replaces the ${a.sprites.list.len()} sprites that are there.", .Info) }
+    a.ui.group(w: gui.GROW, pad: gui.Edges { t: 4.0 })
+    a.ui.fill()
+    let go = a.ui.button("Slice now", face: .Main)
+    a.ui.close()
+    a.ui.close()
+    if go { a.slice_sprites(); a.ui.hide_popups() }
+}
+/// Two numbers of the Slice window beside each other.
+priv fn App.two_numbers(mut a: App, label: str, what: u64) {
+    let (x, y) = match what { 0 => (a.sprites.size_x, a.sprites.size_y), 1 => (a.sprites.count_x, a.sprites.count_y), 2 => (a.sprites.offset_x, a.sprites.offset_y), _ => (a.sprites.gap_x, a.sprites.gap_y) }
+    let least = if what < 2 { 1.0 } else { 0.0 }
+    let _ = a.ui.prop(label)
+    let one = a.ui.number("$label x", mut x, letter: "X", low: least, high: 16384.0, step: 1.0)
+    let two = a.ui.number("$label y", mut y, letter: "Y", low: least, high: 16384.0, step: 1.0)
+    a.ui.close()
+    if !one && !two { return }
+    match what { 0 => { a.sprites.size_x = x; a.sprites.size_y = y }, 1 => { a.sprites.count_x = x; a.sprites.count_y = y }, 2 => { a.sprites.offset_x = x; a.sprites.offset_y = y }, _ => { a.sprites.gap_x = x; a.sprites.gap_y = y } }
+}
+
+// The picture with the rectangles.
+
+/// The sprite under a place of the picture, the smallest one first.
+priv fn SpriteEdit.at(e: SpriteEdit, x: f32, y: f32) -> Option<u64> {
+    let best: Option<u64> = .None
+    let size: u32 = 0xffff_ffff
+    for i in 0..e.list.len() {
+        let p = e.list[i].piece
+        if x >= p.x.to_f32() && y >= p.y.to_f32() && x < (p.x + p.w).to_f32() && y < (p.y + p.h).to_f32() && p.w * p.h < size { size = p.w * p.h; best = .Some(i) }
+    }
+    best
+}
+
+/// What a press near the lines of a sprite takes hold of. `near` is how many pixels count as near.
+priv fn hold_of(p: scene.Piece, x: f32, y: f32, near: f32, single: bool) -> Hold {
+    let (l, t, r, b) = (p.x.to_f32(), p.y.to_f32(), (p.x + p.w).to_f32(), (p.y + p.h).to_f32())
+    let (px, py) = (l + p.w.to_f32() * p.pivot_x.to_f32(), b - p.h.to_f32() * p.pivot_y.to_f32())
+    if std.f32.abs(x - px) <= near && std.f32.abs(y - py) <= near { return .Pivot }
+    if x < l - near || y < t - near || x > r + near || y > b + near { return .Nothing }
+    // The lines of the border, where there are some.
+    let (bl, bb, br, bt) = (l + p.border[0].to_f32(), b - p.border[1].to_f32(), r - p.border[2].to_f32(), t + p.border[3].to_f32())
+    if p.border[0] > 0 && std.f32.abs(x - bl) <= near { return .Border(0) }
+    if p.border[1] > 0 && std.f32.abs(y - bb) <= near { return .Border(1) }
+    if p.border[2] > 0 && std.f32.abs(x - br) <= near { return .Border(2) }
+    if p.border[3] > 0 && std.f32.abs(y - bt) <= near { return .Border(3) }
+    if single { return .Nothing }
+    let sides = (if std.f32.abs(x - l) <= near { 1u32 } else if std.f32.abs(x - r) <= near { 2 } else { 0 }) | (if std.f32.abs(y - t) <= near { 4u32 } else if std.f32.abs(y - b) <= near { 8 } else { 0 })
+    if sides > 0 { .Sides(sides) } else { .Move }
+}
+
+/// A sprite after the mouse went from one place of the picture to another, in whole pixels.
+fn pulled(p: scene.Piece, grab: Hold, from: math.Vec2, to: math.Vec2, w: u32, h: u32) -> scene.Piece {
+    let (dx, dy) = (std.f32.round(to.x - from.x).to_i64(), std.f32.round(to.y - from.y).to_i64())
+    let (x, y, pw, ph, wide, high) = (p.x.to_i64(), p.y.to_i64(), p.w.to_i64(), p.h.to_i64(), w.to_i64(), h.to_i64())
+    match grab {
+        .Move => scene.Piece { x: std.num.clamp(x + dx, 0, wide - pw).to_u32(), y: std.num.clamp(y + dy, 0, high - ph).to_u32(), ..p }
+        .Sides(s) => {
+            let (l, t, r, b) = (x, y, x + pw, y + ph)
+            if s & 1 > 0 { l = std.num.clamp(l + dx, 0, r - 1) }
+            if s & 2 > 0 { r = std.num.clamp(r + dx, l + 1, wide) }
+            if s & 4 > 0 { t = std.num.clamp(t + dy, 0, b - 1) }
+            if s & 8 > 0 { b = std.num.clamp(b + dy, t + 1, high) }
+            scene.Piece { x: l.to_u32(), y: t.to_u32(), w: (r - l).to_u32(), h: (b - t).to_u32(), ..p }
+        }
+        .New => {
+            let (x0, x1) = (std.f32.clamp(std.f32.floor(std.f32.min(from.x, to.x)), 0.0, w.to_f32()), std.f32.clamp(std.f32.ceil(std.f32.max(from.x, to.x)), 0.0, w.to_f32()))
+            let (y0, y1) = (std.f32.clamp(std.f32.floor(std.f32.min(from.y, to.y)), 0.0, h.to_f32()), std.f32.clamp(std.f32.ceil(std.f32.max(from.y, to.y)), 0.0, h.to_f32()))
+            scene.Piece { x: x0.to_u32(), y: y0.to_u32(), w: (x1 - x0).to_u32(), h: (y1 - y0).to_u32(), ..p }
+        }
+        .Pivot => {
+            // It snaps to half pixels.
+            let (px, py) = (std.f32.round((to.x - p.x.to_f32()) * 2.0).to_f64() * 0.5, std.f32.round(((p.y + p.h).to_f32() - to.y) * 2.0).to_f64() * 0.5)
+            scene.Piece { pivot_x: scene.tidy(px / std.num.max(p.w, 1).to_f64()), pivot_y: scene.tidy(py / std.num.max(p.h, 1).to_f64()), ..p }
+        }
+        .Border(n) => {
+            let list = p.border
+            let now = list[n.to_u64()].to_i64()
+            let (by, most) = match n { 0 => (dx, pw - list[2].to_i64()), 1 => (-dy, ph - list[3].to_i64()), 2 => (-dx, pw - list[0].to_i64()), _ => (dy, ph - list[1].to_i64()) }
+            list[n.to_u64()] = std.num.clamp(now + by, 0, std.num.max(most, 0)).to_u32()
+            scene.Piece { border: list, ..p }
+        }
+        _ => p
+    }
+}
+
+priv fn App.sprite_canvas(mut a: App) {
+    let t = a.ui.theme
+    let z = a.text_part()
+    let id = a.ui.key("sheet")
+    let r = a.ui.rect(id)
+    let m = a.ui.touch(id)
+    a.ui.open(id, dir: .Stack, w: gui.GROW, h: gui.GROW, solid: true, clip: true, fill: t.inner)
+    a.ui.name(id, "Sheet")
+    let (w, h) = (a.sprites.w.to_f32(), a.sprites.h.to_f32())
+    if a.sprites.zoom <= 0.0 && r.w > 8.0 { a.sprites.zoom = std.f32.clamp(std.f32.min((r.w - 24.0) / w, (r.h - 24.0) / h), 0.02, 64.0); a.sprites.x = w * 0.5; a.sprites.y = h * 0.5 }
+    let (mx, my) = a.ui.mouse()
+    let (mx, my) = (mx - r.x, my - r.y)
+    let free = !a.ui.is_covered()
+    // The wheel zooms around the mouse, and the middle button moves the picture.
+    let turned = a.ui.input.scroll_y
+    if m.over && turned != 0.0 && free {
+        let old = a.sprites.zoom
+        let new = std.f32.clamp(old * std.f32.pow(1.15, std.f32.clamp(turned, -5.0, 5.0)), 0.02, 64.0)
+        a.sprites.x += (mx - r.w * 0.5) * (1.0 / old - 1.0 / new)
+        a.sprites.y += (my - r.h * 0.5) * (1.0 / old - 1.0 / new)
+        a.sprites.zoom = new
+        a.ui.input.scroll_y = 0.0
+        a.ui.again = true
+    }
+    let zoom = std.f32.max(a.sprites.zoom, 0.02)
+    if m.over && a.ui.input.down[2] || m.held && a.sprites.grab == .View { a.sprites.x -= a.ui.input.dx / a.ui.scale / zoom; a.sprites.y -= a.ui.input.dy / a.ui.scale / zoom }
+    let (left, top) = (r.w * 0.5 - a.sprites.x * zoom, r.h * 0.5 - a.sprites.y * zoom)
+    let at = math.Vec2 { x: (mx - left) / zoom, y: (my - top) / zoom }
+    let near = 5.0 / zoom
+
+    // What the left button does.
+    if m.pressed && free {
+        a.sprites.from = at
+        a.sprites.grab = .Nothing
+        if a.ui.input.mods.alt { a.sprites.grab = .View } else {
+            if a.sprites.chosen is .Some(i) { a.sprites.grab = hold_of(a.sprites.list[i].piece, at.x, at.y, near, a.sprites.single) }
+            if a.sprites.grab == .Nothing || a.sprites.grab == .Move {
+                // Another sprite under the mouse comes first.
+                let other = a.sprites.at(at.x, at.y)
+                if !a.sprites.single && other != a.sprites.chosen { a.sprites.chosen = other; a.sprites.grab = if other.is_some() { .Move } else { .New } } else if !a.sprites.single && other.is_none() { a.sprites.grab = .New }
+            }
+            if a.sprites.chosen is .Some(i) { a.sprites.start = a.sprites.list[i].piece }
+        }
+        a.ui.take_keys(id)
+    }
+    if m.dragged && a.sprites.grab != .Nothing && a.sprites.grab != .View {
+        let grab = a.sprites.grab
+        if grab == .New && a.sprites.chosen.is_none() {
+            a.sprites.keep()
+            let p = scene.PIVOTS[std.num.min(a.sprites.pivot, scene.PIVOTS.len() - 1)]
+            a.sprites.start = scene.Piece { pivot_x: p.1, pivot_y: p.2 }
+            a.sprites.list.push(scene.Sprite { name: a.sprites.free_name(), piece: a.sprites.start })
+            a.sprites.chosen = .Some(a.sprites.list.len() - 1)
+        }
+        if a.sprites.chosen is .Some(i) {
+            let new = pulled(a.sprites.start, grab, a.sprites.from, at, a.sprites.w, a.sprites.h)
+            if new != a.sprites.list[i].piece {
+                // The state before the whole movement is kept, not that before each step of it.
+                if grab != .New && a.sprites.list[i].piece == a.sprites.start { a.sprites.keep() }
+                a.sprites.list[i].piece = new
+                a.ui.again = true
+            }
+        }
+    }
+    if a.ui.input.released[0] && a.sprites.grab != .Nothing {
+        if a.sprites.grab == .New { if a.sprites.chosen is .Some(i) { if a.sprites.list[i].piece.w == 0 || a.sprites.list[i].piece.h == 0 { let _ = a.sprites.list.try_remove(i); a.sprites.chosen = .None } } }
+        a.sprites.grab = .Nothing
+    }
+    if a.ui.has_keys(id) && !a.sprites.single && (a.ui.input.take_key(gui.DELETE).is_some() || a.ui.input.take_key(gui.BACKSPACE).is_some()) { a.remove_sprite() }
+
+    // The picture, and the lines around the sprites.
+    let place = gui.Rect { x: left, y: top, w: w * zoom, h: h * zoom }
+    a.ui.draw_checker(place)
+    let path = a.sprites.path.clone()
+    if !a.wanted_sheets.contains(path) { if a.sheets.get_cloned_str(path) is .Some(s) { a.ui.draw_picture(place, s.texture, 0.0, gui.PictureLook { sharp: zoom >= 1.5 }) } else { a.wanted_sheets.push(path) } }
+    for i in 0..a.sprites.list.len() {
+        let p = a.sprites.list[i].piece
+        let on = a.sprites.chosen == .Some(i)
+        a.ui.draw_box(gui.Rect { x: left + p.x.to_f32() * zoom, y: top + p.y.to_f32() * zoom, w: p.w.to_f32() * zoom, h: p.h.to_f32() * zoom }, gui.CLEAR, gui.Edge { border: if on { t.accent } else { gui.fade(gui.WHITE, 0.55) }, width: if on { 1.5 } else { 1.0 } })
+    }
+    if a.sprites.chosen is .Some(i) {
+        let p = a.sprites.list[i].piece
+        let (l, u, wide, high) = (p.x.to_f32(), p.y.to_f32(), p.w.to_f32(), p.h.to_f32())
+        let green = gui.hex(0x5fd35f)
+        let (x0, y0, x1, y1) = (left + l * zoom, top + u * zoom, left + (l + wide) * zoom, top + (u + high) * zoom)
+        if p.border[0] > 0 { let x = x0 + p.border[0].to_f32() * zoom; a.ui.draw_line(x, y0, x, y1, 1.0, green) }
+        if p.border[2] > 0 { let x = x1 - p.border[2].to_f32() * zoom; a.ui.draw_line(x, y0, x, y1, 1.0, green) }
+        if p.border[1] > 0 { let y = y1 - p.border[1].to_f32() * zoom; a.ui.draw_line(x0, y, x1, y, 1.0, green) }
+        if p.border[3] > 0 { let y = y0 + p.border[3].to_f32() * zoom; a.ui.draw_line(x0, y, x1, y, 1.0, green) }
+        if !a.sprites.single { for (x, y) in [(x0, y0), (x1, y0), (x0, y1), (x1, y1)] { a.ui.draw_box(gui.Rect { x: x - 3.0, y: y - 3.0, w: 6.0, h: 6.0 }, t.accent, gui.Edge { radius: 1.0 }) } }
+        let (px, py) = (x0 + wide * p.pivot_x.to_f32() * zoom, y1 - high * p.pivot_y.to_f32() * zoom)
+        a.ui.draw_box(gui.Rect { x: px - 5.0, y: py - 5.0, w: 10.0, h: 10.0 }, gui.fade(t.accent, 0.35), gui.Edge { border: t.accent, width: 2.0, radius: 5.0 })
+    }
+    if m.over && a.sprites.chosen is .Some(i) { a.ui.cursor = match hold_of(a.sprites.list[i].piece, at.x, at.y, near, a.sprites.single) { .Sides(s) => match s { 1 | 2 => .SizeX, 4 | 8 => .SizeY, _ => .Hand }, .Border(n) => if n & 1 == 0 { .SizeX } else { .SizeY }, .Pivot => .Hand, _ => .Arrow } }
+    if a.sprites.chosen.is_some() && r.w > 200.0 { a.sprite_panel(r, z) }
+    a.ui.close()
+}
+
+priv fn SpriteEdit.free_name(e: SpriteEdit) -> str {
+    let base = stem(base_name(e.path))
+    let n: u64 = 0
+    while e.list.any({ s => s.name == "${base}_$n" }) { n += 1 }
+    "${base}_$n"
+}
+priv fn App.remove_sprite(mut a: App) { if a.sprites.chosen is .Some(i) { a.sprites.keep(); let _ = a.sprites.list.try_remove(i); a.sprites.chosen = .None; a.ui.again = true } }
+
+/// The fields of the chosen sprite, in the lower right corner.
+priv fn App.sprite_panel(mut a: App, r: gui.Rect, z: f32) {
+    let t = a.ui.theme
+    let .Some(i) = a.sprites.chosen else { return }
+    let old = a.sprites.list[i].clone()
+    let new = old.clone()
+    let wide = std.f32.min(290.0 * z, r.w - 12.0)
+    let old_label = a.ui.label_width
+    a.ui.label_width = 76.0 * z
+    a.ui.open(a.ui.key("sprite fields"), dir: .Column, solid: true, w: .Px(wide), gap: 2.0, pad: gui.edges(7.0), radius: gui.corners(t.radius), fill: t.popup, border: t.popup_line, float: .Some(gui.Float { on_x: 1.0, on_y: 1.0, at_x: 1.0, at_y: 1.0, dx: -6.0, dy: -6.0 }))
+    a.ui.text("Sprite", font: .Strong)
+    let _ = a.ui.prop("Name")
+    if a.ui.field("sprite name", mut new.name, off: a.sprites.single).changed { new.name = new.name.replace("#", "").replace("\"", "") }
+    a.ui.close()
+    let p = new.piece
+    let (most_x, most_y) = (a.sprites.w.to_f64(), a.sprites.h.to_f64())
+    for row in [0u64, 1, 2, 3] {
+        let (label, tip) = [("Position", "From the top left corner of the picture, in pixels"), ("Size", ""), ("Border L, R", "These pixels keep their size when the sprite is sliced"), ("Border B, T", "")][row].clone()
+        let _ = a.ui.prop(label, tip: tip)
+        let values = match row { 0 => (p.x, p.y), 1 => (p.w, p.h), 2 => (p.border[0], p.border[2]), _ => (p.border[1], p.border[3]) }
+        let (x, y) = (values.0.to_f64(), values.1.to_f64())
+        let fixed = row < 2 && a.sprites.single
+        let (one, two) = match row { 0 => ("X", "Y"), 1 => ("W", "H"), 2 => ("L", "R"), _ => ("B", "T") }
+        let least = if row == 1 { 1.0 } else { 0.0 }
+        let hit = a.ui.number("$label 1", mut x, low: least, high: most_x, step: 1.0, letter: one, off: fixed)
+        if a.ui.number("$label 2", mut y, low: least, high: most_y, step: 1.0, letter: two, off: fixed) { hit = true }
+        a.ui.close()
+        if hit {
+            let (u, v) = (std.f64.max(x, 0.0).to_u32(), std.f64.max(y, 0.0).to_u32())
+            match row {
+                0 => { p.x = std.num.min(u, a.sprites.w - std.num.min(p.w, a.sprites.w)); p.y = std.num.min(v, a.sprites.h - std.num.min(p.h, a.sprites.h)) }
+                1 => { p.w = std.num.min(u, a.sprites.w - p.x); p.h = std.num.min(v, a.sprites.h - p.y) }
+                2 => { p.border[0] = std.num.min(u, p.w); p.border[2] = std.num.min(v, p.w - p.border[0]) }
+                _ => { p.border[1] = std.num.min(u, p.h); p.border[3] = std.num.min(v, p.h - p.border[1]) }
+            }
+        }
+    }
+    let names = [x.0.clone() for x in scene.PIVOTS]
+    names.push("Custom")
+    let at = scene.PIVOTS.find_index({ x => x.1 == p.pivot_x && x.2 == p.pivot_y }) ?? names.len() - 1
+    let _ = a.ui.prop("Pivot")
+    if a.ui.choice("pivot", names, mut at) && at < scene.PIVOTS.len() { p.pivot_x = scene.PIVOTS[at].1; p.pivot_y = scene.PIVOTS[at].2 }
+    a.ui.close()
+    let _ = a.ui.prop("Custom Pivot")
+    let _ = a.ui.number("pivot x", mut p.pivot_x, letter: "X")
+    let _ = a.ui.number("pivot y", mut p.pivot_y, letter: "Y")
+    a.ui.close()
+    if !a.sprites.single { a.ui.group(w: gui.GROW, pad: gui.Edges { t: 3.0 }); a.ui.fill(); if a.ui.button("Delete Sprite") { a.remove_sprite() }; a.ui.close() }
+    a.ui.close()
+    a.ui.label_width = old_label
+    new.piece = p
+    if new != old && a.sprites.chosen == .Some(i) {
+        // While a name is typed, one step for the whole word is enough.
+        if !(new.piece == old.piece && a.sprites.past.len() > 0 && a.sprites.changed) { a.sprites.keep() }
+        a.sprites.list[i] = new
+        a.sprites.changed = true
+        a.ui.again = true
+    }
+}
+
+/// The Sprite Editor has the keyboard, so Undo means its sprites.
+fn App.edits_sprites(a: App) -> bool { a.focused == .Some(Tab { win: .SpriteEditor }) && !a.sprites.path.is_empty() }

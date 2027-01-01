@@ -1,0 +1,142 @@
+/// The outlines of 2D colliders and of tiles that lie side by side.
+namespace scene
+
+/// How finely a round side becomes straight ones.
+priv const ROUND: u64 = 24
+
+/// The shapes that a 2D collider covers, as points around each, seen from the object. Nothing for other components.
+pub fn flat_outlines(k: Kinds, p: Part) -> Vec<Vec<math.DVec2>> {
+    let name = k.of(p).name
+    if name != "BoxCollider2D" && name != "CircleCollider2D" && name != "CapsuleCollider2D" && name != "PolygonCollider2D" { return [] }
+    let o = k.vector(p, "offset")
+    match name {
+        "BoxCollider2D" => {
+            let (s, r) = (k.vector(p, "size"), k.number(p, "edge_radius"))
+            let (a, b) = (std.f64.abs(s.x) * 0.5, std.f64.abs(s.y) * 0.5)
+            if r <= 0.0 { return [[math.DVec2 { x: o.x - a, y: o.y - b }, math.DVec2 { x: o.x + a, y: o.y - b }, math.DVec2 { x: o.x + a, y: o.y + b }, math.DVec2 { x: o.x - a, y: o.y + b }]] }
+            [rounded(o, a, b, r)]
+        }
+        "CircleCollider2D" => [rounded(o, 0.0, 0.0, k.number(p, "radius"))]
+        "CapsuleCollider2D" => {
+            let s = k.vector(p, "size")
+            let (a, b) = (std.f64.abs(s.x) * 0.5, std.f64.abs(s.y) * 0.5)
+            // A rod that is shorter than it is wide is a circle.
+            if k.picked(p, "direction") == "Vertical" { [rounded(o, 0.0, std.f64.max(b - a, 0.0), a)] } else { [rounded(o, std.f64.max(a - b, 0.0), 0.0, b)] }
+        }
+        _ => [[math.DVec2 { x: q.x + o.x, y: q.y + o.y } for q in k.points(p, "points")]]
+    }
+}
+
+/// A rectangle with round corners around it. Without a size it is a circle.
+priv fn rounded(o: Four, a: f64, b: f64, r: f64) -> Vec<math.DVec2> {
+    let out: Vec<math.DVec2> = []
+    for i in 0..ROUND {
+        // Every quarter starts and ends with a full corner.
+        let quarter = i / (ROUND / 4)
+        let (sine, cosine) = std.f64.sin_cos((quarter.to_f64() + (i % (ROUND / 4)).to_f64() / (ROUND / 4 - 1).to_f64()) * std.f64.PI * 0.5)
+        let (x, y) = match quarter { 0 => (a, b), 1 => (-a, b), 2 => (-a, -b), _ => (a, -b) }
+        let p = math.DVec2 { x: o.x + x + cosine * r, y: o.y + y + sine * r }
+        if out.is_empty() || out[out.len() - 1].distance(p) > 0.000001 { out.push(p) }
+    }
+    while out.len() > 1 && out[out.len() - 1].distance(out[0]) <= 0.000001 { out.truncate(out.len() - 1) }
+    out
+}
+
+/// Joins cells that lie side by side to shapes, and returns the points around them: to the left around
+/// what is solid, and to the right around holes. Corners in the middle of a straight side are left out.
+pub fn cell_outlines(l: Lattice, solid: Map<(i32, i32), bool>) -> Vec<Vec<math.DVec2>> {
+    // Every side of a cell that no other cell shares, by the point where it starts.
+    let next: Map<(i64, i64), Vec<(i64, i64)>> = Map.new()
+    let keys = solid.keys_view().to_vec()
+    keys.sort()
+    let order: Vec<(i64, i64)> = []
+    for (x, y) in keys {
+        let p = [grain(q) for q in l.outline(x, y)]
+        for i in 0..p.len() {
+            let (a, b) = (p[i], p[(i + 1) % p.len()])
+            // The neighbor has the same side the other way around.
+            let back = next.get_cloned(b) ?? []
+            if back.find_index({ q => q == a }) is .Some(n) { let _ = back.try_remove(n); next.insert(b, back); continue }
+            let list = next.get_cloned(a) ?? []
+            list.push(b)
+            next.insert(a, list)
+            order.push(a)
+        }
+    }
+    let out: Vec<Vec<math.DVec2>> = []
+    for start in order {
+        while (next.get_cloned(start) ?? []).len() > 0 {
+            let path: Vec<(i64, i64)> = []
+            let (at, came) = (start, Option<(i64, i64)>.None)
+            while true {
+                let list = next.get_cloned(at) ?? []
+                if list.is_empty() { break }
+                // Where two shapes touch at a corner, the way turns left, so that they stay apart.
+                let best: u64 = 0
+                if list.len() > 1 { if came is .Some(c) { for i in 1..list.len() { if left_turn(c, at, list[i]) > left_turn(c, at, list[best]) { best = i } } } }
+                let to = list[best]
+                let _ = list.try_remove(best)
+                next.insert(at, list)
+                path.push(at)
+                came = .Some(at)
+                at = to
+                if at == start { break }
+            }
+            let n = path.len()
+            let points: Vec<math.DVec2> = []
+            for i in 0..n { if !straight(path[(i + n - 1) % n], path[i], path[(i + 1) % n]) { points.push(math.DVec2 { x: path[i].0.to_f64() / GRAINS, y: path[i].1.to_f64() / GRAINS }) } }
+            if points.len() > 2 { out.push(points) }
+        }
+    }
+    out
+}
+
+/// Places are compared as whole numbers, so that small errors do not tear shapes apart.
+priv const GRAINS: f64 = 10_000.0
+priv fn grain(p: math.DVec2) -> (i64, i64) { (std.f64.round(p.x * GRAINS).to_i64(), std.f64.round(p.y * GRAINS).to_i64()) }
+priv fn straight(a: (i64, i64), b: (i64, i64), c: (i64, i64)) -> bool {
+    let (x, y, u, v) = ((b.0 - a.0).to_f64(), (b.1 - a.1).to_f64(), (c.0 - b.0).to_f64(), (c.1 - b.1).to_f64())
+    std.f64.abs(x * v - y * u) <= 2.0 * (std.f64.abs(x) + std.f64.abs(y) + std.f64.abs(u) + std.f64.abs(v)) && x * u + y * v > 0.0
+}
+/// How much the way turns to the left at `b`: -2 to 2.
+priv fn left_turn(a: (i64, i64), b: (i64, i64), c: (i64, i64)) -> f64 {
+    let (x, y, u, v) = ((b.0 - a.0).to_f64(), (b.1 - a.1).to_f64(), (c.0 - b.0).to_f64(), (c.1 - b.1).to_f64())
+    let long = std.f64.sqrt((x * x + y * y) * (u * u + v * v))
+    if long == 0.0 { return 0.0 }
+    let (side, ahead) = ((x * v - y * u) / long, (x * u + y * v) / long)
+    if side >= 0.0 { 1.0 - ahead } else { ahead - 1.0 }
+}
+
+/// Finds the outline of what is not see-through in a part of a picture: the largest shape in it, with
+/// few corners, in pixels from the lower left corner of the part.
+pub fn trace(pixels: Vec<u8>, wide: u32, piece: Piece, least: u8 = 32) -> Vec<math.DVec2> {
+    let solid: Map<(i32, i32), bool> = Map.new()
+    for y in 0..piece.h { for x in 0..piece.w { let at = (((piece.y + y) * wide + piece.x + x) * 4 + 3).to_u64(); if at < pixels.len() && pixels[at] >= least { solid.insert((x.to_i32(), (piece.h - 1 - y).to_i32()), true) } } }
+    let (best, size): (Vec<math.DVec2>, f64) = ([], 0.0)
+    for p in cell_outlines(Lattice {}, solid) {
+        let sum = 0.0
+        for i in 0..p.len() { let (a, b) = (p[i], p[(i + 1) % p.len()]); sum += a.x * b.y - a.y * b.x }
+        if sum > size { size = sum; best = p.clone() }
+    }
+    if best.len() < 5 { return best }
+    // The steps of slanted edges become straight lines, as long as they are no further away than this.
+    let off = std.f64.max(1.0, std.f64.max(piece.w.to_f64(), piece.h.to_f64()) * 0.02)
+    // Cut in two at the points that are farthest apart.
+    let (from, to, far) = (0u64, 0u64, 0.0f64)
+    for i in 0..best.len() { let d = best[i].distance(best[0]); if d > far { far = d; to = i } }
+    let out: Vec<math.DVec2> = []
+    thin_out(best, from, to, off, mut out)
+    let back = [best[i % best.len()] for i in to..best.len() + 1]
+    thin_out(back, 0, back.len() - 1, off, mut out)
+    out
+}
+/// Adds the first point, and those between that matter. The last one is left to the next part.
+priv fn thin_out(p: Vec<math.DVec2>, from: u64, to: u64, off: f64, mut out: Vec<math.DVec2>) {
+    let (at, far) = (from, 0.0f64)
+    let u = p[to].sub(p[from])
+    let long = std.f64.max(u.length(), 0.000001)
+    for i in from + 1..to { let m = p[i].sub(p[from]); let d = std.f64.abs(u.x * m.y - u.y * m.x) / long; if d > far { far = d; at = i } }
+    if far <= off { out.push(p[from]); return }
+    thin_out(p, from, at, off, mut out)
+    thin_out(p, at, to, off, mut out)
+}

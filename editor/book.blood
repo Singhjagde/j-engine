@@ -120,6 +120,10 @@ icon_size | range 12 64 | 30 | How large the signs of cameras and lights are, in
 pub const PROJECT_SETTINGS: str = r#"
 # Audio | | c-audio | Sounds play from stage 6 on.
 
+# Graphics | | image | How pictures that let light through are drawn over each other.
+transparency_sort_mode | pick Default, Custom Axis | Default | Sprites with the same sorting layer and order are drawn from far to near. Default measures from the camera.
+transparency_sort_axis | three | [0, 1, 0] | Measures along this way instead. [0, 1, 0] draws what stands lower on the screen in front, for games that are seen from above. | transparency_sort_mode Custom Axis
+
 # Input Manager | | keyboard | Names for keys and for the buttons and sticks of a gamepad, which scripts ask for: g.get_axis("Horizontal"), g.get_button_down("Jump").
 axes | list text | ["Horizontal, left, right, a, d, 3, , left x", "Vertical, down, up, s, w, 3, , left y", "Fire1, , left ctrl, , mouse 0, 1000, joystick button 2", "Fire2, , left alt, , mouse 1, 1000, joystick button 1", "Fire3, , left shift, , mouse 2, 1000, joystick button 3", "Jump, , space, , , 1000, joystick button 0", "Submit, , return, , space, 1000, joystick button 0", "Cancel, , escape, , , 1000, joystick button 1"] | For each name: negative button, positive button, two more for the same, speed, button of a gamepad, its stick.
 
@@ -148,6 +152,7 @@ order | list text | [] | Names of scripts with their numbers, such as "Spawner -
 
 # Tags and Layers | | tag | Names to find objects by, and groups that cameras, lights and physics can leave out.
 tags | list text | []
+sorting_layers | list text | ["Default"]
 layers | list text | ["Default", "TransparentFX", "Ignore Raycast", "", "Water", "UI"]
 
 # Time | | clock | How time passes in the game.
@@ -165,6 +170,19 @@ pub fn layers_of(project: Book) -> Vec<str> {
     while out.len() < 32 { out.push("") }
     out.truncate(32)
     out
+}
+/// The sorting layers, those in front last. There are at most 32, and Default is always one of them.
+pub fn sorting_of(project: Book) -> Vec<str> {
+    let out: Vec<str> = []
+    for n in project.list("Tags and Layers", "sorting_layers") { if !n.is_empty() && !out.contains(n) && out.len() < 32 { out.push(n.clone()) } }
+    if !out.contains("Default") { out.truncate(31); let all: Vec<str> = ["Default"]; for n in out { all.push(n.clone()) }; out = all }
+    out
+}
+/// The way along which sprites with the same order are sorted, when it is not the one from the camera.
+pub fn sort_axis(project: Book) -> Option<math.DVec3> {
+    if project.picked("Graphics", "transparency_sort_mode") != "Custom Axis" { return .None }
+    let v = project.vector("Graphics", "transparency_sort_axis").vec3().normalize_or_zero()
+    if v == math.DVec3.ZERO { .None } else { .Some(v) }
 }
 /// The tags that every project has, and its own.
 pub fn tags_of(project: Book) -> Vec<str> {

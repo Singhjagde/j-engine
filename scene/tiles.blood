@@ -1,0 +1,347 @@
+/// The cells of tilemaps: which tile is where, and how that is written in a file.
+///
+/// Every row with tiles is one text, such as `0 -3: 1*4 . 2^1`: the row, the first column, and then a
+/// number for each tile, with `.` for a gap and `*4` for four of the same. `^1` to `^7` turn and mirror.
+namespace scene
+
+/// What is in a cell: the number of a tile from 1, or 0 for nothing, and how it lies. `turn` counts
+/// quarters to the left, and 4 more mirror it from left to right first.
+@derive(Copy, Eq, Show) pub struct Cell { tile: u32 = 0, turn: u32 = 0 }
+
+@derive(Eq) priv struct Row { from: i32 = 0, cells: Vec<Cell> = [] }
+
+@derive(Eq) pub struct Cells { rows: Map<i32, Row> = Map.new() }
+
+/// The most that a row or a column may be away from the middle.
+pub const FAR_CELL: i32 = 100_000
+priv fn near_enough(n: i32) -> bool { n >= -FAR_CELL && n <= FAR_CELL }
+
+pub fn Cells.at(c: Cells, x: i32, y: i32) -> Cell {
+    let .Some(r) = c.rows.get_view(y) else { return Cell {} }
+    if x < r.from || (x - r.from).to_u64() >= r.cells.len() { Cell {} } else { r.cells[(x - r.from).to_u64()] }
+}
+
+pub fn Cells.set(mut c: Cells, x: i32, y: i32, cell: Cell) {
+    if !near_enough(x) || !near_enough(y) { return }
+    let r = c.rows.shift_remove(y) ?? Row {}
+    if cell.tile == 0 {
+        if x >= r.from && (x - r.from).to_u64() < r.cells.len() { r.cells[(x - r.from).to_u64()] = Cell {} }
+    } else {
+        if r.cells.is_empty() { r.from = x }
+        if x < r.from { let more: Vec<Cell> = [Cell {} for _ in x..r.from]; for y in r.cells { more.push(y) }; r.cells = more; r.from = x }
+        while (x - r.from).to_u64() >= r.cells.len() { r.cells.push(Cell {}) }
+        r.cells[(x - r.from).to_u64()] = cell
+    }
+    // Nothing at the ends, and no row without tiles.
+    while r.cells.len() > 0 && r.cells[r.cells.len() - 1].tile == 0 { r.cells.truncate(r.cells.len() - 1) }
+    let empty: u64 = 0
+    while empty < r.cells.len() && r.cells[empty].tile == 0 { empty += 1 }
+    if empty > 0 { r.cells = [r.cells[i] for i in empty..r.cells.len()]; r.from += empty.to_i32() }
+    if !r.cells.is_empty() { c.rows.insert(y, r) }
+}
+
+pub fn Cells.is_empty(c: Cells) -> bool { c.rows.len() == 0 }
+
+/// The columns and rows that hold something, as left, bottom, right and top. The last two are one further.
+pub fn Cells.bounds(c: Cells) -> Option<(i32, i32, i32, i32)> {
+    let out: Option<(i32, i32, i32, i32)> = .None
+    for (y, r) in c.rows.entries() {
+        let end = r.from + r.cells.len().to_i32()
+        out = if out is .Some(b) { .Some((std.num.min(b.0, r.from), std.num.min(b.1, y), std.num.max(b.2, end), std.num.max(b.3, y + 1))) } else { .Some((r.from, y, end, y + 1)) }
+    }
+    out
+}
+
+/// Every cell with a tile: its column and row and what is in it, row after row from below.
+pub fn Cells.all(c: Cells) -> Vec<(i32, i32, Cell)> {
+    let rows = c.rows.keys_view().to_vec()
+    rows.sort()
+    let out: Vec<(i32, i32, Cell)> = []
+    for y in rows { if c.rows.get_view(y) is .Some(r) { for i in 0..r.cells.len() { if r.cells[i].tile > 0 { out.push((r.from + i.to_i32(), y, r.cells[i])) } } } }
+    out
+}
+
+pub fn Cells.write(c: Cells) -> Vec<str> {
+    let rows = c.rows.keys_view().to_vec()
+    rows.sort()
+    let out: Vec<str> = []
+    for y in rows {
+        let .Some(r) = c.rows.get_view(y) else { continue }
+        let text = "$y ${r.from}:"
+        let i: u64 = 0
+        while i < r.cells.len() {
+            let x = r.cells[i]
+            let n: u64 = 1
+            while i + n < r.cells.len() && r.cells[i + n] == x { n += 1 }
+            text.push(if x.tile == 0 { " ." } else if x.turn == 0 { " ${x.tile}" } else { " ${x.tile}^${x.turn}" })
+            if n > 1 { text.push("*$n") }
+            i += n
+        }
+        out.push(text)
+    }
+    out
+}
+
+priv fn words_of(text: str) -> Vec<str> { [w.clone() for w in text.split(" ") if !w.is_empty()] }
+
+/// Reads such rows. What makes no sense is left out.
+pub fn read_cells(rows: Vec<str>) -> Cells {
+    let c = Cells {}
+    for text in rows {
+        let .Ok(colon) = try text.find(":") else { continue }
+        let head: Vec<str> = words_of(text[0..colon].clone())
+        if head.len() != 2 { continue }
+        let y = (std.num.parse_i64(head[0]) ?? continue).to_i32()
+        let from = (std.num.parse_i64(head[1]) ?? continue).to_i32()
+        if !near_enough(y) || !near_enough(from) { continue }
+        let (r, line) = (Row { from }, text[colon + 1..text.len()].clone())
+        for word in line.split(" ") {
+            if word.is_empty() { continue }
+            let (one, many) = (word.clone(), 1u64)
+            if (try word.find("*")) is .Ok(i) { one = word[0..i].clone(); many = std.num.min(std.num.parse_u64(word[i + 1..word.len()]) ?? 0, 200_000) }
+            let cell = Cell {}
+            if one != "." {
+                let turn: u32 = 0
+                if (try one.find("^")) is .Ok(i) { turn = (std.num.parse_u64(one[i + 1..one.len()]) ?? 0).to_u32() & 7; one = one[0..i].clone() }
+                cell = Cell { tile: std.num.min(std.num.parse_u64(one) ?? 0, 1_000_000).to_u32(), turn }
+            }
+            if r.cells.len() + many > 200_000 { break }
+            for _ in 0..many { r.cells.push(cell) }
+        }
+        if r.cells.is_empty() { continue }
+        let end = r.from + r.cells.len().to_i32() - 1
+        c.rows.insert(y, r)
+        // Puts the ends right.
+        c.set(end, y, c.at(end, y))
+    }
+    c
+}
+
+/// How the cells of a grid lie.
+@derive(Copy, Eq, Show) pub enum Layout { Rectangle, Hexagon, Isometric }
+
+/// The Grid of a tilemap: the form, the size and the distance of its cells.
+@derive(Copy, Eq)
+pub struct Lattice {
+    layout: Layout = .Rectangle
+    size: math.DVec3 = math.DVec3 { x: 1.0, y: 1.0, z: 0.0 }
+    gap: math.DVec3 = math.DVec3 { x: 0.0, y: 0.0, z: 0.0 }
+    /// The cells lie on the floor.
+    flat: bool = false
+}
+
+pub fn Kinds.lattice(k: Kinds, grid: Part) -> Lattice {
+    Lattice {
+        layout: match k.picked(grid, "cell_layout") { "Hexagon" => .Hexagon, "Isometric" => .Isometric, _ => .Rectangle }
+        size: k.vector(grid, "cell_size").vec3(), gap: k.vector(grid, "cell_gap").vec3(), flat: k.of(grid).name == "Grid" && k.picked(grid, "cell_swizzle") == "XZY"
+    }
+}
+
+/// The lower left corner of a cell, or the lower one of a diamond, seen from the grid. `x` and `y` may
+/// lie in between.
+pub fn Lattice.corner(l: Lattice, x: f64, y: f64) -> math.DVec2 {
+    let (w, h) = (l.size.x + l.gap.x, l.size.y + l.gap.y)
+    match l.layout {
+        .Rectangle => math.DVec2 { x: x * w, y: y * h }
+        // Every other row is half a cell to the right, and rows are three quarters of a cell apart.
+        .Hexagon => { let row = std.f64.floor(y); math.DVec2 { x: (x + if row - std.f64.floor(row / 2.0) * 2.0 == 1.0 { 0.5 } else { 0.0 }) * w, y: y * h * 0.75 } }
+        .Isometric => math.DVec2 { x: (x - y) * w * 0.5, y: (x + y) * h * 0.5 }
+    }
+}
+
+/// The middle of a cell.
+pub fn Lattice.middle(l: Lattice, x: i32, y: i32) -> math.DVec2 {
+    let c = l.corner(x.to_f64(), y.to_f64())
+    match l.layout { .Isometric => math.DVec2 { x: c.x, y: c.y + l.size.y * 0.5 }, .Hexagon => math.DVec2 { x: c.x, y: c.y }, .Rectangle => math.DVec2 { x: c.x + l.size.x * 0.5, y: c.y + l.size.y * 0.5 } }
+}
+
+/// Where the pivot of a tile stands. `anchor` is a place in the cell from 0 to 1.
+pub fn Lattice.anchor(l: Lattice, x: i32, y: i32, anchor: scene.Four) -> math.DVec2 {
+    let m = l.middle(x, y)
+    let (u, v) = (anchor.x - 0.5, anchor.y - 0.5)
+    match l.layout { .Isometric => math.DVec2 { x: m.x + (u - v) * l.size.x * 0.5, y: m.y + (u + v) * l.size.y * 0.5 }, _ => math.DVec2 { x: m.x + u * l.size.x, y: m.y + v * l.size.y } }
+}
+
+priv fn whole(x: f64) -> i32 { std.f64.clamp(std.f64.floor(x), -1000000.0, 1000000.0).to_i32() }
+
+/// The cell at a place of the grid.
+pub fn Lattice.cell(l: Lattice, p: math.DVec2) -> (i32, i32) {
+    let (w, h) = (std.f64.max(std.f64.abs(l.size.x + l.gap.x), 0.000001), std.f64.max(std.f64.abs(l.size.y + l.gap.y), 0.000001))
+    match l.layout {
+        .Rectangle => (whole(p.x / w), whole(p.y / h))
+        .Isometric => (whole(p.x / w + p.y / h), whole(p.y / h - p.x / w))
+        .Hexagon => {
+            // The nearest middle is the right one, and it is one of these.
+            let y = whole(p.y / (h * 0.75) + 0.5)
+            let (best, far) = ((0i32, 0i32), 1.0e300f64)
+            for row in y - 1..y + 2 {
+                let x = whole(p.x / w + 0.5)
+                for column in x - 1..x + 2 {
+                    let m = l.middle(column, row)
+                    // Measured as if the cell were as high as a hexagon with equal sides.
+                    let d = math.DVec2 { x: (p.x - m.x) / w, y: (p.y - m.y) / h * 1.154_700_538 }.length_sq()
+                    if d < far { far = d; best = (column, row) }
+                }
+            }
+            best
+        }
+    }
+}
+
+/// The corners of a cell, one after the other to the left around it.
+pub fn Lattice.outline(l: Lattice, x: i32, y: i32) -> Vec<math.DVec2> {
+    let m = l.middle(x, y)
+    let (a, b) = (l.size.x * 0.5, l.size.y * 0.5)
+    let sides: Vec<(f64, f64)> = match l.layout {
+        .Rectangle => [(-1.0, -1.0), (1.0, -1.0), (1.0, 1.0), (-1.0, 1.0)]
+        .Isometric => [(0.0, -1.0), (1.0, 0.0), (0.0, 1.0), (-1.0, 0.0)]
+        .Hexagon => [(0.0, -1.0), (1.0, -0.5), (1.0, 0.5), (0.0, 1.0), (-1.0, 0.5), (-1.0, -0.5)]
+    }
+    [math.DVec2 { x: m.x + s.0 * a, y: m.y + s.1 * b } for s in sides]
+}
+
+/// The eight cells around one, from the top left to the bottom right. Hexagons have only six, and the two others are `None`.
+pub fn Lattice.around(l: Lattice, x: i32, y: i32) -> Vec<Option<(i32, i32)>> {
+    if l.layout != .Hexagon { return [.Some((x - 1, y + 1)), .Some((x, y + 1)), .Some((x + 1, y + 1)), .Some((x - 1, y)), .Some((x + 1, y)), .Some((x - 1, y - 1)), .Some((x, y - 1)), .Some((x + 1, y - 1))] }
+    let odd = if y & 1 == 1 { 1 } else { 0 }
+    [.Some((x - 1 + odd, y + 1)), .None, .Some((x + odd, y + 1)), .Some((x - 1, y)), .Some((x + 1, y)), .Some((x - 1 + odd, y - 1)), .None, .Some((x + odd, y - 1))]
+}
+
+/// What a rule tile says about one place: the place in `rule_sprites`, how the picture is turned and
+/// mirrored, and what others bump into.
+@derive(Copy, Eq, Show) pub struct Ruled { rule: Option<u64>, turn: u32 = 0, collider: u64 = 1 }
+
+priv fn fits(signs: Vec<u8>, same: [bool; 8], order: [u64; 8]) -> bool { for n in 0..8 { let s = signs[n]; let there = same[order[n]]; if s == '#' && !there || s == 'x' && there { return false } }; true }
+
+/// Finds the first rule that fits. `same` tells for each of the eight places around whether the same tile is there.
+pub fn rule_for(rules: Vec<str>, same: [bool; 8], start: u64) -> Ruled {
+    for i in 0..rules.len() {
+        let words: Vec<str> = words_of(rules[i])
+        if words.is_empty() { continue }
+        let signs: Vec<u8> = [words[0].byte(n) for n in 0..words[0].len()]
+        while signs.len() < 8 { signs.push('.') }
+        let collider = if words.contains("none") { 0u64 } else if words.contains("grid") { 2u64 } else { 1u64 }
+        if fits(signs, same, [0, 1, 2, 3, 4, 5, 6, 7]) { return Ruled { rule: .Some(i), collider } }
+        // Each list tells where a sign looks when the picture is turned to the left or mirrored.
+        if words.contains("turned") {
+            if fits(signs, same, [5, 3, 0, 6, 1, 7, 4, 2]) { return Ruled { rule: .Some(i), turn: 1, collider } }
+            if fits(signs, same, [7, 6, 5, 4, 3, 2, 1, 0]) { return Ruled { rule: .Some(i), turn: 2, collider } }
+            if fits(signs, same, [2, 4, 7, 1, 6, 0, 3, 5]) { return Ruled { rule: .Some(i), turn: 3, collider } }
+        }
+        let (x, y) = (words.contains("x") && words.contains("mirror") || rules[i].contains("mirror x"), rules[i].contains("mirror y"))
+        if x && fits(signs, same, [2, 1, 0, 4, 3, 7, 6, 5]) { return Ruled { rule: .Some(i), turn: 4, collider } }
+        if y && fits(signs, same, [5, 6, 7, 3, 4, 0, 1, 2]) { return Ruled { rule: .Some(i), turn: 6, collider } }
+    }
+    Ruled { rule: .None, collider: start }
+}
+
+/// What `turn` does with a picture, as the way that its right side and its upper side point.
+pub fn turned_sides(turn: u32) -> (math.DVec2, math.DVec2) {
+    let s = if turn & 4 > 0 { -1.0 } else { 1.0 }
+    let (c, n) = match turn & 3 { 0 => (1.0f64, 0.0f64), 1 => (0.0f64, 1.0f64), 2 => (-1.0f64, 0.0f64), _ => (0.0f64, -1.0f64) }
+    (math.DVec2 { x: c * s, y: n * s }, math.DVec2 { x: -n, y: c })
+}
+
+/// What a tile shows and does, from its file: a plain one, one with moving pictures, or one that
+/// chooses by what is beside it.
+@derive(Eq, Show)
+pub struct TileLook {
+    /// For a plain tile its picture, for a moving one all pictures, and for a rule tile one for each rule.
+    sprites: Vec<str> = []
+    color: Four = Four { x: 1.0, y: 1.0, z: 1.0, w: 1.0 }
+    /// 0 for nothing that others bump into, 1 for the outline of the picture, 2 for the whole cell.
+    collider: u64 = 1
+    /// Pictures in a second, for those that move.
+    slow: f64 = 0.0
+    fast: f64 = 0.0
+    rules: Vec<str> = []
+    /// The picture when no rule fits.
+    start: str = ""
+    ruled: bool = false
+}
+
+pub fn Kinds.tile_look(k: Kinds, p: Part) -> Option<TileLook> {
+    match k.of(p).name {
+        "Tile" => .Some(TileLook { sprites: [k.text(p, "sprite")], color: k.vector(p, "color"), collider: pick_of(k, p, "collider_type") })
+        "AnimatedTile" => .Some(TileLook { sprites: k.assets(p, "animated_sprites"), collider: pick_of(k, p, "collider_type"), slow: k.number(p, "minimum_speed"), fast: k.number(p, "maximum_speed") })
+        "RuleTile" => .Some(TileLook { sprites: k.assets(p, "rule_sprites"), collider: pick_of(k, p, "default_collider"), rules: k.texts(p, "rules"), start: k.text(p, "default_sprite"), ruled: true })
+        _ => .None
+    }
+}
+priv fn pick_of(k: Kinds, p: Part, key: str) -> u64 { if p.values[k.field(p, key)] is .Pick(n) { n } else { 0 } }
+
+/// A tile in its cell, after the rules are applied.
+@derive(Copy, Eq, Show) pub struct Laid { x: i32, y: i32, tile: u32, turn: u32, collider: u64, sprite: Option<u64> }
+
+/// Which picture shows in every cell. Tiles whose files are missing show nothing.
+pub fn lay_tiles(cells: Cells, looks: Vec<Option<TileLook>>, l: Lattice) -> Vec<Laid> {
+    let out: Vec<Laid> = []
+    for (x, y, c) in cells.all() {
+        let i = c.tile.to_u64() - 1
+        if i >= looks.len() { continue }
+        if looks[i] is .Some(look) {
+            if look.ruled {
+                let same: [bool; 8] = [false, false, false, false, false, false, false, false]
+                let near = l.around(x, y)
+                for n in 0..8 { if near[n] is .Some(p) { same[n] = cells.at(p.0, p.1).tile == c.tile } }
+                let r = rule_for(look.rules, same, look.collider)
+                out.push(Laid { x, y, tile: c.tile, turn: r.turn, collider: r.collider, sprite: if r.rule is .Some(n) && n < look.sprites.len() { r.rule } else { .None } })
+            } else { out.push(Laid { x, y, tile: c.tile, turn: c.turn, collider: look.collider, sprite: if look.sprites.is_empty() { .None } else { .Some(0) } }) }
+        }
+    }
+    out
+}
+
+/// The path of the picture that a tile shows. `frame` counts through the pictures of one that moves.
+pub fn TileLook.picture(l: TileLook, t: Laid, frame: u64) -> str {
+    let .Some(i) = t.sprite else { return l.start.clone() }
+    if l.fast > 0.0 { l.sprites[frame % l.sprites.len()].clone() } else { l.sprites[std.num.min(i, l.sprites.len() - 1)].clone() }
+}
+
+/// How many pictures in a second a moving tile shows. Every cell has its own speed.
+pub fn TileLook.speed(l: TileLook, x: i32, y: i32) -> f64 {
+    if l.fast <= l.slow { return l.slow }
+    let n = std.u32.wrapping_mul(std.i32.cast_unsigned(x) ^ std.u32.wrapping_mul(std.i32.cast_unsigned(y), 0x9e37_79b9), 0x85eb_ca6b)
+    l.slow + (l.fast - l.slow) * ((n >> 8) & 1023).to_f64() / 1023.0
+}
+
+/// The shapes that others bump into. `outlines` holds the outline of every picture, in meters from its
+/// pivot. Cells that are full join with their neighbors.
+pub fn tile_outlines(laid: Vec<Laid>, looks: Vec<Option<TileLook>>, l: Lattice, anchor: Four, outlines: Map<str, Vec<math.DVec2>>) -> Vec<Vec<math.DVec2>> {
+    let solid: Map<(i32, i32), bool> = Map.new()
+    let out: Vec<Vec<math.DVec2>> = []
+    for t in laid {
+        if t.collider == 0 { continue }
+        if t.collider == 2 { solid.insert((t.x, t.y), true); continue }
+        let i = t.tile.to_u64() - 1
+        if looks[i] is .Some(look) {
+            let .Some(p) = outlines.get_cloned_str(look.picture(t, 0)) else { continue }
+            let (right, up) = turned_sides(t.turn)
+            let at = l.anchor(t.x, t.y, anchor)
+            let points = [at.add(right.scale(q.x)).add(up.scale(q.y)) for q in p]
+            if t.turn & 4 > 0 { points.reverse() }
+            if fills(points, l.outline(t.x, t.y), l) { solid.insert((t.x, t.y), true) } else if points.len() > 2 { out.push(points) }
+        }
+    }
+    for p in cell_outlines(l, solid) { out.push(p.clone()) }
+    out
+}
+/// Whether a shape covers its cell, so that it can join with its neighbors.
+priv fn fills(p: Vec<math.DVec2>, cell: Vec<math.DVec2>, l: Lattice) -> bool {
+    if l.layout != .Rectangle || p.len() != 4 { return false }
+    let near = std.f64.max(l.size.x, l.size.y) * 0.02
+    !cell.any({ c => !p.any({ q => q.distance(c) <= near }) })
+}
+
+/// The lattice that a tilemap lies on: the Grid of its own object, or of the nearest one above it.
+pub fn Scene.lattice(s: Scene, k: Kinds, id: u64) -> Lattice {
+    let kind = k.find("Grid") ?? 0
+    let at = id
+    while at != 0 {
+        if s.objects.get_view(at) is .Some(o) { if o.part(kind) is .Some(i) { return k.lattice(o.parts[i]) } }
+        at = s.parent(at)
+    }
+    Lattice {}
+}
+/// Turns places on a lattice into places of the object that holds the tiles.
+pub fn Lattice.lies(l: Lattice) -> math.DMat4 { if l.flat { math.DMat4.from_rotation_x(std.f64.PI * 0.5) } else { math.DMat4.IDENTITY } }

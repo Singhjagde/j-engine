@@ -110,6 +110,13 @@ pub struct App {
     stills: Map<str, Still> = Map.new()
     wanted_stills: Vec<str> = []
     wanted_assets: Vec<str> = []
+    /// Pictures whose parts the windows show, and those that are still to come.
+    sheets: Map<str, Sheet> = Map.new()
+    old_sheets: bool = false
+    wanted_sheets: Vec<str> = []
+    /// Settings of pictures that were changed and not applied yet.
+    import_edits: Map<str, scene.Part> = Map.new()
+    sprites: SpriteEdit = SpriteEdit {}
     /// Where the menu of the Project window should open.
     file_menu_at: Option<(f32, f32)> = .None
     pace: Pace = Pace {}
@@ -303,9 +310,11 @@ priv fn App.draw_pictures(mut a: App, mut g: gfx.Gpu) needs { Desk } {
         let now: Option<(u64, render.Eye, bool)> = .Some((stamp, v.eye, v.lights))
         if v.drawn == now && v.help == v.drawn_help { continue }
         let (eye, help) = (v.eye, v.help.clone())
+        // 2D lights show in the flat view too, as long as the lights are on.
+        if v.two_d && v.lights && v.shade != .Unlit && !a.doc.prefab && !a.stage.seen.flats.is_empty() { eye.unlit = false }
         if a.views[n].lights && !a.doc.prefab { a.draw.draw(mut g, mut a.views[n].screen, eye, a.stage.seen, help) } else {
             // Without the scene's lights, one shines from where the camera is.
-            let world = render.World { things: a.stage.seen.things.clone(), lamps: [render.Lamp { kind: .Sun, ahead: eye.ahead(), strength: 0.9 }], air: a.stage.seen.air }
+            let world = render.World { things: a.stage.seen.things.clone(), lamps: [render.Lamp { kind: .Sun, ahead: eye.ahead(), strength: 0.9 }], air: a.stage.seen.air, masks: a.stage.seen.masks.clone() }
             a.draw.draw(mut g, mut a.views[n].screen, eye, world, help)
         }
         a.views[n].drawn = now
@@ -314,6 +323,7 @@ priv fn App.draw_pictures(mut a: App, mut g: gfx.Gpu) needs { Desk } {
     if a.preview_eye is .Some(eye) { a.draw.draw(mut g, mut a.preview, eye, a.stage.world, render.Helpers {}) }
     a.draw_game(mut g)
     a.draw_stills(mut g)
+    a.load_sheets(mut g)
 }
 
 /// Everything in the window.

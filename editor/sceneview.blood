@@ -482,7 +482,7 @@ priv fn App.drop_on_view(mut a: App, n: u64, r: gui.Rect, f: Frame) needs { Desk
     let (x, y) = (wx - r.x, wy - r.y)
     let path = a.carry.files[0].clone()
     let kind = asset_kind(path)
-    if kind != "prefab" && kind != "material" && kind != "texture" && kind != "script" { return }
+    if kind != "prefab" && kind != "material" && kind != "texture" && kind != "sprite" && kind != "script" { return }
     let hit = a.objects_at(n, f, x, y)
     let on = if hit.is_empty() { 0 } else { hit[0] }
     if on != 0 && a.takes_file(on, path) { a.carry.fits = true; if a.carry.dropped { a.give_file(on, path) }; return }
@@ -493,10 +493,12 @@ priv fn App.drop_on_view(mut a: App, n: u64, r: gui.Rect, f: Frame) needs { Desk
     let at = a.ground_under(n, f, x, y)
     if kind == "prefab" { let _ = a.place_prefab(path, 0, .Some(at)); return }
     let o = new_object(a.kinds, .Sprite)
-    o.name = a.doc.scene.free_name(stem(base_name(path)), 0)
+    o.name = a.doc.scene.free_name(asset_name(path), 0)
     o.place.position = at
     let id = a.doc.scene.add(o)
-    a.give_file(id, path)
+    // A whole sheet stands for its first sprite.
+    let all = a.work.files.sprites_of(path)
+    a.give_file(id, if all.is_empty() { path } else { all[0].clone() })
     a.choose([id])
 }
 

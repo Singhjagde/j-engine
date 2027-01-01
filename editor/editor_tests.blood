@@ -831,3 +831,84 @@ test "a scene that another program changed is read again" {
         assert s.does("wait 4") && s.app.doc.scene.name(id) == "Four"
     }
 }
+
+/// Puts a picture into the project. `on` tells which pixels show.
+priv fn Session.paints(mut s: Session, path: str, rows: Vec<str>) needs { editor.Desk } {
+    let pixels: Vec<u8> = []
+    for r in rows { for i in 0..r.len() { let c = r.byte(i); for x in [if c == 'b' { 40u8 } else { 230u8 }, 120, if c == 'b' { 240 } else { 60 }, if c == '.' { 0 } else { 255 }] { pixels.push(x) } } }
+    let file: Vec<u8> = image.png_encode(image.Image { w: rows[0].len().to_u32(), h: rows.len().to_u32(), pixels }) ?? []
+    let _ = try { editor.Desk.write("${s.app.work.path}/$path", file)? }
+    s.app.work.files.next_look = 0.0
+    for _ in 0..3 { s.show([]) }
+}
+
+priv const TWO: [str; 8] = ["aaaaaaaabbbbbbbb", "aaaaaaaabbbbbbbb", "aaaaaaaabbbbbbbb", "aaaaaaaabbbbbbbb", "aaaaaaaabbbbbbbb", "aaaaaaaabbbbbbbb", "aaaaaaaabbbbbbbb", "aaaaaaaabbbbbbbb"]
+priv const TWO_CUT: str = "{\"sprite_mode\": \"Multiple\", \"pixels_per_unit\": 8, \"filter_mode\": \"Point (no filter)\", \"sprites\": [\"0 0 8 8  0.5 0  0 0 0 0  Left\", \"8 0 8 8  0.5 0.5  0 0 0 0  Right\"]}"
+
+test "a sheet is cut up, used, renamed and moved with its settings" {
+    provide { std.sys.Host, editor.Desk.InMemory } {
+        let s = started()?
+        s.paints("Assets/Two.png", TWO.to_vec())
+        s.puts("Assets/Two.png.meta", TWO_CUT)
+        assert s.app.work.files.sprites_of("Assets/Two.png") == ["Assets/Two.png#Left", "Assets/Two.png#Right"]
+        // The file with the settings never shows by itself.
+        assert !s.app.work.files.rows.any({ r => r.name.ends_with(".meta") })
+        assert s.does("add Square name=One\nset One.SpriteRenderer.sprite=Assets/Two.png#Right\nwait 0.1")
+        let c = s.app.stage.cuts.get_cloned_str("Assets/Two.png#Right")
+        assert c is .Some(x) && x.piece.x == 8 && x.unit == 8.0 && x.w() == 1.0
+        // Names that are not there are explained.
+        let r = editor.Robot.new("set One.SpriteRenderer.sprite=Assets/Two.png#Middle")
+        s.work(mut r)
+        assert r.trouble.contains("no sprite called Middle") && r.trouble.contains("Left, Right")
+        // Another name in the Sprite Editor reaches the scene.
+        s.app.edit_sprites("Assets/Two.png")
+        for _ in 0..4 { s.show([]) }
+        assert s.app.sprites.list.len() == 2
+        s.app.sprites.list[1].name = "Blue"
+        let names = s.app.sprites.renamed(s.app.kinds)
+        s.app.apply_sprites(names)
+        for _ in 0..3 { s.show([]) }
+        let id = s.app.doc.scene.find("One")
+        assert s.held(id, "SpriteRenderer", "sprite") == .Asset("Assets/Two.png#Blue") && s.gets("Assets/Two.png.meta").contains("Blue")
+        assert s.does("click \"Close\"\nwait 0.1")
+        // Moved by the Project window, settings and scenes follow.
+        assert s.does("check")
+        assert s.does("drag \"Two\" to \"Scenes\" 2\nwait 0.2")
+        assert s.gets("Assets/Scenes/Two.png.meta").contains("Blue") && s.gets("Assets/Two.png.meta").is_empty()
+        assert s.held(id, "SpriteRenderer", "sprite") == .Asset("Assets/Scenes/Two.png#Blue")
+    }
+}
+
+test "an atlas packs pictures, and packs them again when it changes" {
+    provide { std.sys.Host, editor.Desk.InMemory } {
+        let s = started()?
+        s.paints("Assets/Two.png", TWO.to_vec())
+        s.puts("Assets/Two.png.meta", TWO_CUT)
+        s.paints("Assets/One.png", ["aaaa", "a..a", "aaaa"])
+        s.puts("Assets/All.spriteatlas", "{\"objects_for_packing\": [\"Assets/Two.png\", \"Assets/One.png\"]}")
+        assert s.does("add Square name=A\nset A.SpriteRenderer.sprite=Assets/Two.png#Right\nadd Square name=B\nset B.SpriteRenderer.sprite=Assets/One.png\nwait 0.1")
+        let (a, b) = (s.app.stage.cuts.get_cloned_str("Assets/Two.png#Right") ?? show.Cut {}, s.app.stage.cuts.get_cloned_str("Assets/One.png") ?? show.Cut {})
+        // Both are parts of one picture with one surface, and as large as before.
+        assert a.picture == b.picture && a.surface == b.surface && a.picture != 0 && a.wide == b.wide
+        assert a.w() == 1.0 && b.piece.w == 4 && b.piece.h == 3
+        assert s.does("click \"All\"\nwait 0.1\nsee \"Objects For Packing\"")
+        s.puts("Assets/All.spriteatlas", "{\"objects_for_packing\": [\"Assets/One.png\"]}")
+        // The clock of these tests stands still, so nothing else tells that the file is new.
+        s.app.stage.forget()
+        assert s.does("wait 0.1")
+        assert s.app.stage.packed.contains_str("Assets/One.png") && !s.app.stage.packed.contains_str("Assets/Two.png")
+    }
+}
+
+test "every 2D object of the menu can be made, and tiles lie on a grid" {
+    provide { std.sys.Host, editor.Desk.InMemory } {
+        let s = started()?
+        for (_, all) in editor.flat_objects() { for n in all { s.app.make(n, 0); s.show([]) } }
+        for name in ["Circle", "Isometric Diamond", "Static Sprite", "Dynamic Sprite", "Sprite Mask", "Pixel Perfect Camera", "Grid/Tilemap"] { assert s.app.doc.scene.find(name) != 0 }
+        let light = s.does("add GlobalLight2D\nadd SpotLight2D position=[0, 2, 0]\nadd FreeformLight2D\nadd SpriteLight2D\nwait 0.1")
+        assert light && s.app.stage.world.flats.len() == 4
+        // One grid for each kind of cells, and a second tilemap on the same grid.
+        let grid = s.app.doc.scene.find("Grid")
+        assert s.does("add Tilemap in Grid name=Front\nwait 0.1") && s.app.doc.scene.parent(s.app.doc.scene.find("Grid/Front")) == grid
+    }
+}

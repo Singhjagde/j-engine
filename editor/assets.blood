@@ -7,8 +7,9 @@ pub const ASSETS: str = "Assets"
 /// What a file is, by its ending.
 pub fn asset_kind(name: str) -> str { scene.file_kind(name) }
 pub fn asset_icon(kind: str) -> str {
-    match kind.split(" ")[0] {
-        "data" => "c-data"
+    if kind.starts_with("data") { return "c-data" }
+    match kind {
+        "physics 2d" => "c-physic-2d", "sprite" => "c-sprite", "tile" => "tile", "rule tile" => "rule-tile", "animated tile" => "animated-tile", "palette" => "c-palette", "atlas" => "atlas", "packable" => "c-image"
         "scene" => "c-scene", "prefab" => "prefab", "material" => "material", "physics" => "c-physic", "script" => "c-script", "shader" => "c-shader", "animation" => "c-animation", "texture" => "c-image"
         "sound" => "c-wave", "mesh" => "model", "text" => "c-page-text", "font" => "c-font", "folder" => "c-folder", _ => "c-page"
     }
@@ -17,10 +18,14 @@ pub fn asset_title(kind: str) -> str {
     // Files of data are called after their type.
     if kind.starts_with("data ") { return scene.name_words(kind[5..kind.len()].clone()) }
     match kind {
+        "physics 2d" => "Physics Material 2D", "sprite" => "Sprite", "tile" => "Tile", "rule tile" => "Rule Tile", "animated tile" => "Animated Tile", "palette" => "Tile Palette", "atlas" => "Sprite Atlas", "packable" => "Texture or Folder", "import" => "Import Settings"
         "scene" => "Scene", "prefab" => "Prefab", "material" => "Material", "physics" => "Physics Material", "script" => "Blood Script", "shader" => "Shader", "animation" => "Animation Clip", "texture" => "Texture 2D"
         "sound" => "Audio Clip", "mesh" => "Mesh", "text" => "Text Asset", "font" => "Font", "data" => "Data", "folder" => "Folder", _ => "File"
     }
 }
+
+/// What people call something that a field holds: a file without its ending, or a sprite of a sheet.
+pub fn asset_name(path: str) -> str { let s = scene.sprite_name(path); if s.is_empty() { stem(base_name(path)) } else { s } }
 
 /// The name of a file without its ending.
 pub fn stem(name: str) -> str { let e = ending(name); if e.is_empty() { name.clone() } else { name[0..name.len() - e.len() - 1].clone() } }

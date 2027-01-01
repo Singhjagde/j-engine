@@ -1,0 +1,104 @@
+/// Cut sprites and cameras, without a graphics card.
+namespace show_tests
+
+priv fn near(a: f64, b: f64) -> bool { std.f64.abs(a - b) < 0.0001 }
+
+priv fn panel() -> show.Cut { show.Cut { piece: scene.Piece { x: 0, y: 0, w: 48, h: 48, pivot_x: 0.5, pivot_y: 0.5, border: [12, 12, 12, 12] }, unit: 48.0 } }
+
+test "a sliced sprite keeps its corners" {
+    let p = show.patches(panel(), 4.0, 2.0, false)
+    assert p.len() == 9
+    // The corners are a quarter of a meter, and the middle fills the rest.
+    assert p.count({ x => near(x.w, 0.25) && near(x.h, 0.25) }) == 4
+    assert p.any({ x => near(x.w, 3.5) && near(x.h, 1.5) && near(x.wide, 24.0) })
+    let sum = 0.0
+    for x in p { sum += x.w * x.h }
+    assert near(sum, 8.0)
+    // A size that is smaller than the corners makes them smaller.
+    let small = show.patches(panel(), 0.25, 2.0, false)
+    let wide = 0.0
+    for x in small { if near(x.y, 0.0) { wide += x.w } }
+    assert near(wide, 0.25)
+}
+
+test "a tiled sprite repeats its middle" {
+    let p = show.patches(panel(), 1.75, 1.0, true)
+    let low = [x for x in p if near(x.y, 0.0)]
+    // Two corners and two and a half times the middle, which is half a meter wide.
+    assert low.len() == 5
+    assert low.any({ x => near(x.w, 0.25) && near(x.wide, 12.0) && near(x.x, 1.25) })
+}
+
+priv fn retro(crop: u64) -> scene.Scene fails { scene.BadTable } {
+    let k = scene.Kinds.standard()?
+    let s = scene.Scene.start(k)
+    let id = s.find("Main Camera")
+    let at = s.copy_of(id).part(k.find("Camera") ?? 0) ?? 0
+    s.change(id) { mut o =>
+        k.set(mut o.parts[at], "projection", .Pick(1))
+        let p = k.make("PixelPerfectCamera")
+        k.set(mut p, "assets_pixels_per_unit", .Number(16.0))
+        k.set(mut p, "reference_resolution", .Vector(scene.Four { x: 320.0, y: 180.0, z: 0.0, w: 0.0 }))
+        k.set(mut p, "crop_frame", .Pick(crop))
+        o.parts.push(p)
+    }
+    s
+}
+
+test "the pixel camera shows whole pixels" {
+    let k = scene.Kinds.standard()?
+    // Without a crop it shows more of the world: four pixels of the screen for each one, in all 720.
+    let free = show.cameras(retro(0)?, k, 1300, 730)
+    assert free.len() == 1 && free[0].room.is_none() && near(free[0].eye.half.to_f64(), 730.0 / (2.0 * 16.0 * 4.0))
+    // Every way to crop keeps the shape of a pixel.
+    for crop in 1..5 {
+        let c = show.cameras(retro(crop)?, k, 1300, 730)[0]
+        assert c.room.is_some() && c.wide > 0 && c.high > 0
+        assert near(c.eye.half.to_f64() * 2.0 * 64.0, c.high.to_f64())
+        assert c.x >= 0.0 && c.x + c.w <= 1.0001 && c.y >= 0.0 && c.y + c.h <= 1.0001
+    }
+}
+
+test "every built-in sprite has something in its middle" {
+    for name in scene.SHAPES {
+        let (w, h, p) = show.shape_picture(name)
+        assert p.len() == w.to_u64() * h.to_u64() * 4
+        assert p[((h / 2) * w + w / 2).to_u64() * 4 + 3] == 255
+        if name != "Square" { assert p[3] < 255 }
+    }
+}
+
+test "pictures in an atlas never touch" {
+    let boxes: Vec<(u32, u32)> = []
+    for i in 0u32..60u32 { boxes.push((5 + (i * 37) % 90, 4 + (i * 53) % 70)) }
+    boxes.push((300, 20))
+    let (spots, sizes) = show.pack_boxes(boxes, 4, 256)
+    // One is too large, and the rest needs more than one sheet.
+    assert spots[60].is_none() && sizes.len() > 1
+    for i in 0..60 {
+        let .Some(a) = spots[i] else { assert false; return }
+        let (w, h) = sizes[a.sheet.to_u64()]
+        assert a.x + boxes[i].0 <= w && a.y + boxes[i].1 <= h && w <= 256 && h <= 256
+        for n in 0..i {
+            let .Some(b) = spots[n] else { continue }
+            if a.sheet != b.sheet { continue }
+            assert a.x >= b.x + boxes[n].0 + 4 || b.x >= a.x + boxes[i].0 + 4 || a.y >= b.y + boxes[n].1 + 4 || b.y >= a.y + boxes[i].1 + 4
+        }
+    }
+    assert show.pack_boxes([], 4, 256).1.is_empty()
+}
+
+test "an atlas holds pictures and whole folders, each one once" {
+    let all: Vec<str> = ["Assets/A.png", "Assets/Hero/Run.png", "Assets/Hero/Jump.png", "Assets/Heroine.png"]
+    assert show.pictures_of(["Assets/Hero", "Assets/Hero/Run.png", "", "Assets/Gone.png"], all) == ["Assets/Hero/Run.png", "Assets/Hero/Jump.png"]
+}
+
+test "a picture in an atlas repeats its edge" {
+    let to: Vec<u8> = Vec.filled(8 * 8 * 4, 0)
+    let red: Vec<u8> = []
+    for _ in 0..4 { for x in [255u8, 0, 0, 255] { red.push(x) } }
+    show.paste(mut to, 8, 8, red, (2, 2), (2, 2))
+    let solid: u64 = 0
+    for i in 0..64 { if to[i * 4] == 255 { solid += 1 } }
+    assert solid == 16 && to[(1 * 8 + 1) * 4 + 3] == 255 && to[0] == 0
+}

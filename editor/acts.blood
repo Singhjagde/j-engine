@@ -6,7 +6,7 @@ pub enum Act {
     NewScene, OpenScene, Recent(u64), Save, SaveAs, SaveTemplate, NewProject, OpenProject, SaveProject, Build, BuildRun, Exit
     Undo, Redo, SelectAll, DeselectAll, SelectChildren, SelectRoot, MakePrefab, OpenPrefab, PrefabFile, Unpack, UnpackAll, Invert, Cut, Copy, Paste, PasteInside, Duplicate, Rename, Delete
     Frame, LockView, Search, Play, Pause, Step
-    NewFolder, NewScript, NewSceneFile, NewMaterial, NewPhysics, NewPrefab, NewDataType, NewData(u64), ShowInExplorer, OpenFile, CopyPath, Import, Dependencies, Refresh, Properties
+    NewFolder, NewScript, NewSceneFile, NewMaterial, NewPhysics, NewPrefab, NewDataType, NewData(u64), NewFile(u64), ShowInExplorer, OpenFile, CopyPath, Import, Dependencies, Refresh, Properties
     Make(New), MakeParent, Later(u64), Center, ClearParent, First, Last, MoveToView, AlignWithView, AlignView, FlipActive
     AddPart, AddKind(u64)
     NextWin, LastWin, Show(Win), Use(u64), UseOwn(u64), SaveLayout, DropLayout(u64), ResetLayouts, Maximize, FullScreen, Shot
@@ -64,6 +64,9 @@ pub fn later_objects() -> Vec<(str, str, str, u64)> {
     ]
 }
 
+/// More files that the Assets menu makes: the kind, and the ending.
+pub fn more_files() -> Vec<(str, str)> { [("animation", ".anim"), ("atlas", ".spriteatlas"), ("palette", ".palette"), ("tile", ".tile"), ("rule tile", ".ruletile"), ("animated tile", ".animatedtile"), ("physics 2d", ".physics2d")] }
+
 pub fn all_acts() -> Vec<ActInfo> {
     let a: Vec<ActInfo> = []
     row(mut a, .NewScene, "new_scene", "File", "New Scene", "c-scene", 0, ctrl('N'))
@@ -110,6 +113,8 @@ pub fn all_acts() -> Vec<ActInfo> {
     row(mut a, .NewPrefab, "create_prefab", "Assets", "Prefab", "prefab", 0, .None)
     row(mut a, .NewMaterial, "create_material", "Assets", "Material", "material", 0, .None)
     row(mut a, .NewPhysics, "create_physics_material", "Assets", "Physics Material", "c-physic", 0, .None)
+    let files = more_files()
+    for i in 0..files.len() { row(mut a, .NewFile(i), "create_${files[i].0.replace(" ", "_")}", "Assets", asset_title(files[i].0), asset_icon(files[i].0), 0, .None) }
     row(mut a, .ShowInExplorer, "show_in_explorer", "Assets", "Show in Explorer", "", 0, .None)
     row(mut a, .OpenFile, "open_asset", "Assets", "Open", "", 0, .None)
     row(mut a, .CopyPath, "copy_path", "Assets", "Copy Path", "", 0, ctrl_alt('C'))
@@ -118,7 +123,8 @@ pub fn all_acts() -> Vec<ActInfo> {
     row(mut a, .Refresh, "refresh", "Assets", "Refresh", "refresh", 0, ctrl('R'))
     row(mut a, .Properties, "properties", "Assets", "Properties…", "", 0, .Some(gui.Shortcut { key: 'P', alt: true }))
 
-    for (n, keys) in [(New.Empty, ctrl_shift('N')), (.EmptyChild, alt_shift('N')), (.Cube, .None), (.Sphere, .None), (.Capsule, .None), (.Cylinder, .None), (.Plane, .None), (.Quad, .None), (.Sprite, .None), (.LineShape, .None), (.Sun, .None), (.Point, .None), (.Spot, .None), (.Camera, .None)] {
+    for n in all_new() {
+        let keys: Option<gui.Shortcut> = match n { .Empty => ctrl_shift('N'), .EmptyChild => alt_shift('N'), _ => .None }
         row(mut a, .Make(n), "make_${n.title().replace(" ", "_")}", "GameObject", n.title(), n.icon(), 0, keys)
     }
     row(mut a, .MakePrefab, "make_prefab", "GameObject", "Create Prefab from Selection", "prefab", 0, .None)
@@ -142,7 +148,7 @@ pub fn all_acts() -> Vec<ActInfo> {
 
     row(mut a, .NextWin, "next_window", "Window", "Next Window", "", 0, ctrl(gui.TAB))
     row(mut a, .LastWin, "previous_window", "Window", "Previous Window", "", 0, ctrl_shift(gui.TAB))
-    for (w, keys) in [(Win.Scene, ctrl('1')), (.Game, ctrl('2')), (.Inspector, ctrl('3')), (.Hierarchy, ctrl('4')), (.Project, ctrl('5')), (.Console, ctrl_shift('C')), (.Lighting, ctrl('9')), (.Profiler, ctrl('7')), (.Statistics, .None)] {
+    for (w, keys) in [(Win.Scene, ctrl('1')), (.Game, ctrl('2')), (.Inspector, ctrl('3')), (.Hierarchy, ctrl('4')), (.Project, ctrl('5')), (.Console, ctrl_shift('C')), (.Lighting, ctrl('9')), (.Profiler, ctrl('7')), (.Statistics, .None), (.SpriteEditor, .None)] {
         row(mut a, .Show(w), "window_${w.title()}", "Window", w.title(), w.icon(), 0, keys)
     }
     let names = layout_names()
