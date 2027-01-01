@@ -123,7 +123,6 @@ pub fn Ui.begin(mut ui: Ui, events: [Event], time: f64, width: u32, height: u32,
     ui.height = height.to_f32() / scale
     ui.cursor = .Arrow
     ui.wake = 1000.0
-    ui.again = false
     ui.copied = .None
     ui.tip_text = ""
     ui.nodes.clear()
@@ -135,6 +134,8 @@ pub fn Ui.begin(mut ui: Ui, events: [Event], time: f64, width: u32, height: u32,
     ui.in_front = false
     ui.step = std.f64.clamp(time - ui.input.time, 0.0, 0.1)
     let used = ui.input.take(events, time)
+    // What a click changes may be drawn before the click counts, such as the tick of a box.
+    ui.again = ui.input.has_acted()
     ui.find_mouse()
     ui.move_scrolls()
     let i = ui.input.pressed

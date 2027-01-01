@@ -31,6 +31,23 @@ priv fn Session.show(mut s: Session, events: Vec<gui.Event>) needs { editor.Desk
     s.frame += 1
 }
 
+/// The boxes and letters of the last frame, which are the last thing that it sends to the card.
+priv fn Session.drawn(s: Session) -> Vec<u8> {
+    let out: Vec<u8> = []
+    for c in s.g.commands { if c is .Write { from, size, .. } { out = s.g.bytes.slice(from.to_u64(), (from + size).to_u64()) } }
+    out
+}
+
+/// Whether the last frame already shows what its events did. Otherwise people would see it only
+/// when they move the mouse the next time. A frame that asks for another at once may be behind.
+priv fn Session.is_up_to_date(mut s: Session) -> bool needs { editor.Desk } {
+    if s.app.ui.wake == 0.0 { return true }
+    let now = s.drawn()
+    s.frame -= 1
+    s.show([])
+    s.drawn() == now
+}
+
 /// Follows written steps. Says what went wrong, and whether everything worked.
 priv fn Session.does(mut s: Session, steps: str) -> bool needs { editor.Desk, std.sys.Stdio } {
     let r = editor.Robot.new(steps)
@@ -392,6 +409,7 @@ test "wild clicks and odd sizes do not stop the editor" {
         let s = session()?
         assert s.does(MAKE)
         let n = 12345u64
+        let behind = 0u64
         for round in 0u64..2500 {
             if round % 100 == 0 {
                 s.width = (1 + next(mut n) % 1700).to_f32()
@@ -416,9 +434,11 @@ test "wild clicks and odd sizes do not stop the editor" {
                 _ => [.Move { x, y }, .Button { button, down: true, mods }, .Button { button, down: false, mods }]
             }
             s.show(events)
+            if !s.is_up_to_date() { std.sys.Stdio.eprintln("round $round, ${s.width} x ${s.height}: what the events did does not show yet"); behind += 1 }
             // Leaving is a click like any other here.
             s.app.quit = false
         }
+        assert behind == 0
         // It still works afterwards.
         let t = session()?
         assert t.app.ui.shows("Projects") || t.app.ui.shows("Scene")

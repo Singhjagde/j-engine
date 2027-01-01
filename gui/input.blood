@@ -142,6 +142,12 @@ pub fn Input.take(mut i: Input, events: [Event], time: f64) -> u64 {
 /// Whether a key is down, by its place on a US keyboard.
 pub fn Input.is_held(i: Input, place: u32) -> bool { i.held.contains(place) }
 
+/// Whether people did something in this frame that may change the window: more than moving the mouse.
+pub fn Input.has_acted(i: Input) -> bool {
+    for b in 0u64..3 { if i.pressed[b] || i.released[b] || i.down[b] && (i.dx != 0.0 || i.dy != 0.0) { return true } }
+    i.keys.len() > 0 || i.scroll_x != 0.0 || i.scroll_y != 0.0
+}
+
 /// Takes a key press out of the frame, so that nothing else reacts to it.
 pub fn Input.take_key(mut i: Input, key: u32) -> Option<Mods> {
     for n in 0..i.keys.len() {
