@@ -39,6 +39,10 @@ pub enum Event {
     Turn { x: f32, y: f32 }
     Leave
     Scroll { x: f32, y: f32 }
+    /// A button of the gamepad, numbered like Unity's "joystick button 0", and one of its sticks: 1 and 2
+    /// are left, 3 and 4 are right, 5 and 6 the triggers. Right and up are 1.
+    PadButton { button: u32, down: bool }
+    PadStick { stick: u64, to: f32 }
     Focus(bool)
 }
 
@@ -113,6 +117,8 @@ pub fn Input.take(mut i: Input, events: [Event], time: f64) -> u64 {
             .Turn { x, y } => { i.turn_x += x; i.turn_y += y }
             .Leave => { if !(i.down[0] || i.down[1] || i.down[2]) { i.x = -1.0; i.y = -1.0 } }
             .Scroll { x, y } => { i.scroll_x += x; i.scroll_y += y }
+            // Only games take these.
+            .PadButton { .. } | .PadStick { .. } => {}
             // Keys that are let go while another program is in front would stay down forever.
             .Focus(on) => { if !on { i.held.clear(); i.mods = Mods {} } }
             .Button { button, down, mods } => {

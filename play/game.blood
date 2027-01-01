@@ -17,6 +17,8 @@ pub struct Rules {
     surface: str = ""
     /// For each layer, the layers that it bumps into.
     meets: Vec<u32> = []
+    /// Scripts that run before or after the others. Lower numbers come first, and the others have 0.
+    order: Vec<(str, f64)> = []
 }
 
 @derive(Copy, Eq, Show) pub enum Tone { Message, Warning, Error }

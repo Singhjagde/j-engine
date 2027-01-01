@@ -29,9 +29,30 @@ priv const PREFS_FILE: str = ".jengine/player-prefs.json"
 fn App.rules(a: App) -> play.Rules {
     let b = a.work.project
     play.Rules {
+        meets: meets_of(b), order: order_of(b)
         every: b.number("Time", "fixed_timestep"), most: b.number("Time", "maximum_allowed_timestep"), pace: b.number("Time", "time_scale"), pull: b.vector("Physics", "gravity").vec3()
         bounce_from: b.number("Physics", "bounce_threshold"), calm_below: b.number("Physics", "sleep_threshold"), rounds: b.number("Physics", "default_solver_iterations").to_u64(), surface: b.text("Physics", "default_material")
     }
+}
+
+/// For each layer, one bit for each layer that it bumps into.
+pub fn meets_of(b: Book) -> Vec<u32> {
+    let out: Vec<u32> = [0xffff_ffff for _ in 0..32]
+    let names = layers_of(b)
+    for pair in b.list("Physics", "layers_apart") {
+        let p = [x.trim().clone() for x in pair.split("/")]
+        if p.len() != 2 { continue }
+        // Numbers stay right when a layer gets another name. People may write names too.
+        let (x, y) = (std.num.parse_u64(p[0]) ?? names.find_index({ n => n == p[0] }) ?? 32, std.num.parse_u64(p[1]) ?? names.find_index({ n => n == p[1] }) ?? 32)
+        if x < 32 && y < 32 && !p[0].is_empty() && !p[1].is_empty() { out[x] = out[x] & ~(1u32 << y.to_u32()); out[y] = out[y] & ~(1u32 << x.to_u32()) }
+    }
+    out
+}
+/// Which scripts run before or after the others: their names with a number, such as `Spawner -100`.
+pub fn order_of(b: Book) -> Vec<(str, f64)> {
+    let out: Vec<(str, f64)> = []
+    for x in b.list("Script Execution Order", "order") { let (name, at) = (x.trim().split(" ")[0].clone(), x.trim().split(" ")); if at.len() > 1 { out.push((name, std.num.parse_f64(at[at.len() - 1]) ?? 0.0)) } }
+    out
 }
 
 /// How rough and bouncy a physics material is.
@@ -48,6 +69,7 @@ fn App.begin_play(mut a: App) needs { Desk } {
         match try { let text = read_text(join(a.work.path, path))?; a.kinds.load_part("PhysicsMaterial", text, mut problems) catch { e => fail Trouble { why: e.why } } } { .Ok(p) => a.run.surfaces.insert(path.clone(), rough_of(a.kinds, p)), .Err(e) => a.log.add(.Warning, "$path: ${e.why}") }
     }
     a.run.layers = layers_of(a.work.project)
+    a.run.input.axes = [play.read_axis(x) for x in a.work.project.list("Input Manager", "axes")]
     a.run.prefs = std.json.decode<Map<str, str>>(read_text(join(a.work.path, PREFS_FILE)) ?? "{}") ?? Map.new()
     a.runner = Runner {}
     if a.scripts.good {
@@ -228,6 +250,9 @@ fn App.game_input(mut a: App, events: [gui.Event]) {
             }
             .Text(c) => { if front { std.text.push_scalar(mut a.run.input.text, c) } }
             .Button { button, down, .. } => { if !down { a.run.input.press(500 + button.index().to_u32(), false) } else if over { a.run.input.press(500 + button.index().to_u32(), true); a.game.freed = false } }
+            // A gamepad has no place on the screen, so it always belongs to the game.
+            .PadButton { button, down } => a.run.input.press(600 + button, down)
+            .PadStick { stick, to } => a.run.input.lean(stick, to.to_f64())
             .Scroll { y, .. } => { if over { a.run.input.wheel += y.to_f64() } }
             .Turn { x, y } => { if front { a.run.input.dx += x.to_f64() / scale; a.run.input.dy -= y.to_f64() / scale } }
             .Move { x, y } => {

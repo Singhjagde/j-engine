@@ -89,6 +89,16 @@ pub fn Game.know(mut g: Game, move types: Vec<Type>) {
     for t in mut g.types { t.kind = g.kinds.find(t.name) ?? 0 }
 }
 
+/// Scripts from one number up to another, in the order in which they are called.
+fn Game.in_line(g: Game, from: u64, to: u64) -> Vec<u64> {
+    let out = [i for i in from..to]
+    if g.rules.order.is_empty() { return out }
+    let first: Vec<f64> = [if g.rules.order.find_index({ x => x.0 == t.name }) is .Some(i) { g.rules.order[i].1 } else { 0.0 } for t in g.types]
+    // Equal ones stay in the order in which they came.
+    out.sort_by_key({ i => ((first[g.runs[i].type] * 1000.0).to_i64(), i) })
+    out
+}
+
 /// Which type of script a component is, if it is one.
 priv fn Game.type_of(g: Game, kind: u64) -> Option<u64> { if kind == 0 { .None } else { g.types.find_index({ t => t.kind == kind }) } }
 
@@ -167,31 +177,30 @@ priv fn Game.look_at_scripts(mut g: Game, ids: Vec<u64>) {
 /// somebody else changed.
 priv fn Game.wake_scripts(mut g: Game, f: (mut Game, Call) -> ()) {
     for r in std.mem.take(mut g.leaving) { g.end_script(f, r) }
-    let i = 0u64
-    while i < g.runs.len() {
-        let run = i
-        i += 1
-        if g.runs[run].gone { continue }
-        let object = g.runs[run].object
-        let .Some(part) = g.part_of(run) else { continue }
-        let (values, ticked) = if g.scene.objects.get_view(object) is .Some(o) { (o.parts[part].values.clone(), o.parts[part].on) } else { continue }
-        if !g.runs[run].made {
-            g.runs[run].made = true
-            // Start values are in the script already, perhaps more exactly than the table can say them.
-            let fields = g.kinds.list[g.types[g.runs[run].type].kind].fields
-            g.news = [i for i in 0..values.len() if values[i] != fields[i].start]
-            g.runs[run].values = values
-            g.ask(f, run, .Make)
-        } else if g.runs[run].values != values {
-            g.news = [i for i in 0..values.len() if values[i] != g.runs[run].values[i]]
-            g.runs[run].values = values
-            g.ask(f, run, .Take)
-        }
-        let active = g.scene.is_on(object)
-        if active && !g.runs[run].awake { g.runs[run].awake = true; g.ask(f, run, .Awake) }
-        let on = active && ticked
-        if on != g.runs[run].on && !g.runs[run].gone { g.runs[run].on = on; g.ask(f, run, if on { .OnEnable } else { .OnDisable }) }
+    let from = 0u64
+    while from < g.runs.len() { let end = g.runs.len(); for run in g.in_line(from, end) { g.wake_script(f, run) }; from = end }
+}
+priv fn Game.wake_script(mut g: Game, f: (mut Game, Call) -> (), run: u64) {
+    if g.runs[run].gone { return }
+    let object = g.runs[run].object
+    let .Some(part) = g.part_of(run) else { return }
+    let (values, ticked) = if g.scene.objects.get_view(object) is .Some(o) { (o.parts[part].values.clone(), o.parts[part].on) } else { return }
+    if !g.runs[run].made {
+        g.runs[run].made = true
+        // Start values are in the script already, perhaps more exactly than the table can say them.
+        let fields = g.kinds.list[g.types[g.runs[run].type].kind].fields
+        g.news = [i for i in 0..values.len() if values[i] != fields[i].start]
+        g.runs[run].values = values
+        g.ask(f, run, .Make)
+    } else if g.runs[run].values != values {
+        g.news = [i for i in 0..values.len() if values[i] != g.runs[run].values[i]]
+        g.runs[run].values = values
+        g.ask(f, run, .Take)
     }
+    let active = g.scene.is_on(object)
+    if active && !g.runs[run].awake { g.runs[run].awake = true; g.ask(f, run, .Awake) }
+    let on = active && ticked
+    if on != g.runs[run].on && !g.runs[run].gone { g.runs[run].on = on; g.ask(f, run, if on { .OnEnable } else { .OnDisable }) }
 }
 
 /// Says goodbye to a script.
@@ -207,8 +216,7 @@ priv fn Game.end_script(mut g: Game, f: (mut Game, Call) -> (), run: u64) {
 
 /// Calls a function of every script that is on. Scripts that come while this goes on wait for the next time.
 fn Game.ask_all(mut g: Game, f: (mut Game, Call) -> (), what: What) {
-    let count = g.runs.len()
-    for run in 0..count {
+    for run in g.in_line(0, g.runs.len()) {
         if g.runs[run].gone || !g.runs[run].on || !g.runs[run].started { continue }
         if g.types[g.runs[run].type].calls & what.bit() == 0 { continue }
         g.ask(f, run, what)
@@ -221,10 +229,11 @@ fn Game.start_scripts(mut g: Game, f: (mut Game, Call) -> ()) {
     g.settle(f)
     if !g.changed_scripts { return }
     g.changed_scripts = false
-    let run = 0u64
-    while run < g.runs.len() {
-        if !g.runs[run].gone && g.runs[run].on && !g.runs[run].started { g.runs[run].started = true; g.ask(f, run, .Start); g.settle(f) }
-        run += 1
+    let from = 0u64
+    while from < g.runs.len() {
+        let end = g.runs.len()
+        for run in g.in_line(from, end) { if !g.runs[run].gone && g.runs[run].on && !g.runs[run].started { g.runs[run].started = true; g.ask(f, run, .Start); g.settle(f) } }
+        from = end
     }
 }
 

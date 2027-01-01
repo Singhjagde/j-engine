@@ -421,12 +421,13 @@ pub fn Ui.section(mut ui: Ui, name: str, icon: str = "", starts_open: bool = tru
     open
 }
 
-@derive(Copy) pub struct FoldLook { starts_open: bool = false, strong: bool = false }
+/// A line whose name can change needs a `key` that stays.
+@derive(Copy) pub struct FoldLook { starts_open: bool = false, strong: bool = false, key: view str = "" }
 
 /// The same without a background, for groups of values inside a component.
 pub fn Ui.fold(mut ui: Ui, name: str, look: FoldLook = FoldLook {}) -> bool {
     let (starts_open, strong) = (look.starts_open, look.strong)
-    let id = ui.key(name)
+    let id = if look.key.is_empty() { ui.key(name) } else { ui.key(look.key) }
     let t = ui.theme
     let m = ui.touch(id)
     let open = ui.folds.get_cloned(id) ?? starts_open

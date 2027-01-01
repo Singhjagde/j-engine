@@ -180,10 +180,12 @@ pub fn start_piece(k: scene.Kinds, s: scene.Scene, g: Game) -> Out {
     o.text(r.surface)
     o.count(r.meets.len())
     for m in r.meets { o.small(m) }
+    o.count(r.order.len())
+    for x in r.order { o.text(x.0); o.number(x.1) }
     o.count(g.layers.len())
     for l in g.layers { o.text(l) }
     o.count(g.input.axes.len())
-    for a in g.input.axes { o.text(a.name); o.number(a.speed); for keys in [a.back.clone(), a.ahead.clone()] { o.count(keys.len()); for x in keys { o.small(x) } } }
+    for a in g.input.axes { o.text(a.name); o.number(a.speed); o.big(a.stick); for keys in [a.back.clone(), a.ahead.clone()] { o.count(keys.len()); for x in keys { o.small(x) } } }
     o.count(g.prefs.len())
     for (key, v) in g.prefs.entries() { o.text(key); o.text(v) }
     o.count(g.prefabs.len())
@@ -213,6 +215,8 @@ pub fn frame_piece(k: scene.Kinds, s: scene.Scene, g: Game, time: f64, chosen: u
     let i = g.input
     for keys in [i.pressed.clone(), i.released.clone(), i.down.clone()] { o.count(keys.len()); for x in keys { o.small(x) } }
     for x in [i.x, i.y, i.dx, i.dy, i.wheel, g.wide, g.high] { o.number(x) }
+    o.count(i.sticks.len())
+    for x in i.sticks { o.number(x) }
     o.text(i.text)
     o.flag(i.inside)
     o.flag(i.locked)
@@ -243,6 +247,8 @@ pub fn Game.serve(mut g: Game, move bytes: Vec<u8>, f: (mut Game, Call) -> ()) -
             g.input.wheel = i.number()
             g.wide = i.number()
             g.high = i.number()
+            let n = i.count()
+            g.input.sticks = [i.number() for _ in 0..n]
             g.input.text = i.text()
             g.input.inside = i.flag()
             g.input.locked = i.flag()
@@ -270,12 +276,14 @@ priv fn Game.read_start(mut g: Game, mut i: In) {
     r.surface = i.text()
     let n = i.count()
     r.meets = [i.small() for _ in 0..n]
+    let n = i.count()
+    for _ in 0..n { let name = i.text(); let at = i.number(); r.order.push((name, at)) }
     g.rules = r
     let n = i.count()
     g.layers = [i.text() for _ in 0..n]
     let n = i.count()
     g.input = Input { axes: [] }
-    for _ in 0..n { let name = i.text(); let speed = i.number(); let n = i.count(); let back = [i.small() for _ in 0..n]; let n = i.count(); let ahead = [i.small() for _ in 0..n]; g.input.axes.push(Axis { name, back, ahead, speed }) }
+    for _ in 0..n { let name = i.text(); let speed = i.number(); let stick = i.big(); let n = i.count(); let back = [i.small() for _ in 0..n]; let n = i.count(); let ahead = [i.small() for _ in 0..n]; g.input.axes.push(Axis { name, back, ahead, speed, stick }) }
     g.prefs.clear()
     let n = i.count()
     for _ in 0..n { let key = i.text(); let v = i.text(); g.prefs.insert(key, v) }

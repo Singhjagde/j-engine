@@ -685,3 +685,29 @@ test "the compiler's words point at the scripts" {
         assert s.app.read_trap("").text == "The game stopped by itself."
     }
 }
+
+test "the settings of scripts reach the game" {
+    provide { std.sys.Host, editor.Desk.InMemory } {
+        let s = started()?
+        s.puts("Assets/Spawner.blood", SPINNER.replace("Spinner", "Spawner"))
+        // Water is layer 4 and UI layer 5.
+        s.app.work.project.set("Physics", "layers_apart", .List([.Text("4 / 5"), .Text("Water / Water"), .Text("nonsense"), .Text("40 / 2")]))
+        let meets = editor.meets_of(s.app.work.project)
+        assert meets[4] == 0xffff_ffcf && meets[5] == 0xffff_ffef && meets[2] == 0xffff_ffff
+        assert s.does("size 1280 1000\nclick \"Edit\"\nclick \"Project Settings…\"\nwait 0.2\nclick \"Physics\"\nwait 0.1\nsee \"Layer Collision Matrix\"\nclick \"Disable All\"\nwait 0.1")
+        assert editor.meets_of(s.app.work.project)[4] == 0xffff_ffc8
+        // One tick more: water meets the default layer again. The column of the default layer is the last one.
+        let (x, y) = s.app.ui.find("Enable All") ?? (0.0, 0.0)
+        assert x > 0.0 && y > 0.0 && s.does("click \"Enable All\"\nwait 0.1") && editor.meets_of(s.app.work.project)[4] == 0xffff_ffff
+        // Axes: a new one with a wrong key says so.
+        assert s.does("click \"Input Manager\"\nwait 0.1\nclick \"Add Axis\"\nwait 0.1\nclick \"New\"\nwait 0.1")
+        let (x, y) = s.app.ui.find("Positive Button") ?? (0.0, 0.0)
+        assert s.does("click ${x + 260.0} $y\ntype nokey\nwait 0.1\nsee \"There is no key with this name. Keys are called a, 1, space, left shift, up, f1, mouse 0 or joystick button 0.\"\nkey Ctrl+A\ntype e\nkey Enter\nwait 0.1")
+        let axes = s.app.work.project.list("Input Manager", "axes")
+        assert axes.len() == 9 && play.read_axis(axes[8]) == play.Axis { name: "New", back: [], ahead: [69], speed: 1000.0 }
+        for i in 0..8 { assert play.read_axis(axes[i]) == play.usual_axes()[i] }
+        // Scripts that run first.
+        assert s.does("click \"Script Execution Order\"\nwait 0.1\nclick \"Add Script\"\nwait 0.1\nclick \"Spawner\"\nwait 0.1\nsee \"100\"")
+        assert editor.order_of(s.app.work.project) == [("Spawner", 100.0)]
+    }
+}

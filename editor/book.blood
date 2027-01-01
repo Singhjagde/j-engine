@@ -120,7 +120,8 @@ icon_size | range 12 64 | 30 | How large the signs of cameras and lights are, in
 pub const PROJECT_SETTINGS: str = r#"
 # Audio | | c-audio | Sounds play from stage 6 on.
 
-# Input Manager | | keyboard | Names for keys, buttons and touches, such as "Jump", come with scripts.
+# Input Manager | | keyboard | Names for keys and for the buttons and sticks of a gamepad, which scripts ask for: g.get_axis("Horizontal"), g.get_button_down("Jump").
+axes | list text | ["Horizontal, left, right, a, d, 3, , left x", "Vertical, down, up, s, w, 3, , left y", "Fire1, , left ctrl, , mouse 0, 1000, joystick button 2", "Fire2, , left alt, , mouse 1, 1000, joystick button 1", "Fire3, , left shift, , mouse 2, 1000, joystick button 3", "Jump, , space, , , 1000, joystick button 0", "Submit, , return, , space, 1000, joystick button 0", "Cancel, , escape, , , 1000, joystick button 1"] | For each name: negative button, positive button, two more for the same, speed, button of a gamepad, its stick.
 
 # Physics | | c-rigidbody | How everything falls and bumps.
 gravity | three | [0, -9.81, 0] | The pull on everything that has a Rigidbody with gravity, in meters per second squared.
@@ -128,6 +129,7 @@ default_material | asset physics | | For colliders without a material of their o
 bounce_threshold | number 0 - | 2 | Things that meet more slowly than this do not bounce, in meters per second.
 sleep_threshold | number 0 - | 0.005 | Things with less energy than this fall asleep until something touches them.
 default_solver_iterations | whole 1 255 | 6 | How often contacts are worked out for each step. More is steadier and slower.
+layers_apart | list text | [] | Pairs of layers that pass through each other, by their numbers: "6 / 7".
 
 # Player | | game | What the game is called, and how its window looks.
 company_name | text | DefaultCompany | Who makes it.
@@ -141,7 +143,8 @@ default_icon | asset texture | | The picture of the game.
 shadow_resolution | pick Low Resolution, Medium Resolution, High Resolution | Medium Resolution | How fine the shadows of the sun are.
 shadow_distance | number 1 1000 | 50 | Farther away there are no shadows, in meters. Less makes near shadows finer.
 
-# Script Execution Order | | c-script | Which scripts run first comes with scripts.
+# Script Execution Order | | c-script | Scripts with a lower number run first. Those that are not in the list have 0.
+order | list text | [] | Names of scripts with their numbers, such as "Spawner -100".
 
 # Tags and Layers | | tag | Names to find objects by, and groups that cameras, lights and physics can leave out.
 tags | list text | []
@@ -154,7 +157,7 @@ time_scale | range 0 100 | 1 | 1 is as fast as real time, 0.5 is slow motion.
 "#
 
 /// The stage that brings a page of the project settings, or 0.
-fn page_stage(name: str) -> u64 { match name { "Audio" => 6, "Input Manager" | "Script Execution Order" => 3, _ => 0 } }
+fn page_stage(name: str) -> u64 { match name { "Audio" => 6, _ => 0 } }
 
 /// The names of all 32 layers; empty ones are free.
 pub fn layers_of(project: Book) -> Vec<str> {
