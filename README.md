@@ -2,7 +2,7 @@
 
 A free game engine with an editor modeled on the layout and way of working of [Unity](https://unity.com), written in the [Blood](https://github.com/anomalyco/blood) language. The editor runs as a program on a computer and as a page in a browser. Everything can also be done from a terminal, so that Claude Code and other AI coding tools can work with it.
 
-![The editor with the physics sample open: a ramp, a heavy ball and a tower of blocks](docs/plan/editor-0.3.0.png)
+![A small game running in the editor: a blue ball collects coins that turn. The Inspector shows the fields of its script, and the Console what it says](docs/plan/editor-0.4.0.png)
 
 | Stage | What you can do after it | |
 | --- | --- | --- |

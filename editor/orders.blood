@@ -308,7 +308,7 @@ priv fn App.order_prefab(mut a: App, words: Vec<str>) -> str needs { Desk } fail
     "Made ${l.file}"
 }
 
-priv fn App.order_remove(mut a: App, name: str) needs { Desk } fails { Trouble } {
+priv fn App.order_remove(mut a: App, name: str) fails { Trouble } {
     let (id, words) = a.meant(name.trim())?
     if words.is_empty() {
         if a.doc.prefab && id == a.doc.scene.root() { fail no("this is the top of the prefab, so it stays") }
@@ -346,7 +346,7 @@ priv fn App.check_files(mut a: App) -> str needs { Desk } fails { Trouble } {
     fail no("${found.len()} ${if found.len() == 1 { "mistake" } else { "mistakes" }}:\n${std.text.join(found, "\n")}")
 }
 /// Files that the objects of a scene name, and that are not there.
-priv fn App.missing_files(a: App, s: scene.Scene) -> Vec<str> needs { Desk } {
+priv fn App.missing_files(a: App, s: scene.Scene) -> Vec<str> {
     let out: Vec<str> = []
     for (id, _) in s.order({ _ => true }) {
         for p in s.copy_of(id).parts { for v in p.values {
