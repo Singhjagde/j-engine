@@ -241,8 +241,10 @@ test "files are made, renamed, copied, moved and deleted" {
         assert editor.Desk.exists("$GAME/models/enemy-2.txt") && !editor.Desk.exists("$GAME/scripts/enemy-2.txt")
         // A folder cannot go into itself, and a name that is taken stays as it is.
         assert s.does("drag \"models\" to \"enemy-2.txt\"\nwait 0.1\nclick \"textures\"\nkey F2\ntype sounds\nkey Enter\nsee \"There is something with this name already\"\nkey Esc")
+        // What is deleted here leaves the favorites as well.
+        assert s.does("right \"enemy-2.txt\"\nclick \"Add to Favorites\"\nwait 0.1") && s.app.work.files.stars == ["models/enemy-2.txt"]
         assert s.does("click \"models\"\nkey Delete\nsee \"Delete Files\"\nkey Enter\nwait 0.1\ngone \"models\"")
-        assert !editor.Desk.exists("$GAME/models") && editor.Desk.exists("$GAME/textures")
+        assert !editor.Desk.exists("$GAME/models") && editor.Desk.exists("$GAME/textures") && s.app.work.files.stars.is_empty()
         assert s.does("click \"Filter Files\"\ntype enem\nwait 0.1\nsee \"scripts/enemy.txt\"\ngone \"textures\"\nkey Esc\nkey Shift+Alt+O\ntype icon\nkey Enter\nwait 0.1\nsee \"Picture\"")
     }
 }
@@ -345,7 +347,7 @@ test "themes, sizes and shortcuts change at once and are kept" {
         assert !s.app.ui.theme.dark
         // Another color of one's own leaves the preset.
         s.app.settings.set("interface/theme/contrast", .Number(0.1))
-        assert s.does("click \"Shortcuts\"\nclick \"Filter shortcuts\"\ntype take screenshot\nwait 0.1\nclick \"Ctrl+F12\"\nsee \"Press the keys…\"\nkey Ctrl+J\nsee \"Ctrl+J\"\nclick \"Close\" 1\nwait 1")
+        assert s.does("click \"Shortcuts\"\nclick \"Filter Shortcuts\"\ntype take screenshot\nwait 0.1\nclick \"Ctrl+F12\"\nsee \"Press the keys…\"\nkey Ctrl+J\nsee \"Ctrl+J\"\nclick \"Close\" 1\nwait 1")
         assert editor.read_text("/home/.j-engine/shortcuts.json")?.contains("\"take_screenshot\": \"Ctrl+J\"")
         assert editor.read_text("/home/.j-engine/editor_settings.json")?.contains("\"interface/theme/preset\": \"Light\"")
         let t = session()?
@@ -353,6 +355,16 @@ test "themes, sizes and shortcuts change at once and are kept" {
         t.app.settings.set("interface/editor/display_scale", .Pick(6))
         t.show([])
         assert t.app.ui.scale == 2.0
+    }
+}
+
+test "each settings dialog remembers its own group" {
+    provide { std.sys.Host, editor.Desk.InMemory } {
+        let s = session()?
+        assert s.does("$MAKE\nclick \"Editor\"\nclick \"Editor Settings…\"\nsee \"Accent Color\"\nclick \"3D\" 1\nsee \"Field Of View\"\nkey Esc\nclick \"Project\"\nclick \"Project Settings…\"\nsee \"Description\"")
+        assert s.does("click \"Window\"\nsee \"Width\"\nkey Esc\nclick \"Editor\"\nclick \"Editor Settings…\"\nsee \"Field Of View\"\nkey Esc\nclick \"Project\"\nclick \"Project Settings…\"\nsee \"Width\"")
+        // A group without finds gives way to one that has some.
+        assert s.does("click \"Filter Settings\"\ntype gravity\nwait 0.1\nsee \"Gravity\"") && s.app.work.project.group == "physics/3d"
     }
 }
 
@@ -373,12 +385,19 @@ test "the list of projects sorts, finds, copies and forgets" {
         editor.Desk.trash("/games/one")?
         let t = session()?
         assert t.app.projects.len() == 3 && t.app.ui.shows("The folder or its project file is gone: /games/one")
-        assert t.does("click \"Remove Missing\"\nkey Enter\nwait 0.1\nclick \"Filter projects\"\ntype app\nwait 0.1\nsee \"Apple\"\ngone \"Melon\"")
+        assert t.does("click \"Remove Missing\"\nkey Enter\nwait 0.1\nclick \"Melon\"\nclick \"Filter Projects\"\ntype app\nwait 0.1\nsee \"Apple\"\ngone \"Melon\"")
         assert t.app.projects.len() == 2
+        // The chosen project always shows: the first find, or the next one after an arrow key, or none.
+        assert t.app.manager.chosen == "/games/deep/two"
+        assert t.does("key Ctrl+A\ntype games\nkey Down\nwait 0.1") && t.app.manager.chosen == t.app.projects[1].path
+        assert t.does("key Up\nkey Up\nwait 0.1") && t.app.manager.chosen == t.app.projects[0].path
+        assert t.does("type x\nsee \"Nothing found\"") && t.app.manager.chosen.is_empty()
+        assert t.does("key Escape\nkey Ctrl+F\ntype mel\nkey Enter\nsee \"FileSystem\"") && t.app.work.path == "/games/three"
+        assert t.does("key Ctrl+Shift+Q\nsee \"Filter Projects\"")
         // A damaged project says so and stays closed.
         editor.Desk.make_folder("/games/deep/two")?
         editor.write_text("/games/deep/two/jengine.json", "{ oh no")?
-        assert t.does("double \"Apple\"\nwait 0.1\nsee \"Filter projects\"") || t.app.work.path.is_empty()
+        assert t.does("double \"Apple\"\nwait 0.1\nsee \"Filter Projects\"") || t.app.work.path.is_empty()
         assert t.app.log.count(.Error) == 1
     }
 }

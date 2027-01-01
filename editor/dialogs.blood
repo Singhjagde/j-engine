@@ -57,7 +57,7 @@ priv fn App.show_editor_settings(mut a: App) {
     a.ui.close()
     if a.page == 0 {
         let before = (a.settings.picked("interface/theme/preset"), a.settings.color("interface/theme/base_color"), a.settings.color("interface/theme/accent_color"), a.settings.number("interface/theme/contrast"))
-        if a.settings.show(mut a.ui, "search", mut a.group, mut a.search) {
+        if a.settings.show(mut a.ui, "search", mut a.search) {
             let after = (a.settings.picked("interface/theme/preset"), a.settings.color("interface/theme/base_color"), a.settings.color("interface/theme/accent_color"), a.settings.number("interface/theme/contrast"))
             // Changing a color leaves the preset.
             if before.0 == after.0 && (before.1 != after.1 || before.2 != after.2 || before.3 != after.3) { a.settings.set("interface/theme/preset", .Pick(gui.looks().len())) }
@@ -77,7 +77,7 @@ priv fn App.show_editor_settings(mut a: App) {
 /// The list of commands and their keys.
 priv fn App.show_shortcuts(mut a: App) {
     let t = a.ui.theme
-    let _ = a.ui.field("search", mut a.search, hint: "Filter shortcuts", icon: "search", clear: true)
+    let _ = a.ui.field("search", mut a.search, hint: "Filter Shortcuts", icon: "search", clear: true)
     let find = std.text.ascii_lower_str(a.search.trim()).clone()
     let visible = [i for i in 0..a.acts.len() if find.is_empty() || std.text.ascii_lower_str(a.acts[i].name).contains(find) || a.acts[i].now is .Some(k) && std.text.ascii_lower_str(k.text()).contains(find)]
     let row = std.f32.ceil(a.ui.text_size * 1.4) + 12.0
@@ -132,7 +132,7 @@ priv fn App.show_project_settings(mut a: App) {
     a.ui.fill()
     a.ui.close()
     if a.page == 0 {
-        if a.work.project.show(mut a.ui, "search", mut a.group, mut a.search) {
+        if a.work.project.show(mut a.ui, "search", mut a.search) {
             a.work.changed = true
             a.work.name = project_name(a.work.project, a.work.path)
             a.changed()
@@ -246,7 +246,7 @@ priv fn App.open_setting(mut a: App, n: u64) {
     let key = if mine { a.settings.items[n].key.clone() } else { a.work.project.items[n - a.settings.items.len()].key.clone() }
     a.show(if mine { .EditorSettings } else { .ProjectSettings })
     a.search = words(base_name(key))
-    a.group = folder_of(key)
+    if mine { a.settings.group = folder_of(key) } else { a.work.project.group = folder_of(key) }
 }
 
 /// The numbers of the names that hold the letters in this order, best first.

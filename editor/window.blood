@@ -34,6 +34,7 @@ pub fn App.open_project(mut a: App, path: str) needs { Desk } {
         .Err(e) => { a.say(.Error, "The file $PROJECT_FILE in $p is damaged: ${e.why}"); return }
     }
     let state = load_state(p)
+    a.manager.search = ""
     a.work.path = p.clone()
     a.work.name = project_name(project, p)
     a.work.project = move project

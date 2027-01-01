@@ -365,6 +365,8 @@ priv fn App.moved_file(mut a: App, from: str, to: str) {
     follow_move(mut a.work.files.stars, from, to)
     a.changed()
 }
+priv fn lies_in(path: str, folder: str) -> bool { path == folder || path.starts_with("$folder/") }
+
 priv fn follow_move(mut paths: Vec<str>, from: str, to: str) {
     for p in mut paths { if p == from { p = to.clone() } else if p.starts_with("$from/") { p = "$to${p[from.len()..p.len()]}" } }
 }
@@ -433,10 +435,14 @@ fn App.trash_files(mut a: App) needs { Desk } {
         if p.is_empty() { continue }
         // A file inside a folder that went first is gone already.
         if !Desk.exists(join(root, p)) { continue }
-        if (try Desk.trash(join(root, p))) is .Err(e) { a.say(.Error, "${base_name(p)} could not be deleted: ${e.why}") }
+        if (try Desk.trash(join(root, p))) is .Err(e) { a.say(.Error, "${base_name(p)} could not be deleted: ${e.why}"); continue }
+        // A favorite that another program deletes stays in the list, in gray; this one went on purpose.
+        a.work.files.stars.retain { x => !lies_in(x, p) }
+        a.work.files.open.retain { x => !lies_in(x, p) }
     }
     a.work.files.chosen = []
     a.work.files.next_look = 0.0
+    a.changed()
 }
 
 /// Finishes the dialogs for new files and other names. Returns why it did not work, or nothing.

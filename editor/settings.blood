@@ -28,6 +28,8 @@ pub struct Settings {
     items: Vec<Setting> = []
     /// What a file holds that this version does not know, as JSON. It goes back into the file as it was.
     unknown: Vec<(str, str)> = []
+    /// The group that the dialog shows, such as `interface/theme`.
+    group: str = ""
 }
 
 priv fn add(mut s: Settings, key: str, tip: str, move kind: Kind, move start: Value) {
@@ -176,11 +178,12 @@ pub fn words(key: str) -> str {
 
 /// Shows the settings in two parts: groups at the left, the values of one group at the right.
 /// Returns true when a value changed.
-pub fn Settings.show(mut s: Settings, mut ui: gui.Ui, name: str, mut group: str, mut search: str) -> bool {
+pub fn Settings.show(mut s: Settings, mut ui: gui.Ui, name: str, mut search: str) -> bool {
     let changed = false
     let t = ui.theme
-    let _ = ui.field(name, mut search, hint: "Filter settings", icon: "search", clear: true)
+    let _ = ui.field(name, mut search, hint: "Filter Settings", icon: "search", clear: true)
     let find = std.text.ascii_lower_str(search.trim())
+    let group = if s.has_match(s.group, find) { s.group.clone() } else { "" }
     ui.group(w: gui.GROW, h: gui.GROW, gap: 8.0)
     let left = ui.area("groups", gui.Style { fill: t.inner, pad: gui.edges(4.0), radius: gui.corners(t.radius) })
     let last_top = ""
@@ -197,7 +200,7 @@ pub fn Settings.show(mut s: Settings, mut ui: gui.Ui, name: str, mut group: str,
             last_top = top.clone()
         }
         let key = ui.key(whole)
-        if group.is_empty() || !find.is_empty() && !s.has_match(group, find) { group = whole.clone() }
+        if group.is_empty() { group = whole.clone() }
         if ui.row(key, words(sub), depth: 1, chosen: whole == group).picked { group = whole.clone() }
         ui.close()
     }
@@ -212,6 +215,7 @@ pub fn Settings.show(mut s: Settings, mut ui: gui.Ui, name: str, mut group: str,
     ui.end_area(right)
     ui.close()
     ui.close()
+    s.group = group
     changed
 }
 

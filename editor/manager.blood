@@ -34,6 +34,7 @@ fn App.add_project(mut a: App, path: str) needs { Desk } {
     let p = clean_path(path)
     if a.projects.find_index({ x => x.path == p }).is_none() { a.projects.push(look_at_project(p)) }
     a.manager.chosen = p
+    a.manager.search = ""
     a.sort_projects()
     a.save_list()
 }
@@ -117,7 +118,6 @@ fn App.show_manager(mut a: App) needs { Desk } {
 
 priv fn App.show_projects(mut a: App) needs { Desk } {
     let t = a.ui.theme
-    let chosen = a.chosen_at()
     let tight = a.room() < 760.0
     a.ui.group(w: gui.GROW, h: gui.GROW, gap: 10.0)
     a.ui.group(dir: .Column, w: gui.GROW, h: gui.GROW, gap: 9.0, pad: gui.edges(10.0), fill: t.panel, radius: gui.corners(t.radius + 2.0))
@@ -127,18 +127,30 @@ priv fn App.show_projects(mut a: App) needs { Desk } {
     let scanning = !a.manager.scan.folder.is_empty()
     if a.ui.button(if scanning { "Scanning…" } else { "Scan" }, icon: "search", off: scanning, tip: "Look for projects in a folder and everything in it", tight: tight) { a.choose_folder(.Scan, a.default_folder()) }
     a.ui.space(.Px(8.0), .Px(1.0))
-    let _ = a.ui.field("search", mut a.manager.search, hint: "Filter projects", icon: "search", clear: true)
+    // The arrow keys choose a project, also while people type into the filter.
+    let filter = a.ui.key("search")
+    let free = !a.ui.is_covered() && (a.ui.focus == 0 || a.ui.focus == filter) && a.front == .Nothing && a.question.what == .Nothing && a.chooser.wanted == .Nothing
+    let down = free && a.ui.input.take_key(gui.DOWN).is_some()
+    let up = free && a.ui.input.take_key(gui.UP).is_some()
+    let typed = a.ui.field("search", mut a.manager.search, hint: "Filter Projects", icon: "search", clear: true)
     if !tight { a.ui.text("Sort:", color: .Some(t.text_dim)) }
     if a.ui.choice("sort", ["Last edited", "Name", "Path"], mut a.manager.sort, .Px(130.0 * a.text_part())) { a.sort_projects() }
     a.ui.close()
 
     let find = std.text.lower(a.manager.search.trim())
     let visible = [i for i in 0..a.projects.len() if find.is_empty() || std.text.lower(a.projects[i].name).contains(find) || std.text.lower(a.projects[i].path).contains(find)]
+    let at: Option<u64> = visible.find_index({ i => a.projects[i].path == a.manager.chosen })
+    // Typing chooses the first find. A project that does not show is never chosen.
+    let to: Option<u64> = if visible.is_empty() { .None } else if typed.changed && !find.is_empty() { .Some(0) } else if down || up {
+        match at { .Some(v) => .Some(if down { std.num.min(v + 1, visible.len() - 1) } else if v > 0 { v - 1 } else { 0 }), .None => .Some(0) }
+    } else { at }
+    a.manager.chosen = if to is .Some(v) { a.projects[visible[v]].path.clone() } else { "" }
+    let chosen = a.chosen_at()
     if a.projects.is_empty() { a.show_welcome() } else if visible.is_empty() {
         a.ui.group(w: gui.GROW, h: gui.GROW, fill: t.inner, radius: gui.corners(t.radius))
         a.ui.notice("search", "Nothing found", "No project has these words in its name or path.")
         a.ui.close()
-    } else { a.show_list(visible) }
+    } else { a.show_list(visible, if to != at { to } else { .None }) }
     a.ui.close()
 
     // The buttons at the side work on the chosen project.
@@ -157,7 +169,10 @@ priv fn App.show_projects(mut a: App) needs { Desk } {
     }
     a.ui.close()
     a.ui.close()
-    a.manager_keys(visible)
+    if !free { return }
+    if a.ui.input.take_shortcut(gui.Shortcut { key: 'N', ctrl: true }) { a.start_new_project() } else if a.ui.input.take_shortcut(gui.Shortcut { key: 'F', ctrl: true }) { a.ui.focus_on(filter) } else if chosen.is_some() {
+        if typed.entered || a.ui.input.take_enter() { a.open_chosen() } else if a.ui.input.take_key(gui.DELETE).is_some() { a.ask_remove() }
+    }
 }
 
 /// A button beside the list. In a small window only its icon shows.
@@ -184,9 +199,11 @@ priv fn App.show_welcome(mut a: App) needs { Desk } {
     a.ui.close()
 }
 
-priv fn App.show_list(mut a: App, visible: Vec<u64>) needs { Desk } {
+/// The projects that the filter leaves over. The list scrolls until the row `show` can be seen.
+priv fn App.show_list(mut a: App, visible: Vec<u64>, show: Option<u64>) needs { Desk } {
     let t = a.ui.theme
     let height = std.f32.ceil(66.0 * a.text_part())
+    if show is .Some(v) { let area = a.ui.key("projects"); a.ui.scroll_to(area, v.to_f32() * height, height) }
     let (list, first, last) = a.ui.rows("projects", gui.Style { fill: t.inner, pad: gui.edges(5.0), radius: gui.corners(t.radius) }, visible.len(), height)
     let act: Option<u64> = .None
     for v in first..last {
@@ -229,24 +246,6 @@ priv fn App.show_list(mut a: App, visible: Vec<u64>) needs { Desk } {
     a.ui.end_rows(list)
     if act is .Some(i) { a.projects[i].star = !a.projects[i].star; a.sort_projects(); a.save_list(); a.ui.again = true }
     match picked ?? 0 { 1 => a.open_chosen(), 2 => a.start_rename(), 3 => a.duplicate_project(), 4 => Desk.show(a.manager.chosen), 5 => a.ask_remove(), _ => {} }
-}
-
-/// Arrow keys, Enter and Delete in the list.
-priv fn App.manager_keys(mut a: App, visible: Vec<u64>) needs { Desk } {
-    if a.ui.is_covered() || a.ui.focus != 0 || a.front != .Nothing || a.question.what != .Nothing || a.chooser.wanted != .Nothing { return }
-    if a.ui.input.take_shortcut(gui.Shortcut { key: 'N', ctrl: true }) { a.start_new_project(); return }
-    if visible.is_empty() { return }
-    let at: Option<u64> = visible.find_index({ i => a.projects[i].path == a.manager.chosen })
-    let step = (if a.ui.input.take_key(gui.DOWN).is_some() { 1i64 } else { 0 }) - (if a.ui.input.take_key(gui.UP).is_some() { 1 } else { 0 })
-    if step != 0 {
-        let to = if at is .Some(v) { std.num.clamp(v.to_i64() + step, 0, visible.len().to_i64() - 1) } else { 0 }
-        a.manager.chosen = a.projects[visible[to.to_u64()]].path.clone()
-        a.ui.again = true
-        return
-    }
-    if at.is_none() { return }
-    if a.ui.input.take_enter() { a.open_chosen() }
-    if a.ui.input.take_key(gui.DELETE).is_some() { a.ask_remove() }
 }
 
 priv fn App.open_chosen(mut a: App) needs { Desk } { let path = a.manager.chosen.clone(); a.open_project(path) }
