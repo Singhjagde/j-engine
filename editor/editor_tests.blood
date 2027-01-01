@@ -1179,11 +1179,27 @@ test "steps cut pictures, make clips and paint tiles" {
         assert s.app.order_tiles("Tilemap")? == "Tilemap: columns -1 to 3, rows 1 to -1\n     1  .aaab\n     0  .a..a\n    -1  a....\na = Assets/Two Tiles/Two_0.tile\nb = Assets/Two Tiles/Two_1.tile\n"
         s.app.undo()
         assert tiles_of(s, id) == "-1 -1: 1 | 0 0: 1*4 | 1 0: 1*3 2"
+        // The engine's own shapes can be tiles too.
+        assert s.does("paint Tilemap \"Isometric Diamond\" 9,9")
+        assert s.gets("Assets/Tiles/Isometric Diamond.tile").contains("\"Isometric Diamond\"")
+        s.app.undo()
         // Mistakes say what there is.
         for (step, words) in [("slice Assets/Too.png", "Assets/Two.png"), ("slice Assets/Two.png size=0x4", "one pixel"), ("slice Assets/Two.png pivot=Under", "Bottom Left"), ("clip Assets/Go.anim Assets/Two.png#Three", "Two_0, Two_1"), ("paint Tilemap Assets/Two.png 0,0", "Name one"), ("paint Grid none 0,0", "Tilemap"), ("paint Tilemap none 0;0", "-3,2")] {
             let r = editor.Robot.new(step)
             for _ in 0..3 { let _ = r.act(mut s.app, 100.0) }
             std.test.assert_msg(r.trouble.contains(words), "$step: ${r.trouble}")
         }
+    }
+}
+
+test "arrows with Shift choose several files" {
+    provide { std.sys.Host, editor.Desk.InMemory } {
+        let s = started()?
+        for name in ["A", "B", "C", "D"] { s.puts("Assets/$name.txt", name) }
+        assert s.does("click ${s.asset("B")}\nkey Shift+Right\nkey Shift+Right")
+        assert s.app.work.files.chosen == ["Assets/B.txt", "Assets/C.txt", "Assets/D.txt"]
+        // On the way back the choice gets smaller, and goes past the first file to the other side.
+        assert s.does("key Shift+Left\nkey Shift+Left\nkey Shift+Left") && s.app.work.files.chosen == ["Assets/B.txt", "Assets/A.txt"]
+        assert s.does("key Right") && s.app.work.files.chosen == ["Assets/B.txt"]
     }
 }

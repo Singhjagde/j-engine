@@ -5,7 +5,7 @@ namespace editor
 @derive(Copy) struct Sheet { texture: gfx.Texture, w: u32, h: u32 }
 
 /// Where a sprite is in its picture, and whether its pixels stay sharp.
-struct Face { sheet: Sheet, piece: scene.Piece, sharp: bool }
+@derive(Copy) struct Face { sheet: Sheet, piece: scene.Piece, sharp: bool }
 
 /// Finds a sprite for drawing it. What is not here yet arrives after this frame.
 fn App.face(mut a: App, path: str) -> Option<Face> {
@@ -103,7 +103,7 @@ fn App.show_import(mut a: App, path: str) needs { Desk } {
     a.ui.group(w: gui.GROW, pad: gui.Edges { t: 4.0 })
     a.ui.fill()
     if a.ui.button("Open Sprite Editor", off: a.kinds.picked(now, "texture_type") != "Sprite (2D and UI)", tip: "Cut sprites out of a sheet, and set their pivots and borders") {
-        if now != saved { let _ = a.save_import(path, now.clone()) }
+        if now != saved { let _ = a.save_import(path, now) }
         a.edit_sprites(path)
     }
     a.ui.close()

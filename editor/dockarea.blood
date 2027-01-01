@@ -242,7 +242,7 @@ priv fn App.show_win(mut a: App, mut g: gfx.Gpu, tab: Tab) needs { Desk } {
 
 /// Where a tab would go if it were let go now: the group, its side and its place, and the rectangle to
 /// show. Without a group it floats.
-priv struct Landing { node: Option<u64> = .None, side: Side = .Inside, at: u64 = 1000, r: gui.Rect, root: bool = false }
+@derive(Copy) priv struct Landing { node: Option<u64> = .None, side: Side = .Inside, at: u64 = 1000, r: gui.Rect, root: bool = false }
 
 priv fn App.landing(a: App, tab: Tab) -> Landing {
     let (x, y) = a.ui.mouse()

@@ -114,14 +114,19 @@ priv fn App.map_named(a: App, name: str) -> (u64, u64) fails { Trouble } {
     fail no("$name has no Tilemap. ${if maps.is_empty() { "Make one with: add tilemap" } else { "These have one: ${std.text.join(maps, ", ")}" }}")
 }
 
-/// `paint Ground Assets/Grass.tile 0,0 to 9,0 3,1`: puts a tile into cells of a tilemap. A sprite becomes a
-/// tile by itself, and `none` empties the cells.
+/// `paint Ground Assets/Grass.tile 0,0 to 9,0 3,1`: puts a tile into cells of a tilemap. A sprite or a
+/// shape such as Square becomes a tile by itself, and `none` empties the cells.
 fn App.order_paint(mut a: App, words: Vec<str>) -> str needs { Desk } fails { Trouble } {
     if words.len() < 3 { fail no("write paint TILEMAP TILE CELLS, such as paint Tilemap $ASSETS/Grass.tile 0,0 to 9,0. Instead of the tile, none empties cells") }
     let (id, at) = a.map_named(words[0])?
     let tile = ""
     if words[1] != "none" {
-        if scene.file_of(words[1]) != words[1] || asset_kind(words[1]) == "texture" {
+        if scene.SHAPES.any({ s => s == words[1] }) {
+            // One of the shapes that come with the engine, for levels that have no pictures yet.
+            tile = a.tile_for(words[1], "$ASSETS/Tiles") ?? { fail no(a.last_words()) }
+            let root = a.work.path.clone()
+            a.work.files.look(a.kinds, root)
+        } else if scene.file_of(words[1]) != words[1] || asset_kind(words[1]) == "texture" {
             let all = a.sprites_meant(words[1])?
             if all.len() != 1 { fail no("${words[1]} holds ${all.len()} sprites. Name one of them, such as ${all[0]}") }
             let file = scene.file_of(all[0])

@@ -136,7 +136,6 @@ priv fn App.hub_title(mut a: App, title: str) {
 }
 
 priv fn App.hub_projects(mut a: App, edge: gfx.Color) needs { Desk } {
-    let t = a.ui.theme
     let z = a.text_part()
     let room = a.room()
     a.hub_title(if room >= 480.0 { "Projects" } else { "" })

@@ -497,16 +497,19 @@ priv fn App.pick_file(mut a: App, path: str) {
         if all.contains(path) { all.retain({ x => x != path }) } else { all.push(path.clone()) }
         a.choose_files(all)
         a.work.files.anchor = path.clone()
-    } else if mods.shift && !a.work.files.anchor.is_empty() {
-        let to = rows.find_index({ r => r.path == path }) ?? 0
-        let from = rows.find_index({ r => r.path == a.work.files.anchor }) ?? to
-        let all = [rows[i].path.clone() for i in std.num.min(from, to)..std.num.max(from, to) + 1 if i != to]
-        all.push(path.clone())
-        a.choose_files(all)
-    } else if a.work.files.chosen.contains(path) && a.work.files.chosen.len() > 1 { a.work.files.pressed = path.clone() } else { a.choose_files([path.clone()]); a.work.files.anchor = path.clone() }
+    } else if mods.shift && !a.work.files.anchor.is_empty() { a.choose_up_to([r.path.clone() for r in rows], path) } else if a.work.files.chosen.contains(path) && a.work.files.chosen.len() > 1 { a.work.files.pressed = path.clone() } else { a.choose_files([path.clone()]); a.work.files.anchor = path.clone() }
 }
 
-/// The keys of the Project window.
+/// Chooses everything between the file that was chosen first and this one, which comes last.
+priv fn App.choose_up_to(mut a: App, rows: Vec<str>, path: str) {
+    let to = rows.find_index({ r => r == path }) ?? 0
+    let from = rows.find_index({ r => r == a.work.files.anchor }) ?? to
+    let all = [rows[i].clone() for i in std.num.min(from, to)..std.num.max(from, to) + 1 if i != to]
+    all.push(path.clone())
+    a.choose_files(all)
+}
+
+/// The keys of the Project window. The arrows choose the next file, and with Shift all up to it.
 priv fn App.file_keys(mut a: App) needs { Desk } {
     if !a.has_focus(.Project) || a.ui.focus != 0 || a.ui.is_covered() { return }
     let rows = if a.work.files.two || !a.work.files.search.is_empty() || !a.work.files.kind.is_empty() { a.work.files.rows.clone() } else { a.work.files.tree.clone() }
@@ -515,12 +518,12 @@ priv fn App.file_keys(mut a: App) needs { Desk } {
     let path = a.chosen_file()
     let at: Option<u64> = rows.find_index({ r => r.path == path })
     if a.ui.input.take_enter() && at.is_some() { let r = rows[at ?? 0].clone(); if r.folder { a.go_to_folder(r.path) } else { a.open_file(r.path) }; return }
+    let shift = a.ui.input.mods.shift
     let by: i64 = (if a.ui.input.take_key(gui.DOWN).is_some() { if a.work.files.two { a.cells_across() } else { 1 } } else { 0 }) - (if a.ui.input.take_key(gui.UP).is_some() { if a.work.files.two { a.cells_across() } else { 1 } } else { 0 }) + (if a.ui.input.take_key(gui.RIGHT).is_some() { 1 } else { 0 }) - (if a.ui.input.take_key(gui.LEFT).is_some() { 1 } else { 0 })
     if by == 0 { return }
     let to = if at is .Some(i) { std.num.clamp(i.to_i64() + by, 0, rows.len().to_i64() - 1) } else { 0 }
     let next = rows[to.to_u64()].path.clone()
-    a.choose_files([next.clone()])
-    a.work.files.anchor = next
+    if shift && !a.work.files.anchor.is_empty() { a.choose_up_to([r.path.clone() for r in rows], next) } else { a.choose_files([next.clone()]); a.work.files.anchor = next }
     a.work.files.show_chosen = true
 }
 
@@ -798,7 +801,7 @@ fn App.import_files(mut a: App, paths: Vec<str>) needs { Desk } {
         let to = a.free_path(folder, stem(base_name(from)), if end.is_empty() { "" } else { ".$end" })
         if (try copy_tree(from, join(root, to))) is .Err(e) { a.say(.Error, "${base_name(from)} could not be imported: ${e.why}") } else { copy_settings(from, join(root, to)); new.push(to) }
     }
-    if !new.is_empty() { a.choose_files(new.clone()); a.work.files.show_chosen = true; a.log.add(.Message, "Imported ${new.len()} ${if new.len() == 1 { "file" } else { "files" }} into $folder") }
+    if !new.is_empty() { a.choose_files(new); a.work.files.show_chosen = true; a.log.add(.Message, "Imported ${new.len()} ${if new.len() == 1 { "file" } else { "files" }} into $folder") }
     a.work.files.next_look = 0.0
 }
 

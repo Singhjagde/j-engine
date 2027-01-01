@@ -98,7 +98,7 @@ fn Game.take_in_flat(mut g: Game, ids: Vec<u64>) {
         let deep = if old is .Some(o) { o.on != now.on || o.parent != now.parent || o.scale != now.scale || o.owner != now.owner || g.matters_inside(o) || g.matters_inside(now) } else { false }
         let list: Vec<u64> = if deep { g.scene.family(id) } else { [id] }
         for k in list {
-            if g.flat.seen.get_cloned(k) is .Some(o) { again.insert(o.owner, true) }
+            if g.flat.seen.get_view(k) is .Some(o) { again.insert(o.owner, true) }
             let new = g.seen_flat(k)
             again.insert(new.owner, true)
             g.flat.seen.insert(k, new)
@@ -440,7 +440,7 @@ fn Game.restore_flat(mut g: Game) {
 }
 
 /// The object that hears about what the shape touches: the one with the body.
-fn Game.flat_owner_of(g: Game, shape: u64) -> u64 { let id = g.flat.world.shapes[shape].id >> 8; if g.flat.seen.get_cloned(id) is .Some(s) { s.owner } else { id } }
+fn Game.flat_owner_of(g: Game, shape: u64) -> u64 { let id = g.flat.world.shapes[shape].id >> 8; if g.flat.seen.get_view(id) is .Some(s) { s.owner } else { id } }
 
 /// Adds what touches since the last step.
 fn Game.note_flat_meetings(mut g: Game) {

@@ -140,7 +140,7 @@ pub fn Game.play_animation(mut g: Game, name: str = "", of: GameObject = ME) {
 /// Stops the animation. The picture that shows stays.
 pub fn Game.stop_animation(mut g: Game, of: GameObject = ME) { let id = g.who(of); if g.plays.get_cloned(id) is .Some(p) { p.on = false; g.plays.insert(id, p) } }
 /// Whether an animation plays, or the one with this name. One that does not loop ends by itself.
-pub fn Game.is_animation_playing(mut g: Game, name: str = "", of: GameObject = ME) -> bool { let id = g.who(of); if g.plays.get_cloned(id) is .Some(p) { p.on && (name.is_empty() || p.clip == name || clip_name(p.clip) == name) } else { false } }
+pub fn Game.is_animation_playing(mut g: Game, name: str = "", of: GameObject = ME) -> bool { let id = g.who(of); if g.plays.get_view(id) is .Some(p) { p.on && (name.is_empty() || p.clip == name || clip_name(p.clip) == name) } else { false } }
 /// How fast animations of the object run: 2 is twice as fast, and below zero they run backward.
 pub fn Game.set_animation_speed(mut g: Game, speed: f64, of: GameObject = ME) { g.set_number("Animation", "speed", speed, of) }
 

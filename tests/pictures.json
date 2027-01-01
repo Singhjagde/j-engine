@@ -3,6 +3,7 @@
   "projects": { "width": 1280, "height": 800, "scale": 1, "skip": [] },
   "window": { "width": 1280, "height": 800, "scale": 1, "skip": [[1228, 782, 50, 17]] },
   "flat": { "width": 1280, "height": 800, "scale": 1, "skip": [[1228, 782, 50, 17]] },
+  "sprites": { "width": 1280, "height": 800, "scale": 1, "skip": [[1228, 782, 50, 17]] },
   "prefab": { "width": 1280, "height": 800, "scale": 1, "skip": [[1228, 782, 50, 17]] },
   "small": { "width": 500, "height": 700, "scale": 1, "skip": [] },
   "settings": { "width": 1600, "height": 1000, "scale": 1.25, "skip": [[1524, 977, 74, 22], [790, 462, 180, 28]] }

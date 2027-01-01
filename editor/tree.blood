@@ -69,7 +69,7 @@ fn App.object_fits(a: App, id: u64, find: str) -> bool {
 }
 
 /// One line of the tree: the object, how deep it stands, and whether something is inside.
-priv struct TreeLine { id: u64, depth: u64, kids: bool }
+@derive(Copy) priv struct TreeLine { id: u64, depth: u64, kids: bool }
 
 priv fn App.tree_lines(a: App) -> Vec<TreeLine> {
     let find = std.text.lower(a.tree.search.trim())

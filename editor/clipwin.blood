@@ -66,7 +66,7 @@ priv fn App.new_clip_window(mut a: App, id: u64) needs { Desk } {
 }
 
 /// The left side: what plays, which clip it is, and what it changes.
-priv fn App.clip_side(mut a: App, making: u64) needs { Desk } {
+priv fn App.clip_side(mut a: App, making: u64) {
     let t = a.ui.theme
     let c = a.clip_now()
     let none = c.sprites.is_empty()
@@ -140,7 +140,7 @@ priv fn sample_text(i: u64, samples: f64) -> str {
 }
 
 /// The right side: the time above, and the pictures below it.
-priv fn App.clip_line(mut a: App) needs { Desk } {
+priv fn App.clip_line(mut a: App) {
     let t = a.ui.theme
     let c = a.clip_now()
     let n = c.sprites.len()

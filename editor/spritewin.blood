@@ -120,7 +120,6 @@ fn App.slice_sprites(mut a: App) {
 
 fn App.show_sprite_editor(mut a: App) needs { Desk } {
     let t = a.ui.theme
-    let z = a.text_part()
     // It follows the Project window as long as nothing would be lost.
     let chosen = a.chosen_file()
     let file = scene.file_of(chosen)
