@@ -27,7 +27,7 @@ pub fn find_home() -> str needs { std.sys.Fs, std.sys.Env, std.sys.Process } fai
         tries.push(dir)
     }
     for t in tries { if is_file("$t/host/web/engine.js") { return t.clone() } }
-    fail stopped("The engine's files are missing.", "Keep bengine.exe in the bin folder of blood-engine, or set BENGINE_HOME to that folder.")
+    fail stopped("The engine's files are missing.", "Keep this tool in the bin folder of J Engine, or set BENGINE_HOME to J Engine's folder.")
 }
 
 /// The Blood compiler: BLOOD_EXE, the normal install folder, or whatever is on PATH.
@@ -112,7 +112,7 @@ pub fn run_blood(p: Place, args: Vec<str>) -> Option<str> needs { std.sys.Proces
     c.cwd = p.game.clone()
     c.timeout_ns = 600_000_000_000
     let o = std.sys.Process.run_status(c) catch {
-        _ => fail stopped("The Blood compiler could not be started.", "Install Blood from https://github.com/anomalyco/blood, or set BLOOD_EXE to blood.exe.")
+        _ => fail stopped("The Blood compiler could not be started.", "Install Blood from https://github.com/anomalyco/blood, or set BLOOD_EXE to the path of its program.")
     }
     if o.status == (.Code { code: 0 }) { return .None }
     let said = std.text.trim("${o.stdout}\n${o.stderr}")

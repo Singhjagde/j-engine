@@ -59,7 +59,7 @@ fn copy_engine(home: str, to: str) needs { std.sys.Fs } fails { std.sys.IoError 
 
 /// `bengine.cmd` and `bengine.sh` in the game folder, so the tool works there without any setup.
 fn write_launcher(home: str, to: str) needs { std.sys.Fs } fails { std.sys.IoError } {
-    let exe = "$home/bin/bengine.exe"
+    let exe = "$home/bin/bengine${if std.os.target() is .Windows { ".exe" } else { "" }}"
     std.sys.write_text("$to/bengine.cmd", "@\"${std.text.replace(exe, "/", "\\")}\" --dir \"%~dp0.\" %*\r\n")?
     std.sys.write_text("$to/bengine.sh", "#!/bin/sh\nexec \"$exe\" --dir \"$$(dirname \"$$0\")\" \"$$@\"\n")?
 }

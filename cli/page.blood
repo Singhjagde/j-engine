@@ -81,7 +81,10 @@ pub fn find_browser() -> Option<str> needs { std.sys.Fs, std.sys.Env } {
             if is_file(p) { return .Some(p) }
         }
     }
-    for p in ["/usr/bin/google-chrome", "/usr/bin/chromium", "/Applications/Google Chrome.app/Contents/MacOS/Google Chrome"] {
+    for p in [
+        "/usr/bin/google-chrome", "/usr/bin/chromium", "/usr/bin/chromium-browser", "/usr/bin/microsoft-edge"
+        "/Applications/Google Chrome.app/Contents/MacOS/Google Chrome", "/Applications/Microsoft Edge.app/Contents/MacOS/Microsoft Edge"
+    ] {
         if is_file(p) { return .Some(p.clone()) }
     }
     .None
@@ -93,7 +96,7 @@ pub struct ShotAsk { out: str, steps: u32, input: str, look: str, width: u32, he
 pub fn shoot(p: Place, ask: ShotAsk) -> str
 needs { std.sys.Fs, std.sys.Process, std.sys.Env } fails { Stop, std.sys.IoError } {
     let .Some(browser) = find_browser() else {
-        fail stopped("Pictures need Chrome or Edge, and neither was found.", "Install one, or set BENGINE_BROWSER to its .exe file.")
+        fail stopped("Pictures need Chrome or Edge, and neither was found.", "Install one, or set BENGINE_BROWSER to the path of its program.")
     }
     if engine.read_script(ask.input) is .Err(e) { fail stopped(e, "Example: --input \"forward:60 look:90,0:30 fire\"") }
     let scene = good_scene(p)?
@@ -106,10 +109,11 @@ needs { std.sys.Fs, std.sys.Process, std.sys.Env } fails { Stop, std.sys.IoError
     std.sys.Fs.make_dir_all(std.path.parent(ask.out) ?? ".")?
     std.sys.write_text(html, page_in_one(p, scene, .Some(ShotPlan { steps: ask.steps, script: ask.input.clone(), width: ask.width, height: ask.height }))?)?
     let c = std.sys.command(browser)
+    // The last option of the first line lets computers without a graphics card draw, such as servers.
     c.args = [
-        "--headless=new", "--hide-scrollbars", "--no-first-run", "--enable-logging=stderr", "--force-device-scale-factor=1"
+        "--headless=new", "--hide-scrollbars", "--no-first-run", "--enable-logging=stderr", "--force-device-scale-factor=1", "--enable-unsafe-swiftshader"
         "--window-size=${ask.width},${ask.height}", "--virtual-time-budget=60000", "--user-data-dir=$profile"
-        "--screenshot=${ask.out}", "file:///${std.text.replace(html, " ", "%20")}"
+        "--screenshot=${ask.out}", "file://${if html.starts_with("/") { "" } else { "/" }}${std.text.replace(html, " ", "%20")}"
     ]
     c.timeout_ns = 120_000_000_000
     let ran = try std.sys.Process.run_status(c)

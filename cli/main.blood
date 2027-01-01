@@ -161,7 +161,7 @@ fails { Stop, std.sys.IoError, std.Malformed } {
         .Editor { project, web, port, open, build, dev } => open_editor(Place { home: find_home()?, game: "", blood: find_blood() }, EditorAsk { project: project.clone(), web, port, open, only_build: build, dev }, c.json)?
         .New { name, template } => {
             let to = create(find_home()?, find_blood(), c.dir, name, template)?
-            say("Made $to\nNext: go to that folder and run  .\\bengine.cmd preview --open", "{\"path\":${q(to)}}")
+            say("Made $to\nNext: go to that folder and run  ${if std.os.target() is .Windows { ".\\bengine.cmd" } else { "sh bengine.sh" }} preview --open", "{\"path\":${q(to)}}")
         }
         .Check => check(place(c.dir)?)?
         .Build => {

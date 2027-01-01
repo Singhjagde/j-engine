@@ -30,7 +30,7 @@ You need [Blood 0.0.28](https://github.com/anomalyco/blood/releases/tag/v0.0.28)
 - **Linux:** the X11 development packages (`libx11-dev libxcursor-dev libxrandr-dev libxinerama-dev libxi-dev libxext-dev`).
 - **macOS, Apple chip:** `brew install vulkan-loader molten-vk`, and `DYLD_FALLBACK_LIBRARY_PATH="$(brew --prefix)/lib"` in front of the command that opens the editor.
 
-Build the tool once, then let it build and open the editor:
+Build the tool once, then let it build and open the editor. On Linux and macOS its name is `bin/bengine`, without `.exe`:
 
 ```powershell
 blood build bengine.main -o bin/bengine.exe --release
@@ -65,7 +65,7 @@ In the browser, projects stay inside the browser on your computer. They cannot b
 | Windows 11 | By hand with NVIDIA and Intel graphics, and by automatic tests with a software driver |
 | Linux, x64 and ARM | Automatic tests only, with a software driver and no real screen |
 | macOS, Apple chip | Automatic tests only, on a virtual Mac |
-| Chrome, Edge | By hand on Windows, and by automatic tests in Chrome |
+| Chrome, Edge | By hand and by automatic tests on Windows; Chrome also by automatic tests on Linux |
 | Firefox, Safari, phones | Not tried. A browser needs WebGPU; the plan is to add WebGL 2 for the others. |
 
 ## Make a web game today
