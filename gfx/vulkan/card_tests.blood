@@ -6,7 +6,7 @@ priv const HEIGHT: u32 = 200
 
 /// Opens a card without a window. `None` when the computer has no Vulkan, which is fine unless
 /// JENGINE_GPU names a card. A card that is there must open.
-priv fn open_card() -> Option<gfx.vulkan.Card> needs { glfw.Glfw, gfx.vulkan.Vk, std.Unsafe, std.sys.Env, std.sys.Stdio } {
+fn open_card() -> Option<gfx.vulkan.Card> needs { glfw.Glfw, gfx.vulkan.Vk, std.Unsafe, std.sys.Env, std.sys.Stdio } {
     // GLFW finds the driver; its "null" platform needs no screen.
     glfw.Glfw.init_hint(0x0005_0003, 0x0006_0005)
     let wanted = std.sys.Env.var("JENGINE_GPU") ?? ""
@@ -28,7 +28,7 @@ priv fn show(mut card: gfx.vulkan.Card, mut g: gfx.Gpu, width: u32, height: u32)
     let pixels = try { card.draw(g, width, height)?; card.picture()? } catch { e => { std.sys.Stdio.eprintln(e.text()); [] } }
     g.clear()
     if std.sys.Env.var("JENGINE_PICTURE") is .Some(path) {
-        try { std.sys.Fs.write(path, image.png_encode(image.Image { w: width, h: height, pixels: pixels.clone() })?)? } catch { _ => std.sys.Stdio.eprintln("cannot write the picture") }
+        try { std.sys.Fs.write("$path/toolkit.png", image.png_encode(image.Image { w: width, h: height, pixels: pixels.clone() })?)? } catch { _ => std.sys.Stdio.eprintln("cannot write the picture") }
     }
     pixels
 }
@@ -38,12 +38,11 @@ priv fn at(pixels: Vec<u8>, x: u64, y: u64) -> [u8; 3] {
     [pixels[i], pixels[i + 1], pixels[i + 2]]
 }
 
-priv fn put(mut g: gfx.Gpu, x: f32) { g.bytes.push_u32_le(x.to_bits()) }
 
 /// The fonts and icons of the editor, straight from the assets folder.
 fn open_paint() -> gui.Paint needs { std.sys.Fs } fails { std.sys.IoError, gui.MissingAsset, pack.Damaged } {
     let files: Vec<pack.File> = []
-    for name in ["fonts/NotoSans-Regular.ttf", "fonts/NotoSans-SemiBold.ttf", "fonts/JetBrainsMono-Regular.ttf", "icons/stop.svg"] {
+    for name in ["fonts/Inter-Regular.ttf", "fonts/Inter-SemiBold.ttf", "fonts/JetBrainsMono-Regular.ttf", "icons/stop.svg"] {
         files.push(pack.File { name: name.clone(), bytes: std.sys.Fs.read("assets/$name")? })
     }
     gui.Paint.open(pack.read(pack.write(files))?)?
@@ -85,64 +84,6 @@ test "boxes, pictures, icons and letters land on the right pixels" {
             // The left stroke of the H, and the gap above its bar.
             assert at(p, 27, 150) == [255u8, 255, 255] && at(p, 36, 142) == gray
         }
-        card.close()
-        glfw.Glfw.terminate()
-    }
-}
-
-test "the 3D view is drawn into a texture with depth and smooth edges, then shown" {
-    provide { glfw.Glfw, gfx.vulkan.Vk, std.Unsafe, std.sys.Host } {
-        let .Some(card) = open_card() else { return }
-        let g = gfx.Gpu.new(card.screen_format())
-        let shader = std.sys.Fs.read("assets/shaders/ui.spv")?
-        let paint = open_paint()?
-        let grid = g.shader(std.sys.Fs.read("assets/shaders/grid.spv")?)
-        let view_layout = g.layout([gfx.Slot { kind: .Uniform, vertex: true }])
-        let sky = g.pipeline(gfx.PipelineInfo { shader: grid, layouts: [view_layout], depth: .Depth32, depth_write: false, depth_test: .Always, samples: 4 })
-        let uniforms = g.buffer(.Uniform, 160)
-        let view = g.group(view_layout, [.Buffer { buffer: uniforms, at: 0, size: 160 }])
-        let last: Vec<gfx.Texture> = []
-        // Sizes change as when a window is dragged; the old textures go away while frames are still on their way.
-        for round in 0u32..5u32 {
-            let (w, h) = (300 - round * 20, 160 + round * 8)
-            for t in last { g.free_texture(t) }
-            let info = gfx.TextureInfo { width: w, height: h, target: true, samples: 4 }
-            let smooth = g.texture(info)
-            let depth = g.texture(gfx.TextureInfo { format: .Depth32, ..info })
-            let flat = g.texture(gfx.TextureInfo { samples: 1, ..info })
-            for t in last { paint.forget(mut g, t) }
-            last = [smooth, depth, flat]
-            let from = g.start()
-            // Two meters above the ground, looking a little down: the eye, right, up and ahead. Then blue
-            // sky, green ground and no grid.
-            for n in [
-                0.0f32, 2.0, 5.0, 0.0, 0.7 * w.to_f32() / h.to_f32(), 0.0, 0.0, 0.0, 0.0, 0.69, -0.13, 0.0, 0.0, -0.19, -0.98, 0.0
-                0.0, 0.0, 1.0, 1.0, 0.0, 0.0, 1.0, 1.0, 0.0, 1.0, 0.0, 1.0, 0.0, 1.0, 0.0, 1.0
-                0.0, 1.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0
-            ] { put(mut g, n) }
-            g.write_since(uniforms, 0, from)
-            g.begin(gfx.Pass {
-                color: .Some(gfx.Target { texture: smooth, clear: .Some(gfx.Color {}), resolve: .Some(flat) })
-                depth: .Some(gfx.DepthTarget { texture: depth, clear: .Some(1.0) })
-            })
-            g.use_pipeline(sky)
-            g.use_group(0, view)
-            g.draw(3, 1, 0, 0)
-            g.end()
-            paint.clear()
-            paint.picture(gui.Rect { x: 10.0, y: 10.0, w: 300.0, h: 180.0 }, flat, gui.Corners {})
-            paint.show(mut g, shader, WIDTH, HEIGHT, DARK)
-            let p = show(mut card, mut g, WIDTH, HEIGHT)
-            assert at(p, 2, 2) == [51u8, 51, 51]
-            // Blue sky above, green ground below.
-            assert at(p, 160, 20) == [0u8, 0, 255] && at(p, 160, 185) == [0u8, 255, 0]
-        }
-        // A window that is hidden, then has another size.
-        paint.clear()
-        paint.show(mut g, shader, WIDTH, HEIGHT, DARK)
-        assert show(mut card, mut g, 0, 0).len() == WIDTH.to_u64() * HEIGHT.to_u64() * 4
-        paint.show(mut g, shader, 64, 32, DARK)
-        assert show(mut card, mut g, 64, 32).len() == 64 * 32 * 4
         card.close()
         glfw.Glfw.terminate()
     }

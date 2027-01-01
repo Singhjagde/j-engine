@@ -41,7 +41,7 @@ pub struct Atlas {
 
 pub fn Atlas.open(p: pack.Pack) -> Atlas fails { MissingAsset } {
     let a = Atlas { store: text.font.Store.new() }
-    for name in ["fonts/NotoSans-Regular.ttf", "fonts/NotoSans-SemiBold.ttf", "fonts/JetBrainsMono-Regular.ttf"] {
+    for name in ["fonts/Inter-Regular.ttf", "fonts/Inter-SemiBold.ttf", "fonts/JetBrainsMono-Regular.ttf"] {
         let bytes = p.get(name) ?? []
         a.faces.push(a.store.insert(bytes.to_vec()) catch { _ => fail MissingAsset { name: name.clone() } })
     }

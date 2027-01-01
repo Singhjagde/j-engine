@@ -195,6 +195,12 @@ pub fn Gpu.paint(mut g: Gpu, texture: Texture, x: u32, y: u32, width: u32, heigh
     g.commands.push(.Paint { texture, mip: 0, layer: 0, x, y, width, height, from, size: pixels.len().to_u32() })
 }
 
+/// Fills one of the smaller copies of a texture; 1 is half as large.
+pub fn Gpu.paint_mip(mut g: Gpu, texture: Texture, mip: u32, width: u32, height: u32, pixels: [u8]) {
+    let from = g.push(pixels)
+    g.commands.push(.Paint { texture, mip, layer: 0, x: 0, y: 0, width, height, from, size: pixels.len().to_u32() })
+}
+
 pub fn Gpu.sampler(mut g: Gpu, info: SamplerInfo) -> Sampler {
     let sampler = Sampler { id: next(mut g) }
     g.commands.push(.MakeSampler { sampler, info })
@@ -230,6 +236,7 @@ pub fn Gpu.pipeline(mut g: Gpu, move info: PipelineInfo) -> Pipeline {
 pub fn Gpu.begin(mut g: Gpu, pass: Pass) { g.commands.push(.Begin(pass)) }
 pub fn Gpu.end(mut g: Gpu) { g.commands.push(.End) }
 pub fn Gpu.use_pipeline(mut g: Gpu, pipeline: Pipeline) { g.commands.push(.UsePipeline(pipeline)) }
+/// Comes after `use_pipeline`, and stays for the next pipelines with the same layout in this place.
 pub fn Gpu.use_group(mut g: Gpu, index: u32, group: Group) { g.commands.push(.UseGroup { index, group, offset: .None }) }
 /// For a group with a `UniformOffset` slot. `at` must be a multiple of 256.
 pub fn Gpu.use_group_at(mut g: Gpu, index: u32, group: Group, at: u32) { g.commands.push(.UseGroup { index, group, offset: .Some(at) }) }

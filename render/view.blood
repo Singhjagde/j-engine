@@ -1,0 +1,194 @@
+/// Cameras, lights and what surrounds a scene, and the numbers that the shaders need from them.
+namespace render
+
+/// A camera. It looks along z of its turn.
+@derive(Copy, Eq)
+pub struct Eye {
+    position: math.Vec3 = math.Vec3 { x: 0.0, y: 0.0, z: 0.0 }
+    turn: math.Quat = math.Quat { x: 0.0, y: 0.0, z: 0.0, w: 1.0 }
+    /// How wide it sees up and down, in degrees.
+    angle: f32 = 60.0
+    /// Without perspective `half` says how much it sees instead: half the height, in meters.
+    flat: bool = false
+    half: f32 = 5.0
+    near: f32 = 0.3
+    far: f32 = 1000.0
+    /// The layers that it sees.
+    mask: u32 = 0xffffffff
+    sky: bool = true
+    back: gfx.Color = gfx.Color { r: 0.192, g: 0.302, b: 0.475, a: 1.0 }
+    /// Glow, curve and the other effects.
+    post: bool = true
+    shadows: bool = true
+    /// Surfaces show without light.
+    unlit: bool = false
+}
+
+pub fn Eye.right(e: Eye) -> math.Vec3 { e.turn.mul_vec3(math.Vec3.X) }
+pub fn Eye.up(e: Eye) -> math.Vec3 { e.turn.mul_vec3(math.Vec3.Y) }
+pub fn Eye.ahead(e: Eye) -> math.Vec3 { e.turn.mul_vec3(math.Vec3.Z) }
+/// Half the height of what it sees one meter ahead, or anywhere without perspective.
+pub fn Eye.reach(e: Eye) -> f32 { if e.flat { e.half } else { std.f32.tan(e.angle * 0.008_726_646) } }
+
+/// Turns places in the scene into places on the picture. Depth is 1 at `near` and 0 at `far`.
+pub fn Eye.matrix(e: Eye, wide: f32) -> math.Mat4 {
+    let k = 1.0 / e.reach()
+    let see = look(e.position, e.right(), e.up(), e.ahead())
+    let size = e.far - e.near
+    let lens = if e.flat {
+        columns(k / wide, k, math.Vec4 { x: 0.0, y: 0.0, z: -1.0 / size, w: 0.0 }, math.Vec4 { x: 0.0, y: 0.0, z: e.far / size, w: 1.0 })
+    } else {
+        columns(k / wide, k, math.Vec4 { x: 0.0, y: 0.0, z: -e.near / size, w: 1.0 }, math.Vec4 { x: 0.0, y: 0.0, z: e.near * e.far / size, w: 0.0 })
+    }
+    lens.mul(see)
+}
+
+priv fn columns(x: f32, y: f32, z: math.Vec4, w: math.Vec4) -> math.Mat4 { math.Mat4.from_cols(math.Vec4 { x, y: 0.0, z: 0.0, w: 0.0 }, math.Vec4 { x: 0.0, y, z: 0.0, w: 0.0 }, z, w) }
+
+/// Turns places in the scene into places as somebody at `from` sees them.
+priv fn look(from: math.Vec3, right: math.Vec3, up: math.Vec3, ahead: math.Vec3) -> math.Mat4 {
+    math.Mat4.from_cols(
+        math.Vec4 { x: right.x, y: up.x, z: ahead.x, w: 0.0 }, math.Vec4 { x: right.y, y: up.y, z: ahead.y, w: 0.0 }, math.Vec4 { x: right.z, y: up.z, z: ahead.z, w: 0.0 }
+        math.Vec4 { x: -right.dot(from), y: -up.dot(from), z: -ahead.dot(from), w: 1.0 }
+    )
+}
+
+/// The ray through a place on the picture, from 0 to 1 to the right and down.
+pub fn Eye.ray(e: Eye, x: f32, y: f32, wide: f32) -> (math.Vec3, math.Vec3) {
+    let k = e.reach()
+    let side = e.right().scale((x * 2.0 - 1.0) * k * wide).add(e.up().scale((1.0 - y * 2.0) * k))
+    if e.flat { (e.position.add(side), e.ahead()) } else { (e.position, e.ahead().add(side)) }
+}
+
+/// Where a place of the scene is on the picture, from 0 to 1, and how far ahead it is. `None` behind the camera.
+pub fn Eye.place(e: Eye, p: math.Vec3, wide: f32) -> Option<(f32, f32, f32)> {
+    let d = p.sub(e.position)
+    let deep = d.dot(e.ahead())
+    if !e.flat && deep < 0.001 { return .None }
+    let k = e.reach() * if e.flat { 1.0 } else { deep }
+    .Some((d.dot(e.right()) / (k * wide) * 0.5 + 0.5, 0.5 - d.dot(e.up()) / k * 0.5, deep))
+}
+
+@derive(Copy, Eq, Show) pub enum LampKind { Sun, Spot, Point }
+
+@derive(Copy, Eq)
+pub struct Lamp {
+    kind: LampKind = .Point
+    position: math.Vec3 = math.Vec3 { x: 0.0, y: 0.0, z: 0.0 }
+    ahead: math.Vec3 = math.Vec3 { x: 0.0, y: 0.0, z: 1.0 }
+    color: gfx.Color = gfx.Color { r: 1.0, g: 1.0, b: 1.0, a: 1.0 }
+    strength: f32 = 1.0
+    range: f32 = 10.0
+    /// The angles of a spot in degrees.
+    inner: f32 = 21.8
+    outer: f32 = 30.0
+    shadows: bool = false
+    soft: bool = true
+    /// How dark its shadows are.
+    dark: f32 = 1.0
+}
+
+@derive(Copy, Eq, Show) pub enum Ambient { Sky, Gradient, Plain }
+@derive(Copy, Eq, Show) pub enum Fog { None, Linear, Thick, Thicker }
+@derive(Copy, Eq, Show) pub enum Curve { None, Neutral, Film }
+
+/// The sky, the light from everywhere, the fog and the effects.
+@derive(Copy, Eq)
+pub struct Air {
+    sky: gfx.Color = gfx.Color { r: 0.235, g: 0.42, b: 0.659, a: 1.0 }
+    edge: gfx.Color = gfx.Color { r: 0.765, g: 0.855, b: 0.886, a: 1.0 }
+    ground: gfx.Color = gfx.Color { r: 0.353, g: 0.318, b: 0.286, a: 1.0 }
+    sky_strength: f32 = 1.0
+    sun_size: f32 = 0.04
+    from: Ambient = .Sky
+    strength: f32 = 1.0
+    /// For a gradient the light from above, the sides and below. Plain light takes the first.
+    above: gfx.Color = gfx.Color { r: 0.21, g: 0.23, b: 0.26, a: 1.0 }
+    beside: gfx.Color = gfx.Color { r: 0.11, g: 0.125, b: 0.133, a: 1.0 }
+    below: gfx.Color = gfx.Color { r: 0.047, g: 0.043, b: 0.035, a: 1.0 }
+    mirror: f32 = 1.0
+    fog: Fog = .None
+    fog_color: gfx.Color = gfx.Color { r: 0.5, g: 0.5, b: 0.5, a: 1.0 }
+    fog_density: f32 = 0.01
+    fog_start: f32 = 0.0
+    fog_end: f32 = 300.0
+    curve: Curve = .Neutral
+    bloom: f32 = 0.25
+    bloom_from: f32 = 0.9
+    /// Doublings of the brightness.
+    exposure: f32 = 0.0
+    /// From -100 to 100.
+    contrast: f32 = 0.0
+    saturation: f32 = 0.0
+    vignette: f32 = 0.2
+}
+
+/// A color for the screen as amounts of light.
+pub fn light_of(c: gfx.Color) -> math.Vec3 { math.Vec3 { x: part_of(c.r), y: part_of(c.g), z: part_of(c.b) } }
+priv fn part_of(x: f32) -> f32 { if x <= 0.04045 { x / 12.92 } else { std.f32.pow((x + 0.055) / 1.055, 2.4) } }
+
+/// The color of the sky in a direction, as the shader draws it without the sun.
+pub fn Air.at(a: Air, dir: math.Vec3) -> math.Vec3 {
+    let (top, edge, ground) = (light_of(a.sky), light_of(a.edge), light_of(a.ground))
+    if dir.y >= 0.0 { edge.lerp(top, 1.0 - std.f32.exp(-dir.y * 3.2)).scale(a.sky_strength) } else { edge.scale(0.72).lerp(ground, 1.0 - std.f32.exp(dir.y * 14.0)).scale(a.sky_strength) }
+}
+
+/// The light that reaches a surface which looks up, to the side and down.
+pub fn Air.around(a: Air) -> (math.Vec3, math.Vec3, math.Vec3) {
+    let (up, side, down) = match a.from {
+        .Plain => (light_of(a.above), light_of(a.above), light_of(a.above))
+        .Gradient => (light_of(a.above), light_of(a.beside), light_of(a.below))
+        .Sky => {
+            // The average of everything that each of them sees, by how straight it comes.
+            let (sum_up, sum_side, sum_down) = (math.Vec3.ZERO, math.Vec3.ZERO, math.Vec3.ZERO)
+            for i in 0..32 {
+                let y = (i.to_f32() + 0.5) / 16.0 - 1.0
+                let c = a.at(math.Vec3 { x: std.f32.sqrt(1.0 - y * y), y, z: 0.0 })
+                if y > 0.0 { sum_up = sum_up.add(c.scale(y)) } else { sum_down = sum_down.add(c.scale(-y)) }
+                sum_side = sum_side.add(c.scale(std.f32.sqrt(1.0 - y * y)))
+            }
+            (sum_up.scale(0.125), sum_side.scale(1.0 / 25.15), sum_down.scale(0.125))
+        }
+    }
+    (up.scale(a.strength), side.scale(a.strength), down.scale(a.strength))
+}
+
+/// Two directions square to `d` and to each other.
+priv fn beside(d: math.Vec3) -> (math.Vec3, math.Vec3) {
+    let right = (if std.f32.abs(d.y) > 0.99 { math.Vec3.X } else { math.Vec3.Y }).cross(d).normalize_or_zero()
+    (right, d.cross(right))
+}
+
+/// A picture of the scene as the sun sees it, for one stretch of what the camera sees. Returns the
+/// matrix and the size of a pixel in meters.
+fn sun_part(e: Eye, wide: f32, from: f32, to: f32, sun: math.Vec3, pixels: f32) -> (math.Mat4, f32) {
+    let k = e.reach()
+    // The ball around the stretch. Its size does not change when the camera turns, so shadows stay still.
+    // How far its near and its far corners are from the middle line.
+    let wide_by = std.f32.sqrt(1.0 + wide * wide)
+    let (a, b) = if e.flat { (k * wide_by, k * wide_by) } else { (k * wide_by * from, k * wide_by * to) }
+    let middle = std.f32.clamp(((to * to - from * from) + b * b - a * a) / (2.0 * std.f32.max(to - from, 0.0001)), from, to)
+    let radius = std.f32.ceil(std.f32.max(std.f32.sqrt((to - middle) * (to - middle) + b * b), std.f32.sqrt((middle - from) * (middle - from) + a * a)) * 16.0) / 16.0
+    let center = e.position.add(e.ahead().scale(middle))
+    let (right, up) = beside(sun)
+    let grain = radius * 2.0 / pixels
+    // It moves by whole pixels, or the edges of shadows would crawl.
+    let x = std.f32.floor(center.dot(right) / grain) * grain
+    let y = std.f32.floor(center.dot(up) / grain) * grain
+    let at = right.scale(x).add(up.scale(y)).add(sun.scale(center.dot(sun)))
+    let see = look(at.sub(sun.scale(radius)), right, up, sun)
+    let lens = columns(1.0 / radius, 1.0 / radius, math.Vec4 { x: 0.0, y: 0.0, z: 0.5 / radius, w: 0.0 }, math.Vec4 { x: 0.0, y: 0.0, z: 0.0, w: 1.0 })
+    (lens.mul(see), grain)
+}
+
+/// The same for a lamp that shines along `ahead` with an angle in degrees.
+fn lamp_part(at: math.Vec3, ahead: math.Vec3, angle: f32, range: f32) -> math.Mat4 {
+    let (right, up) = beside(ahead)
+    let near = std.f32.max(range * 0.004, 0.02)
+    let k = 1.0 / std.f32.tan(angle * 0.008_726_646)
+    let size = range - near
+    columns(k, k, math.Vec4 { x: 0.0, y: 0.0, z: range / size, w: 1.0 }, math.Vec4 { x: 0.0, y: 0.0, z: -near * range / size, w: 0.0 }).mul(look(at, right, up, ahead))
+}
+
+/// The six ways that a point shines, in the order that the shader expects.
+fn six_sides() -> Vec<math.Vec3> { [math.Vec3.X, math.Vec3.X.neg(), math.Vec3.Y, math.Vec3.Y.neg(), math.Vec3.Z, math.Vec3.Z.neg()] }

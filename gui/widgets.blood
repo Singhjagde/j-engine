@@ -1,7 +1,25 @@
 /// Buttons, ticks, choices, tabs, sliders, lists and dividers.
 namespace gui
 
+/// What a button looks like.
+@derive(Copy, Eq, Show)
+pub enum Face {
+    /// A button that stands by itself.
+    Push
+    /// The button that people most likely want.
+    Main
+    /// Without a background until the mouse is on it.
+    Flat
+    /// A part of a bar inside a window.
+    Bar
+    /// One of a strip of tools that lies over a picture.
+    Tool
+    /// A button on the bar at the top of the window.
+    Top
+}
+
 pub struct ButtonLook {
+    face: Face = .Push
     icon: view str = ""
     /// The icon's color; the text's when it is clear.
     color: gfx.Color = gfx.Color { r: 0.0, g: 0.0, b: 0.0, a: 0.0 }
@@ -9,18 +27,23 @@ pub struct ButtonLook {
     off: bool = false
     /// Pressed in, for switches.
     on: bool = false
-    /// Without a background until the mouse is on it.
-    flat: bool = false
-    /// The button that people most likely want.
-    main: bool = false
     small: bool = false
     /// A small arrow that tells of a menu.
     arrow: bool = false
     /// For little room: only the icon shows, and the name becomes the hint when there is no other.
     tight: bool = false
+    strong: bool = false
     w: Size = .Fit
+    h: f32 = 0.0
     align: Align = .Middle
 }
+
+/// The height of a line with a field or a button, in points.
+pub fn Ui.line_height(ui: Ui) -> f32 { std.f32.round(ui.text_size * 1.5) }
+/// The height of a line in lists and trees, in points.
+pub fn Ui.row_height(ui: Ui) -> f32 { std.f32.round(ui.text_size * 4.0 / 3.0) }
+/// The height of a bar inside a window, in points, without the line below it.
+pub fn Ui.bar_height(ui: Ui) -> f32 { ui.line_height() + 2.0 }
 
 /// A button with text, an icon or both. True when it was clicked.
 pub fn Ui.button(mut ui: Ui, name: str, look: ButtonLook = ButtonLook {}) -> bool {
@@ -31,6 +54,19 @@ pub fn Ui.button(mut ui: Ui, name: str, look: ButtonLook = ButtonLook {}) -> boo
 /// The place of a button in the last frame, for opening a menu below it.
 pub fn Ui.button_id(ui: Ui, name: str, icon: str = "") -> u64 { mix_id(ui.key(name), icon) }
 
+/// The ground of a button and the color of what stands on it.
+priv fn Theme.button_colors(t: Theme, look: ButtonLook, lit: bool, held: bool) -> (gfx.Color, gfx.Color) {
+    if look.off { return (match look.face { .Push | .Main => fade(t.button, 0.45), .Tool => fade(t.button, 0.45), .Top => fade(t.tool, 0.6), _ => CLEAR }, t.text_off) }
+    let down = held && lit || look.on
+    match look.face {
+        .Push | .Tool => (if down { t.button_down } else if lit { t.button_hover } else { t.button }, if down { t.text_strong } else if t.dark { hex(0xeeeeee) } else { t.text })
+        .Main => (mix(hex(0x2f6fd0), if lit { WHITE } else { BLACK }, if lit { 0.12 } else { 0.0 }), WHITE)
+        .Flat => (if down { t.bar_on } else if lit { t.bar_hover } else { CLEAR }, if lit || look.on { t.text_strong } else { t.text })
+        .Bar => (if down { t.bar_on } else if lit { t.bar_hover } else { CLEAR }, if look.on { t.text_strong } else { t.text })
+        .Top => (if down { t.tool_on } else if lit { t.tool_hover } else { t.tool }, if down { t.text_strong } else { t.text })
+    }
+}
+
 priv fn Ui.button_box(mut ui: Ui, id: u64, name: str, look: ButtonLook) -> bool {
     let t = ui.theme
     let m = ui.touch(id)
@@ -38,95 +74,106 @@ priv fn Ui.button_box(mut ui: Ui, id: u64, name: str, look: ButtonLook) -> bool 
     ui.tip(id, if only_icon && look.tip.is_empty() { name } else { look.tip })
     if only_icon { ui.name(id, name) }
     let lit = m.over && !look.off
-    let fill = if look.off { if look.flat { CLEAR } else { fade(t.button, 0.5) } } else if m.held && lit || look.on { if look.flat { t.chosen } else { t.button_down } } else if look.main { mix(t.accent, t.panel, if lit { 0.25 } else { 0.4 }) } else if lit { if look.flat { t.hover } else { t.button_hover } } else if look.flat { CLEAR } else { t.button }
-    let color = if look.off { t.text_off } else if look.main { if brightness(t.accent) > 0.6 && !t.dark { t.text_strong } else { WHITE } } else if look.on { t.accent } else if lit { t.text_strong } else { t.text }
-    let pad = if look.small { sides(3.0, 2.0) } else if only_icon { sides(6.0, 4.0) } else { sides(11.0, 4.0) }
+    let (fill, color) = t.button_colors(look, lit, m.held)
+    let pad = if look.small { sides(2.0, 1.0) } else if only_icon { sides(if look.face == .Push { 6.0 } else { 4.0 }, 0.0) } else { sides(if look.face == .Push || look.face == .Main { 10.0 } else { 6.0 }, 0.0) }
+    let height = if look.h > 0.0 { look.h } else { ui.line_height() + 2.0 }
     ui.open(id, Style {
-        w: look.w, pad, gap: 6.0, x: look.align, y: .Middle, solid: true, fill, radius: corners(t.radius)
-        min_h: if look.small { 0.0 } else { std.f32.ceil(ui.text_size * 1.4) + 8.0 }
-        border: if look.flat || look.main { CLEAR } else { t.line }
+        w: look.w, h: if look.small { .Fit } else if look.face == .Bar { GROW } else { .Px(height) }, pad, gap: 4.0, x: look.align, y: .Middle, solid: true, fill
+        min_h: if look.face == .Bar { height } else { 0.0 }
+        radius: if look.face == .Bar { Corners {} } else { corners(t.radius) }
+        border: if look.face == .Push && !look.small { t.button_line } else { CLEAR }
     })
     if !look.icon.is_empty() {
-        let tint = if look.color.a > 0.0 && !look.off { look.color } else { color }
-        ui.icon(look.icon, tint, if look.small { 14.0 } else { 16.0 })
+        let tint = if look.color.a > 0.0 && !look.off { look.color } else if look.color.a > 0.0 { fade(look.color, 0.4) } else { color }
+        ui.icon(look.icon, tint, if look.small { 12.0 } else { ui.icon_size() })
     }
-    if !only_icon { ui.text(name, color: .Some(color)) }
-    if look.arrow { ui.icon("down", color, 10.0) }
+    if !only_icon { ui.text(name, color: .Some(color), font: if look.strong { .Strong } else { .Normal }) }
+    if look.arrow { ui.icon("drop", color, 8.0) }
     ui.close()
     if look.off { return false }
     // Enter presses the main button of the dialog in front, unless a field has the keyboard.
-    let entered = look.main && ui.in_front && ui.focus == 0 && ui.popups.is_empty() && ui.input.take_enter()
+    let entered = look.face == .Main && ui.in_front && ui.focus == 0 && ui.popups.is_empty() && ui.input.take_enter()
     m.clicked || entered
 }
 
-/// A box with a tick. True when it changed.
-pub fn Ui.check(mut ui: Ui, name: str, mut on: bool, off: bool = false) -> bool {
+/// Icons grow with the text.
+pub fn Ui.icon_size(ui: Ui) -> f32 { std.f32.round(ui.text_size * 1.2) }
+
+/// A box with a tick, and its name beside it. True when it changed. With `mixed` it stands for several
+/// values that differ.
+pub fn Ui.check(mut ui: Ui, name: str, mut on: bool, off: bool = false, show: bool = true, mixed: bool = false) -> bool {
     let id = ui.key(name)
     let t = ui.theme
     let m = ui.touch(id)
     let lit = m.over && !off
-    ui.open(id, gap: 7.0, y: .Middle, solid: true, pad: sides(2.0, 3.0), min_h: std.f32.ceil(ui.text_size * 1.4) + 8.0)
-    ui.group(Style {
-        w: .Px(16.0), h: .Px(16.0), x: .Middle, y: .Middle, radius: corners(3.0), border: if on { CLEAR } else { mix(t.line, t.text_dim, 0.5) }
-        fill: if on { if off { fade(t.accent, 0.4) } else { mix(t.accent, t.panel, 0.25) } } else if lit { t.button_hover } else { t.field }
-    })
-    if on { ui.icon("check", WHITE, 12.0) }
+    let side = std.f32.round(ui.text_size * 1.15)
+    ui.open(id, gap: 5.0, y: .Middle, solid: true, h: .Px(ui.line_height()))
+    ui.group(w: .Px(side), h: .Px(side), x: .Middle, y: .Middle, radius: corners(3.0), border: if lit { t.thumb } else { t.field_line }, fill: if off { fade(t.field, 0.5) } else { t.field })
+    if mixed { ui.group(w: .Px(7.0), h: .Px(2.0), fill: t.text); ui.close() } else if on { ui.icon("check", if off { t.text_off } else { t.text_strong }, side - 2.0) }
     ui.close()
-    if !name.is_empty() { ui.text(name, color: .Some(if off { t.text_off } else { t.text })) }
+    if show && !name.is_empty() { ui.text(name, color: .Some(if off { t.text_off } else { t.text })) } else { ui.name(id, name) }
     ui.close()
-    if m.clicked && !off { on = !on; return true }
+    if m.clicked && !off { on = mixed || !on; return true }
     false
 }
 
 /// One of several choices, picked from a menu. True when it changed.
-pub fn Ui.choice(mut ui: Ui, name: str, names: Vec<str>, mut at: u64, w: Size = .Grow(1.0), off: bool = false) -> bool {
+pub fn Ui.choice(mut ui: Ui, name: str, names: Vec<str>, mut at: u64, w: Size = .Grow(1.0), off: bool = false, mixed: bool = false) -> bool {
     let id = ui.key(name)
-    let t = ui.theme
-    let m = ui.touch(id)
     let list = mix_id(id, "list")
-    let shows = ui.popup_shows(list)
-    let r = ui.rect(id)
-    if m.pressed && !off { ui.show_popup(list, r.x, r.bottom() + 1.0) }
-    ui.open(id, Style {
-        w, h: .Px(std.f32.ceil(ui.text_size * 1.4) + 8.0), min_w: 40.0, pad: Edges { l: 8.0, r: 6.0 }, gap: 6.0, y: .Middle, solid: true, radius: corners(t.radius), border: t.line
-        fill: if off { fade(t.button, 0.5) } else if m.over || shows { t.button_hover } else { t.button }
-    })
-    ui.text(names.get_cloned(at) ?? "", w: GROW, color: .Some(if off { t.text_off } else { t.text }))
-    ui.icon("down", if off { t.text_off } else { t.text_dim }, 10.0)
-    ui.close()
+    ui.choice_box(id, if mixed { "—" } else { names.get_cloned(at) ?? "" }, "", w, off)
+    if !ui.popup_shows(list) { return false }
     let items: Vec<Item<u64>> = []
-    for i in 0..names.len() { items.push(Item { text: names[i].clone(), act: .Some(i), on: .Some(i == at) }) }
-    if ui.menu(list, move items) is .Some(i) { if i != at { at = i; return true } }
+    for i in 0..names.len() { if names[i] == "-" { items.push(Item { line: true }) } else { items.push(Item { text: names[i].clone(), act: .Some(i), on: .Some(i == at && !mixed) }) } }
+    if ui.menu(list, move items) is .Some(i) { if i != at || mixed { at = i; return true } }
     false
 }
 
-/// A bar that is dragged between two values. True when it changed.
-pub fn Ui.slider(mut ui: Ui, name: str, mut value: f64, low: f64, high: f64, step: f64, w: Size = .Grow(1.0)) -> bool {
+/// The field of a choice. A press opens the pop-up `id` + "list" below it, which the caller shows.
+pub fn Ui.choice_box(mut ui: Ui, id: u64, text: str, icon: str = "", w: Size = .Grow(1.0), off: bool = false) {
+    let t = ui.theme
+    let m = ui.touch(id)
+    let list = mix_id(id, "list")
+    let r = ui.rect(id)
+    if m.pressed && !off { ui.show_popup(list, r.x, r.bottom() + 1.0) }
+    ui.open(id, Style {
+        w, h: .Px(ui.line_height()), min_w: 30.0, pad: Edges { l: 5.0, r: 5.0 }, gap: 4.0, y: .Middle, solid: true, radius: corners(t.radius), border: t.button_line
+        fill: if off { fade(t.choice, 0.5) } else if m.over || ui.popup_shows(list) { t.choice_hover } else { t.choice }
+    })
+    if !icon.is_empty() { ui.icon(icon, WHITE, ui.icon_size()) }
+    ui.text(text, w: GROW, color: .Some(if off { t.text_off } else { t.text }))
+    ui.icon("drop", if off { t.text_off } else { t.text }, 8.0)
+    ui.close()
+}
+/// The pop-up that belongs to a `choice_box`.
+pub fn list_of(id: u64) -> u64 { mix_id(id, "list") }
+
+/// A bar with a knob that is dragged between two values. True when it changed.
+pub fn Ui.slider(mut ui: Ui, name: str, mut value: f64, low: f64, high: f64, step: f64, w: Size = .Grow(1.0), off: bool = false) -> bool {
     let id = ui.key(name)
     let old = value
     let t = ui.theme
     let m = ui.touch(id)
     let r = ui.rect(id)
-    let height = std.f32.ceil(ui.text_size * 1.4) + 8.0
-    if m.held && r.w > 12.0 {
+    let height = ui.line_height()
+    if m.held && r.w > 12.0 && !off {
         let part = ((ui.mouse().0 - r.x - 6.0) / (r.w - 12.0)).to_f64()
         value = std.f64.clamp(low + std.f64.round(std.f64.clamp(part, 0.0, 1.0) * (high - low) / step) * step, low, high)
     }
     let part = if high > low { ((value - low) / (high - low)).to_f32() } else { 0.0 }
     let x = 6.0 + std.f32.clamp(part, 0.0, 1.0) * std.f32.max(r.w - 12.0, 0.0)
-    ui.open(id, w: w, h: .Px(height), min_w: 60.0, solid: true)
-    let mid = height * 0.5
-    ui.draw_box(Rect { x: 2.0, y: mid - 2.0, w: std.f32.max(r.w - 4.0, 0.0), h: 4.0 }, t.field, radius: 2.0)
-    ui.draw_box(Rect { x: 2.0, y: mid - 2.0, w: x - 2.0, h: 4.0 }, mix(t.accent, t.panel, 0.35), radius: 2.0)
-    ui.draw_box(Rect { x: x - 6.0, y: mid - 6.0, w: 12.0, h: 12.0 }, if m.held || m.over { t.text_strong } else { t.text }, radius: 6.0)
+    ui.open(id, w: w, h: .Px(height), min_w: 20.0, solid: true)
+    let mid = std.f32.round(height * 0.5)
+    ui.draw_box(Rect { x: 1.0, y: mid - 1.0, w: std.f32.max(r.w - 2.0, 0.0), h: 2.0 }, t.groove, radius: 1.0)
+    ui.draw_box(Rect { x: x - 5.5, y: mid - 5.5, w: 11.0, h: 11.0 }, if off { t.groove } else if m.held || m.over { mix(t.thumb, t.text, 0.75) } else { mix(t.thumb, t.text, 0.5) }, radius: 5.5)
     ui.close()
     value != old
 }
 
 /// A thin line between groups of things in a row.
 pub fn Ui.divider(mut ui: Ui) {
-    let line = ui.theme.line
-    ui.group(h: .Px(std.f32.ceil(ui.text_size * 1.4) + 4.0), pad: sides(4.0, 2.0))
+    let line = ui.theme.bar_line
+    ui.group(h: GROW, min_h: ui.line_height(), pad: sides(0.0, 0.0))
     ui.group(w: .Px(1.0), h: GROW, fill: line)
     ui.close()
     ui.close()
@@ -134,16 +181,33 @@ pub fn Ui.divider(mut ui: Ui) {
 /// A thin line between things in a column.
 pub fn Ui.rule(mut ui: Ui) { let line = ui.theme.line; ui.group(w: GROW, h: .Px(1.0), fill: line); ui.close() }
 
-pub struct Tab { name: str, icon: str = "", color: gfx.Color = gfx.Color { r: 0.0, g: 0.0, b: 0.0, a: 0.0 }, close: bool = false, tip: str = "" }
+/// Opens a bar inside a window, with a line below it. Close it with `end_bar`.
+pub fn Ui.bar(mut ui: Ui, id: u64, pad: f32 = 0.0, gap: f32 = 0.0) {
+    let t = ui.theme
+    ui.group(dir: .Column, w: GROW)
+    ui.open(id, w: GROW, h: .Px(ui.bar_height()), fill: t.bar, y: .Middle, gap: gap, pad: sides(pad, 0.0), solid: true, clip: true)
+}
+pub fn Ui.end_bar(mut ui: Ui) {
+    let line = ui.theme.bar_line
+    ui.close()
+    ui.group(w: GROW, h: .Px(1.0), fill: line)
+    ui.close()
+    ui.close()
+}
+
+pub struct Tab { name: str, icon: str = "", tip: str = "" }
 
 /// What happened to a row of tabs: which one was picked, closed, right-clicked or is being dragged away.
 @derive(Copy, Eq, Show) pub struct TabEvent { picked: Option<u64> = .None, closed: Option<u64> = .None, right: Option<u64> = .None, dragged: Option<u64> = .None }
 
-/// The tabs themselves; put them in a row that gives the background.
-pub fn Ui.tabs(mut ui: Ui, name: str, tabs: Vec<Tab>, chosen: u64) -> TabEvent {
+/// The height of a strip of tabs.
+pub fn Ui.tab_height(ui: Ui) -> f32 { ui.text_size * 2.0 }
+
+/// The tabs themselves; put them in a row that gives the background. `focused` marks the one in front
+/// with a blue line, because its window has the keyboard.
+pub fn Ui.tabs(mut ui: Ui, name: str, tabs: Vec<Tab>, chosen: u64, focused: bool = false) -> TabEvent {
     let out = TabEvent {}
     let t = ui.theme
-    let round = t.radius
     let row = ui.key(name)
     let s = ui.scroll(row)
     if chosen < tabs.len() {
@@ -155,6 +219,7 @@ pub fn Ui.tabs(mut ui: Ui, name: str, tabs: Vec<Tab>, chosen: u64) -> TabEvent {
             if r.x < all.x { ui.set_scroll(row, s.x + r.x - all.x, 0.0) } else if r.right() > all.right() { ui.set_scroll(row, s.x + r.right() - all.right(), 0.0) }
         }
     }
+    let height = ui.tab_height()
     ui.open(row, scroll_x: true)
     for i in 0..tabs.len() {
         let id = mix_id(row, tabs[i].name)
@@ -163,15 +228,15 @@ pub fn Ui.tabs(mut ui: Ui, name: str, tabs: Vec<Tab>, chosen: u64) -> TabEvent {
         if m.pressed { out.picked = .Some(i) }
         if m.right { out.right = .Some(i) }
         if m.dragged { out.dragged = .Some(i) }
-        if m.middle && tabs[i].close { out.closed = .Some(i) }
+        if m.middle { out.closed = .Some(i) }
         ui.tip(id, tabs[i].tip)
-        ui.open(id, dir: .Column, solid: true, clip: true, radius: Corners { tl: round, tr: round }, fill: if on { t.panel } else if m.over { fade(t.panel, 0.5) } else { CLEAR })
-        ui.group(w: GROW, h: .Px(2.0), fill: if on { t.accent } else { CLEAR })
+        ui.open(id, dir: .Column, solid: true, clip: true, h: .Px(height), radius: Corners { tl: 2.0, tr: 2.0 }, fill: if on { t.bar } else if m.over { fade(t.bar, 0.5) } else { CLEAR })
+        ui.group(w: GROW, h: .Px(2.0), fill: if on && focused { t.accent } else { CLEAR })
         ui.close()
-        ui.group(pad: Edges { l: 11.0, t: 3.0, r: if tabs[i].close { 5.0 } else { 11.0 }, b: 5.0 }, gap: 6.0, y: .Middle)
-        if !tabs[i].icon.is_empty() { ui.icon(tabs[i].icon, if tabs[i].color.a > 0.0 { tabs[i].color } else if on { t.text_strong } else { t.text_dim }) }
-        ui.text(tabs[i].name, color: .Some(if on { t.text_strong } else if m.over { t.text } else { t.text_dim }))
-        if tabs[i].close { if ui.button("", icon: "close", flat: true, small: true, tip: "Close") { out.closed = .Some(i) } }
+        ui.group(pad: Edges { l: 8.0, r: 11.0 }, gap: 5.0, h: GROW, y: .Middle)
+        let color = if on { t.text_strong } else if t.dark { t.text } else { t.text_dim }
+        if !tabs[i].icon.is_empty() { ui.icon(tabs[i].icon, color) }
+        ui.text(tabs[i].name, color: .Some(color))
         ui.close()
         ui.close()
     }
@@ -180,16 +245,16 @@ pub fn Ui.tabs(mut ui: Ui, name: str, tabs: Vec<Tab>, chosen: u64) -> TabEvent {
     let arrows = mix_id(row, "arrows")
     if s.most_x > ui.rect(arrows).w + 0.5 {
         ui.open(arrows, h: GROW, y: .Middle)
-        if ui.button("", icon: "left", flat: true, small: true, off: s.x <= 0.0, tip: "Tabs further left") { ui.set_scroll(row, s.x - s.view_w * 0.7, 0.0) }
-        if ui.button("", icon: "right", flat: true, small: true, off: s.x >= s.most_x, tip: "Tabs further right") { ui.set_scroll(row, s.x + s.view_w * 0.7, 0.0) }
+        if ui.button("", face: .Flat, icon: "left", small: true, off: s.x <= 0.0, tip: "Tabs further left") { ui.set_scroll(row, s.x - s.view_w * 0.7, 0.0) }
+        if ui.button("", face: .Flat, icon: "right", small: true, off: s.x >= s.most_x, tip: "Tabs further right") { ui.set_scroll(row, s.x + s.view_w * 0.7, 0.0) }
         ui.close()
     }
     out
 }
 
-/// A bar between two areas that is dragged to change `size`. `way` is 1 when dragging right or down
+/// A gap between two areas that is dragged to change `size`. `way` is 1 when dragging right or down
 /// makes the area larger, and -1 when it makes it smaller. True while it changes.
-pub fn Ui.splitter(mut ui: Ui, name: str, beside: bool, mut size: f32, low: f32, high: f32, way: f32) -> bool {
+pub fn Ui.splitter(mut ui: Ui, name: str, beside: bool, mut size: f32, low: f32, high: f32, way: f32 = 1.0) -> bool {
     let id = ui.key(name)
     let t = ui.theme
     let m = ui.touch(id)
@@ -197,26 +262,27 @@ pub fn Ui.splitter(mut ui: Ui, name: str, beside: bool, mut size: f32, low: f32,
     let old = size
     if m.pressed { ui.picker.rest = size.to_f64() }
     if m.held {
-        // The bar stays under the mouse even after it went past a limit.
+        // The gap stays under the mouse even after it went past a limit.
         ui.picker.rest += ((if beside { m.dx } else { m.dy }) * way).to_f64()
         size = std.f32.max(std.f32.min(ui.picker.rest.to_f32(), high), low)
     }
-    let r = ui.rect(id)
-    ui.open(id, w: if beside { .Px(5.0) } else { GROW }, h: if beside { GROW } else { .Px(5.0) }, solid: true, fill: t.outside)
-    if m.over || m.held {
-        let c = if m.held { t.accent } else { fade(t.text, 0.35) }
-        if beside { ui.draw_box(Rect { x: 2.0, y: r.h * 0.5 - 16.0, w: 2.0, h: 32.0 }, c, radius: 1.0) } else { ui.draw_box(Rect { x: r.w * 0.5 - 16.0, y: 2.0, w: 32.0, h: 2.0 }, c, radius: 1.0) }
-    }
+    // The gap is thin, but the mouse finds it a little beside it too.
+    ui.group(w: if beside { .Px(2.0) } else { GROW }, h: if beside { GROW } else { .Px(2.0) }, fill: if m.held { t.accent } else { t.outside })
+    ui.open(id, w: if beside { .Px(8.0) } else { .Part(1.0) }, h: if beside { .Part(1.0) } else { .Px(8.0) }, solid: true, float: .Some(Float { dx: if beside { -3.0 } else { 0.0 }, dy: if beside { 0.0 } else { -3.0 }, layer: 2, keep_inside: false }))
+    ui.close()
     ui.close()
     size != old
 }
+
+/// The width of the bar at the side of an area that scrolls.
+priv const SCROLL_BAR: f32 = 12.0
 
 /// Opens an area whose content may be taller than it, with a bar at its side. Close it with `end_area`.
 pub fn Ui.area(mut ui: Ui, name: str, style: Style) -> u64 {
     let id = ui.key(name)
     let s = ui.scroll(id)
     ui.open(mix_id(id, "outer"), w: GROW, h: GROW, dir: .Stack, fill: style.fill, radius: style.radius, border: style.border, border_w: style.border_w, min_h: style.min_h)
-    let room = if s.most_y > 0.0 { 10.0 } else { 0.0 }
+    let room = if s.most_y > 0.0 { SCROLL_BAR } else { 0.0 }
     ui.open(id, Style { w: GROW, h: GROW, dir: .Column, scroll_y: true, pad: Edges { r: style.pad.r + room, ..style.pad }, gap: style.gap })
     id
 }
@@ -238,9 +304,9 @@ pub fn Ui.end_area(mut ui: Ui, id: u64) {
         // A press beside the grip moves one page.
         if bar.pressed { let below = ui.mouse().1 > ui.rect(grip).y; ui.set_scroll(id, s.x, s.y + if below { s.view_h * 0.9 } else { -s.view_h * 0.9 }) }
         ui.group(w: GROW, h: GROW, x: .End)
-        ui.open(track, w: .Px(10.0), h: GROW, dir: .Column, solid: true, pad: sides(2.0, 0.0))
+        ui.open(track, w: .Px(SCROLL_BAR), h: GROW, dir: .Column, solid: true, pad: sides(2.0, 0.0), fill: t.track)
         ui.space(GROW, .Px(if s.most_y > 0.0 { s.y / s.most_y * way } else { 0.0 }))
-        ui.open(grip, w: GROW, h: .Px(length), solid: true, radius: corners(3.0), fill: fade(t.text, if m.held { 0.5 } else if m.over { 0.36 } else { 0.2 }))
+        ui.open(grip, w: GROW, h: .Px(length), solid: true, radius: corners(4.0), fill: if m.held || m.over { mix(t.thumb, t.text, 0.25) } else { t.thumb })
         ui.close()
         ui.close()
         ui.close()
@@ -271,39 +337,55 @@ pub fn Ui.end_rows(mut ui: Ui, id: u64) {
 @derive(Copy)
 pub struct RowLook {
     icon: view str = ""
+    /// The icon's color; its own colors when it is clear.
     color: gfx.Color = gfx.Color { r: 0.0, g: 0.0, b: 0.0, a: 0.0 }
+    text_color: gfx.Color = gfx.Color { r: 0.0, g: 0.0, b: 0.0, a: 0.0 }
     /// How deep it is in a tree.
     depth: u64 = 0
     /// Whether what is inside shows. `None` when nothing is inside.
     open: Option<bool> = .None
+    /// Without room for the arrow, for lists that are no trees.
+    plain: bool = false
     chosen: bool = false
+    /// The window with the list does not have the keyboard.
+    away: bool = false
+    /// Every second row is a little lighter.
+    odd: bool = false
+    /// Something may be dropped here.
+    target: bool = false
     dim: bool = false
     height: f32 = 0.0
+    /// Room in front, in points.
+    left: f32 = 2.0
     strong: bool = false
 }
-@derive(Copy, Eq, Show) pub struct RowEvent { picked: bool = false, double: bool = false, right: bool = false, folded: bool = false, dragged: bool = false, over: bool = false }
+@derive(Copy, Eq, Show) pub struct RowEvent { picked: bool = false, clicked: bool = false, double: bool = false, right: bool = false, folded: bool = false, dragged: bool = false, over: bool = false }
 
 /// Opens a line of a list or tree. Add things at its right end, then call `close`.
 pub fn Ui.row(mut ui: Ui, id: u64, text: str, look: RowLook = RowLook {}) -> RowEvent {
     let t = ui.theme
     let m = ui.touch(id)
-    let out = RowEvent { picked: m.pressed, double: m.double, right: m.right, dragged: m.dragged, over: m.over }
+    let out = RowEvent { picked: m.pressed, clicked: m.clicked && !ui.dragged, double: m.double, right: m.right, dragged: m.dragged, over: m.over }
     let height = if look.height > 0.0 { look.height } else { ui.row_height() }
-    ui.open(id, w: GROW, h: .Px(height), pad: Edges { l: 4.0 + look.depth.to_f32() * 16.0, r: 6.0 }, gap: 5.0, y: .Middle, solid: true, radius: corners(t.radius), fill: if look.chosen { t.chosen } else if m.over { t.hover } else { CLEAR })
+    let on = look.chosen && !look.away
+    ui.open(id, Style {
+        w: GROW, h: .Px(height), pad: Edges { l: look.left + look.depth.to_f32() * ui.text_size * 1.17, r: 4.0 }, gap: 3.0, y: .Middle, solid: true
+        fill: if look.chosen { if look.away { t.chosen_off } else { t.chosen } } else if m.over { mix(if look.odd { t.row } else { t.panel }, WHITE, if t.dark { 0.04 } else { 0.25 }) } else if look.odd { t.row } else { CLEAR }
+        border: if look.target { t.accent } else { CLEAR }
+    })
+    let color = if on { t.on_chosen() } else if look.text_color.a > 0.0 { if look.dim { fade(look.text_color, 0.55) } else { look.text_color } } else if look.dim { t.text_off } else { t.text }
     if look.open is .Some(open) {
         let arrow = mix_id(id, "arrow")
         let a = ui.touch(arrow)
-        ui.open(arrow, w: .Px(14.0), h: GROW, x: .Middle, y: .Middle, solid: true)
-        ui.icon(if open { "down" } else { "right" }, if a.over { t.text_strong } else { t.text_dim }, 11.0)
+        ui.open(arrow, w: .Px(13.0), h: GROW, x: .Middle, y: .Middle, solid: true)
+        ui.icon(if open { "fold-open" } else { "fold-shut" }, if a.over { t.text_strong } else { t.text_dim }, 10.0)
         ui.close()
         if a.pressed { out.folded = true }
-    } else { ui.space(.Px(14.0), .Px(1.0)) }
-    if !look.icon.is_empty() { ui.icon(look.icon, if look.color.a > 0.0 { look.color } else { t.text }) }
-    ui.text(text, w: GROW, font: if look.strong { .Strong } else { .Normal }, color: .Some(if look.dim { t.text_dim } else if look.chosen { t.text_strong } else { t.text }))
+    } else if !look.plain { ui.space(.Px(13.0), .Px(1.0)) }
+    if !look.icon.is_empty() { ui.icon(look.icon, fade(if look.color.a > 0.0 { look.color } else { WHITE }, if look.dim { 0.5 } else { 1.0 }), ui.icon_size()) }
+    ui.text(text, w: GROW, font: if look.strong { .Strong } else { .Normal }, color: .Some(color))
     out
 }
-/// The height of a line in lists and trees, in points.
-pub fn Ui.row_height(ui: Ui) -> f32 { std.f32.ceil(ui.text_size * 1.4) + 4.0 }
 
 /// A heading that hides and shows what is below it. Returns whether that shows.
 pub fn Ui.section(mut ui: Ui, name: str, icon: str = "", starts_open: bool = true) -> bool {
@@ -312,19 +394,44 @@ pub fn Ui.section(mut ui: Ui, name: str, icon: str = "", starts_open: bool = tru
     let m = ui.touch(id)
     let open = ui.folds.get_cloned(id) ?? starts_open
     if m.clicked { open = !open; ui.folds.insert(id, open) }
-    ui.open(id, w: GROW, pad: sides(6.0, 4.0), gap: 6.0, y: .Middle, solid: true, radius: corners(t.radius), fill: if m.over { mix(t.heading, t.text, 0.06) } else { t.heading })
-    ui.icon(if open { "down" } else { "right" }, t.text_dim, 11.0)
+    ui.open(id, w: GROW, h: .Px(ui.line_height() + 2.0), pad: sides(4.0, 0.0), gap: 4.0, y: .Middle, solid: true, fill: if m.over { t.heading_hover } else { t.heading })
+    ui.icon(if open { "fold-open" } else { "fold-shut" }, t.text_dim, 10.0)
     if !icon.is_empty() { ui.icon(icon, t.text) }
     ui.text(name, font: .Strong, w: GROW)
     ui.close()
     open
 }
 
+/// The same without a background, for groups of values inside a component.
+pub fn Ui.fold(mut ui: Ui, name: str, starts_open: bool = false, strong: bool = false) -> bool {
+    let id = ui.key(name)
+    let t = ui.theme
+    let m = ui.touch(id)
+    let open = ui.folds.get_cloned(id) ?? starts_open
+    if m.clicked { open = !open; ui.folds.insert(id, open) }
+    ui.open(id, w: GROW, h: .Px(ui.line_height()), gap: 3.0, y: .Middle, solid: true)
+    ui.icon(if open { "fold-open" } else { "fold-shut" }, if m.over { t.text_strong } else { t.text_dim }, 10.0)
+    ui.text(name, w: GROW, font: if strong { .Strong } else { .Normal })
+    ui.close()
+    open
+}
+
+@derive(Copy, Eq, Show) pub enum Mood { Info, Warning, Error }
+
+/// A box with an icon and a few words about what is going on.
+pub fn Ui.help_box(mut ui: Ui, text: str, mood: Mood = .Info) {
+    let t = ui.theme
+    ui.group(w: GROW, pad: sides(6.0, 5.0), gap: 7.0, y: .Middle, radius: corners(t.radius), border: t.bar_line, fill: fade(if t.dark { WHITE } else { BLACK }, 0.035))
+    ui.icon(match mood { .Info => "info", .Warning => "warning", .Error => "error" }, match mood { .Info => t.text, .Warning => t.warning, .Error => t.bad }, 22.0)
+    ui.text(text, wrap: true, w: GROW, size: ui.text_size * 0.92)
+    ui.close()
+}
+
 /// Shows an icon and a few words in the middle of an empty area.
 pub fn Ui.notice(mut ui: Ui, icon: str, title: str, text: str) {
     let t = ui.theme
     ui.group(dir: .Column, w: GROW, h: GROW, x: .Middle, y: .Middle, gap: 8.0, pad: edges(16.0))
-    if !icon.is_empty() { ui.icon(icon, fade(t.text_dim, 0.7), 40.0) }
+    if !icon.is_empty() { ui.icon(icon, fade(t.text_dim, 0.7), 36.0) }
     if !title.is_empty() { ui.text(title, font: .Strong, wrap: true, align: .Middle, color: .Some(t.text)) }
     if !text.is_empty() {
         ui.group(max_w: 460.0)
@@ -332,4 +439,31 @@ pub fn Ui.notice(mut ui: Ui, icon: str, title: str, text: str) {
         ui.close()
     }
     ui.close()
+}
+
+// Lines with a name at the left and a value at the right, as in the Inspector.
+
+@derive(Copy)
+pub struct PropLook {
+    depth: u64 = 0
+    tip: view str = ""
+    /// Differs from its start or from its prefab.
+    strong: bool = false
+    off: bool = false
+}
+
+/// Opens such a line and returns the id of its name. Add the value, then call `close`.
+pub fn Ui.prop(mut ui: Ui, label: str, look: PropLook = PropLook {}) -> u64 {
+    let t = ui.theme
+    let id = ui.key(label)
+    let name = mix_id(id, "name")
+    ui.tip(name, look.tip)
+    ui.open(id, w: GROW, min_h: ui.line_height(), gap: 2.0, solid: true)
+    let inset = look.depth.to_f32() * 15.0
+    ui.open(name, w: .Px(std.f32.max(ui.label_width, 40.0)), h: .Px(ui.line_height()), y: .Middle, solid: true, pad: Edges { l: inset, r: 4.0 })
+    // While a value has the keyboard, its name is blue.
+    let busy = ui.focus != 0 && ui.keys_for.contains(id)
+    ui.text(label, w: GROW, font: if look.strong { .Strong } else { .Normal }, color: .Some(if look.off { t.text_off } else if busy { t.text_on } else { t.text }))
+    ui.close()
+    name
 }

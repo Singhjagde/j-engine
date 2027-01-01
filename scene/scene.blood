@@ -1,0 +1,303 @@
+/// Objects in a tree. Each has a place inside its parent, and components.
+///
+/// Directions are as in Unity: x to the right, y up, z ahead. Angles are in degrees.
+namespace scene
+
+/// Where an object stands inside its parent. Change the angles with `set_euler` or `set_turn`, which
+/// keep the two ways of writing them equal.
+@derive(Copy, Eq)
+pub struct Place {
+    position: math.DVec3 = math.DVec3 { x: 0.0, y: 0.0, z: 0.0 }
+    /// Around z first, then x, then y.
+    euler: math.DVec3 = math.DVec3 { x: 0.0, y: 0.0, z: 0.0 }
+    turn: math.DQuat = math.DQuat { x: 0.0, y: 0.0, z: 0.0, w: 1.0 }
+    scale: math.DVec3 = math.DVec3 { x: 1.0, y: 1.0, z: 1.0 }
+}
+
+priv const DEGREE: f64 = 0.017453292519943295
+
+/// The rotation for three angles in degrees.
+pub fn turn_of(e: math.DVec3) -> math.DQuat {
+    math.DQuat.from_rotation_y(e.y * DEGREE).mul(math.DQuat.from_rotation_x(e.x * DEGREE)).mul(math.DQuat.from_rotation_z(e.z * DEGREE))
+}
+
+/// The angles of a rotation. Of the many ways to write them, the one closest to `old`, so that numbers
+/// do not jump while somebody turns an object.
+pub fn euler_of(q: math.DQuat, old: math.DVec3 = math.DVec3 { x: 0.0, y: 0.0, z: 0.0 }) -> math.DVec3 {
+    let (right, up, ahead) = (q.mul_vec3(math.DVec3.X), q.mul_vec3(math.DVec3.Y), q.mul_vec3(math.DVec3.Z))
+    let x = std.f64.asin(std.f64.clamp(-ahead.y, -1.0, 1.0))
+    // Straight up or down, turning around y and z is the same.
+    let (y, z) = if std.f64.abs(ahead.y) > 0.9999999 { (std.f64.atan2(-right.z, right.x), 0.0f64) } else { (std.f64.atan2(ahead.x, ahead.z), std.f64.atan2(right.y, up.y)) }
+    let one = math.DVec3 { x: turned(x / DEGREE, old.x), y: turned(y / DEGREE, old.y), z: turned(z / DEGREE, old.z) }
+    let two = math.DVec3 { x: turned(180.0 - x / DEGREE, old.x), y: turned(y / DEGREE + 180.0, old.y), z: turned(z / DEGREE + 180.0, old.z) }
+    if one.distance_sq(old) <= two.distance_sq(old) + 0.000001 { one } else { two }
+}
+
+/// The same direction, with as many whole turns as bring it closest to `old`.
+priv fn turned(a: f64, old: f64) -> f64 { tidy(a + std.f64.round((old - a) / 360.0) * 360.0) }
+
+/// Without the last digits, which only come from rounding.
+pub fn tidy(x: f64) -> f64 { let r = std.f64.round(x * 100000.0) / 100000.0; if r == 0.0 { 0.0 } else { r } }
+pub fn tidy3(v: math.DVec3) -> math.DVec3 { math.DVec3 { x: tidy(v.x), y: tidy(v.y), z: tidy(v.z) } }
+
+pub fn Place.at(x: f64, y: f64, z: f64) -> Place { Place { position: math.DVec3 { x, y, z } } }
+pub fn Place.set_euler(mut p: Place, e: math.DVec3) { p.euler = e; p.turn = turn_of(e) }
+pub fn Place.set_turn(mut p: Place, q: math.DQuat) { p.turn = q.normalize_or_identity(); p.euler = euler_of(p.turn, p.euler) }
+pub fn Place.matrix(p: Place) -> math.DMat4 { math.DMat4.from_scale_rotation_translation(p.scale, p.turn, p.position) }
+
+/// The place that a matrix stands for. What a matrix can do beyond that, such as leaning, is lost.
+pub fn place_of(m: math.DMat4, old: math.DVec3 = math.DVec3 { x: 0.0, y: 0.0, z: 0.0 }) -> Place {
+    let (x, y, z) = (m.x_axis.truncate(), m.y_axis.truncate(), m.z_axis.truncate())
+    let scale = math.DVec3 { x: x.length(), y: y.length(), z: z.length() }
+    if x.cross(y).dot(z) < 0.0 { scale.x = -scale.x; x = x.neg() }
+    let turn = math.DQuat.from_mat3(math.DMat3.from_cols(x.normalize_or_zero(), y.normalize_or_zero(), z.normalize_or_zero())).normalize_or_identity()
+    Place { position: tidy3(m.w_axis.truncate()), turn, euler: euler_of(turn, old), scale: tidy3(scale) }
+}
+
+/// Where an object came from, when it stands for a part of a prefab.
+@derive(Eq, Show) pub struct Link { file: str, id: u64 }
+
+@derive(Eq)
+pub struct Object {
+    id: u64 = 0
+    name: str = "GameObject"
+    on: bool = true
+    /// Never moves, so that the engine may prepare things.
+    still: bool = false
+    tag: str = "Untagged"
+    layer: u64 = 0
+    /// The object that it is inside of; 0 for none.
+    parent: u64 = 0
+    kids: Vec<u64> = []
+    place: Place = Place {}
+    parts: Vec<Part> = []
+    link: Option<Link> = .None
+    /// What the file says and this version does not know.
+    rest: Vec<(str, str)> = []
+}
+
+/// The place of a component in the list, or `None`.
+pub fn Object.part(o: Object, kind: u64) -> Option<u64> { o.parts.find_index({ p => p.kind == kind }) }
+
+pub struct Scene {
+    objects: Map<u64, Object> = Map.new()
+    /// The objects without a parent, in the order of the Hierarchy.
+    roots: Vec<u64> = []
+    /// The settings of the Lighting window.
+    light: Part = Part {}
+    /// Grows with every change, so that others know when to look again.
+    version: u64 = 0
+    next: u64 = 1
+    /// What objects were before the step that goes on now; `None` when they are new.
+    was: Map<u64, Option<Object>> = Map.new()
+    was_roots: Option<Vec<u64>> = .None
+    was_light: Option<Part> = .None
+}
+
+pub fn Scene.has(s: Scene, id: u64) -> bool { s.objects.contains(id) }
+pub fn Scene.len(s: Scene) -> u64 { s.objects.len() }
+
+/// A copy of an object, empty when there is none. For one field, `s.name(id)` and the like copy less.
+pub fn Scene.copy_of(s: Scene, id: u64) -> Object { s.objects.get_cloned(id) ?? Object {} }
+pub fn Scene.name(s: Scene, id: u64) -> str { if s.objects.get_view(id) is .Some(o) { o.name.clone() } else { "" } }
+pub fn Scene.parent(s: Scene, id: u64) -> u64 { if s.objects.get_view(id) is .Some(o) { o.parent } else { 0 } }
+pub fn Scene.place(s: Scene, id: u64) -> Place { if s.objects.get_view(id) is .Some(o) { o.place } else { Place {} } }
+pub fn Scene.kids(s: Scene, id: u64) -> Vec<u64> { if id == 0 { s.roots.clone() } else if s.objects.get_view(id) is .Some(o) { o.kids.clone() } else { [] } }
+
+priv fn Scene.remember(mut s: Scene, id: u64) { if !s.was.contains(id) { s.was.insert(id, s.objects.get_cloned(id)) } }
+priv fn Scene.remember_roots(mut s: Scene) { if s.was_roots.is_none() { s.was_roots = .Some(s.roots.clone()) } }
+
+/// The only way to change an object, so that it can be undone.
+pub fn Scene.change(mut s: Scene, id: u64, f: (mut Object) -> ()) {
+    if !s.objects.contains(id) { return }
+    s.remember(id)
+    let _ = s.objects.modify(id, { mut o => f(mut o) })
+    s.version += 1
+}
+pub fn Scene.change_light(mut s: Scene, f: (mut Part) -> ()) {
+    if s.was_light.is_none() { s.was_light = .Some(s.light.clone()) }
+    f(mut s.light)
+    s.version += 1
+}
+
+/// Changes the list of an object's children, or that of the roots for 0.
+priv fn Scene.change_kids(mut s: Scene, id: u64, f: (mut Vec<u64>) -> ()) {
+    if id == 0 { s.remember_roots(); f(mut s.roots); s.version += 1 } else { s.change(id, { mut o => f(mut o.kids) }) }
+}
+
+/// Puts a new object into the scene, as the last child of `parent`, and returns its number.
+pub fn Scene.add(mut s: Scene, move o: Object, parent: u64 = 0) -> u64 {
+    let id = s.next
+    s.next += 1
+    o.id = id
+    o.parent = parent
+    o.kids = []
+    s.was.insert(id, .None)
+    s.objects.insert(id, o)
+    s.change_kids(parent, { mut kids => kids.push(id) })
+    id
+}
+
+/// Removes an object with everything inside it.
+pub fn Scene.remove(mut s: Scene, id: u64) {
+    if !s.has(id) { return }
+    s.change_kids(s.parent(id), { mut kids => kids.retain({ k => k != id }) })
+    for k in s.family(id) { s.remember(k); let _ = s.objects.shift_remove(k) }
+    s.version += 1
+}
+
+/// The object and everything inside it, parents before their children.
+pub fn Scene.family(s: Scene, id: u64) -> Vec<u64> {
+    let out: Vec<u64> = [id]
+    let i: u64 = 0
+    while i < out.len() { for k in s.kids(out[i]) { out.push(k) }; i += 1 }
+    out
+}
+
+/// Whether `id` is `above` or somewhere inside it.
+pub fn Scene.is_inside(s: Scene, id: u64, above: u64) -> bool {
+    let at = id
+    while at != 0 { if at == above { return true }; at = s.parent(at) }
+    above == 0
+}
+
+/// Of these, the ones that are not inside another one of them, in the order of the Hierarchy.
+pub fn Scene.tops(s: Scene, ids: Vec<u64>) -> Vec<u64> {
+    let chosen: Map<u64, bool> = Map.new()
+    for id in ids { chosen.insert(id, true) }
+    let out: Vec<u64> = []
+    for (id, _) in s.order({ _ => true }) {
+        if !chosen.contains(id) { continue }
+        let up = s.parent(id)
+        while up != 0 && !chosen.contains(up) { up = s.parent(up) }
+        if up == 0 { out.push(id) }
+    }
+    out
+}
+
+/// All objects in the order of the Hierarchy with how deep they are. Goes into an object only where
+/// `open` says so.
+pub fn Scene.order(s: Scene, open: (u64) -> bool) -> Vec<(u64, u64)> {
+    let out: Vec<(u64, u64)> = []
+    let left: Vec<(u64, u64)> = []
+    for i in 0..s.roots.len() { left.push((s.roots[s.roots.len() - 1 - i], 0)) }
+    loop {
+        let .Ok(next) = try left.pop() else { return out }
+        let (id, depth) = next
+        out.push((id, depth))
+        if !open(id) { continue }
+        if s.objects.get_view(id) is .Some(o) { for i in 0..o.kids.len() { left.push((o.kids[o.kids.len() - 1 - i], depth + 1)) } }
+    }
+}
+
+/// The matrix that turns places inside the object into places in the scene.
+pub fn Scene.matrix(s: Scene, id: u64) -> math.DMat4 {
+    let m = math.DMat4.IDENTITY
+    let at = id
+    while at != 0 { if s.objects.get_view(at) is .Some(o) { m = o.place.matrix().mul(m); at = o.parent } else { at = 0 } }
+    m
+}
+/// The rotation of the object in the scene, without any stretching.
+pub fn Scene.turn(s: Scene, id: u64) -> math.DQuat {
+    let q = math.DQuat.IDENTITY
+    let at = id
+    while at != 0 { if s.objects.get_view(at) is .Some(o) { q = o.place.turn.mul(q); at = o.parent } else { at = 0 } }
+    q.normalize_or_identity()
+}
+pub fn Scene.position(s: Scene, id: u64) -> math.DVec3 { s.matrix(id).w_axis.truncate() }
+
+/// Puts the object somewhere in the scene, wherever its parent is.
+pub fn Scene.set_position(mut s: Scene, id: u64, to: math.DVec3) {
+    let up = s.matrix(s.parent(id)).try_inverse() ?? math.DMat4.IDENTITY
+    s.change(id, { mut o => o.place.position = tidy3(up.transform_point3(to)) })
+}
+pub fn Scene.set_turn(mut s: Scene, id: u64, to: math.DQuat) {
+    let up = s.turn(s.parent(id))
+    s.change(id, { mut o => o.place.set_turn(up.inverse().mul(to)) })
+}
+
+/// Whether the object and everything around it is active.
+pub fn Scene.is_on(s: Scene, id: u64) -> bool {
+    let at = id
+    while at != 0 { if s.objects.get_view(at) is .Some(o) { if !o.on { return false }; at = o.parent } else { return false } }
+    true
+}
+
+/// Moves objects into `parent` (0 for none), so that the first of them is child number `at`. They stay
+/// where they are in the scene. Returns false when an object would end up inside itself.
+pub fn Scene.move_to(mut s: Scene, ids: Vec<u64>, parent: u64, at: u64, keep: bool = true) -> bool {
+    let list = s.tops(ids)
+    if list.is_empty() || list.any({ id => s.is_inside(parent, id) && parent != 0 }) { return false }
+    let place = at
+    for id in list {
+        let old = s.parent(id)
+        if old == parent {
+            let now = s.kids(parent).find_index({ k => k == id }) ?? 0
+            if now < place { place -= 1 }
+            s.change_kids(parent, { mut kids => kids.retain({ k => k != id }) })
+        } else {
+            let here = s.matrix(id)
+            s.change_kids(old, { mut kids => kids.retain({ k => k != id }) })
+            let up = s.matrix(parent).try_inverse() ?? math.DMat4.IDENTITY
+            s.change(id, { mut o =>
+                o.parent = parent
+                if keep { o.place = place_of(up.mul(here), o.place.euler) }
+            })
+        }
+        let to = std.num.min(place, s.kids(parent).len())
+        s.change_kids(parent, { mut kids => let _ = try kids.insert(to, id) })
+        place = to + 1
+    }
+    true
+}
+
+/// Where the object stands among its brothers and sisters.
+pub fn Scene.rank(s: Scene, id: u64) -> u64 { s.kids(s.parent(id)).find_index({ k => k == id }) ?? 0 }
+
+/// `name`, or `name (1)` and so on when there is one with this name beside it.
+pub fn Scene.free_name(s: Scene, name: str, parent: u64) -> str {
+    let taken: Vec<str> = [s.name(k) for k in s.kids(parent)]
+    if !taken.contains(name) { return name.clone() }
+    // `Cube (2)` goes on with `Cube (3)` and not with `Cube (2) (1)`.
+    let base = name.clone()
+    if name.ends_with(")") { if (try std.text.rfind(name, " (")) is .Ok(i) { if (std.num.parse_u64(name[i + 2..name.len() - 1]) ?? 0) > 0 { base = name[0..i].clone() } } }
+    let n: u64 = 1
+    while taken.contains("$base ($n)") { n += 1 }
+    "$base ($n)"
+}
+
+/// The names from the root down to the object: `House/Roof/Chimney`.
+pub fn Scene.path(s: Scene, id: u64) -> str {
+    let out: Vec<str> = []
+    let at = id
+    while at != 0 { out.push(s.name(at)); at = s.parent(at) }
+    out.reverse()
+    std.text.join(out, "/")
+}
+
+/// Finds an object by its path, by its name alone, or by its number as `#12`. 0 when there is none.
+pub fn Scene.find(s: Scene, what: str) -> u64 {
+    if what.starts_with("#") { let id = std.num.parse_u64(what[1..what.len()]) ?? 0; return if s.has(id) { id } else { 0 } }
+    for (id, _) in s.order({ _ => true }) { if s.path(id) == what { return id } }
+    for (id, _) in s.order({ _ => true }) { if s.name(id) == what { return id } }
+    0
+}
+
+/// The scene that a new file starts with: a camera and a sun.
+pub fn Scene.start(k: Kinds) -> Scene {
+    let s = Scene { light: k.make("Lighting") }
+    let camera = Object { name: "Main Camera", tag: "MainCamera", place: Place.at(0.0, 1.0, -10.0), parts: [k.make("Camera"), k.make("AudioListener")] }
+    let _ = s.add(move camera)
+    let sun = k.make("Light")
+    k.set(mut sun, "type", .Pick(0))
+    k.set(mut sun, "color", .Color(color_from("#fff4d6") ?? Four {}))
+    k.set(mut sun, "shadows", .Pick(2))
+    let light = Object { name: "Directional Light", place: Place.at(0.0, 3.0, 0.0), parts: [sun] }
+    light.place.set_euler(math.DVec3 { x: 50.0, y: -30.0, z: 0.0 })
+    let _ = s.add(move light)
+    s.forget()
+    s
+}
+
+/// What was there before no longer matters, for example after loading.
+pub fn Scene.forget(mut s: Scene) { s.was.clear(); s.was_roots = .None; s.was_light = .None }

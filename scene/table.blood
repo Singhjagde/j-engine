@@ -1,0 +1,192 @@
+/// The components that come with the engine, and what else has fields: materials, the light of a scene.
+namespace scene
+
+pub fn Kinds.standard() -> Kinds fails { BadTable } { Kinds.read(TABLE)? }
+
+priv const TABLE: str = r#"
+# Camera | Rendering | c-camera | Shows the scene to the player from where its object stands, looking along its blue arrow. | one
+= Projection
+projection | pick Perspective, Orthographic | Perspective | Perspective makes far things small, like an eye. Orthographic does not, which suits 2D games.
+field_of_view | range 1 179 | 60 | How wide the camera sees up and down, in degrees. | projection Perspective
+size | number 0.01 - | 5 | Half the height of what the camera sees, in meters. | projection Orthographic
+near | number 0.01 - | 0.3 | Things closer than this do not show, in meters.
+far | number 0.02 - | 1000 | Things farther away than this do not show, in meters.
+= Rendering
+post_processing | on | true | Applies the bloom, the colors and the other effects of the scene's Lighting window.
+render_shadows | on | true | Draws shadows for this camera.
+priority | number | 0 | Cameras with a higher number draw over the others.
+culling_mask | layers | Everything | The layers that this camera shows.
+= Environment
+background_type | pick Skybox, Solid Color | Skybox | What shows where nothing is drawn.
+background | color | #314d79 | The color behind everything. | background_type Solid Color
+= Output
+viewport_rect | four | [0, 0, 1, 1] | The part of the screen that the camera fills: left, bottom, width and height from 0 to 1. Two cameras with half the screen each make a split screen.
+
+# Light | Rendering | c-light | Lights the scene. | one
+= General
+type | pick Directional, Spot, Point | Point | A directional light shines on everything from far away, like the sun. A spot is a lamp with a cone, and a point shines to all sides.
+= Emission
+color | color | #ffffff | The color of the light.
+intensity | number 0 - | 1 | How bright it is.
+range | number 0.01 - | 10 | How far the light reaches, in meters. | !type Directional
+inner_spot_angle | range 0 179 | 21.8 | The light is full inside this angle and fades out to the outer one. | type Spot
+outer_spot_angle | range 1 179 | 30 | How wide the cone is, in degrees. | type Spot
+= Rendering
+culling_mask | layers | Everything | The layers that this light reaches.
+= Shadows
+shadows as Shadow Type | pick No Shadows, Hard Shadows, Soft Shadows | No Shadows | Soft shadows have smooth edges.
+strength | range 0 1 | 1 | How dark the shadows are. | !shadows No Shadows
+bias | range 0 10 | 1 | Moves shadows away from the light a little, against stripes on lit surfaces. | !shadows No Shadows
+normal_bias | range 0 10 | 1 | The same along the surface. | !shadows No Shadows
+
+# MeshFilter | Mesh | c-mesh | Holds the shape that the Mesh Renderer draws. | one
+mesh | asset mesh | | The shape.
+
+# MeshRenderer | Mesh | c-mesh-renderer | Draws the shape of the Mesh Filter with materials. | one
+= Materials
+materials as Element | list asset material | [""] | What the surface looks like. A shape with several parts takes one material for each.
+= Lighting
+cast_shadows | pick On, Off, Two Sided, Shadows Only | On | Whether it throws shadows. With Shadows Only, nothing else of it shows.
+receive_shadows | on | true | Whether shadows of other things fall on it.
+
+# SpriteRenderer | Rendering | c-sprite | Draws a picture that faces along the blue arrow, for 2D games. | one
+sprite | asset texture | | The picture. Without one it is a plain square.
+color | color | #ffffff | The picture is multiplied with this color.
+flip_x | on | false | Mirrors it left and right.
+flip_y | on | false | Mirrors it up and down.
+pixels_per_unit | number 0.01 - | 100 | How many pixels of the picture make one meter.
+order_in_layer | whole -32768 32767 | 0 | Pictures with a higher number lie in front.
+
+# LineRenderer | Effects | c-line | Draws a line through points. | one
+color | color | #ffffff | The color of the line.
+width | number 0 - | 0.1 | How thick it is, in meters.
+loop | on | false | Joins the last point with the first.
+positions | list three | [[0, 0, 0], [0, 0, 1]] | The points.
+use_world_space | on | true | The points are places in the scene, not beside the object.
+
+# Rigidbody | Physics | c-rigidbody | Lets physics move the object: it falls, rolls and is pushed. | one
+mass | number 0.0001 - | 1 | How heavy it is, in kilograms.
+linear_damping | number 0 - | 0 | How much air slows its movement.
+angular_damping | number 0 - | 0.05 | How much air slows its turning.
+use_gravity | on | true | Gravity pulls it down.
+is_kinematic | on | false | Only scripts and animations move it. It still pushes others.
+interpolate | pick None, Interpolate, Extrapolate | None | Smooths the movement between two steps of physics.
+collision_detection | pick Discrete, Continuous, Continuous Dynamic, Continuous Speculative | Discrete | Continuous keeps fast things from flying through walls.
+= Constraints
+freeze_position | axes | [] | The object does not move along these axes.
+freeze_rotation | axes | [] | The object does not turn around these axes.
+
+# BoxCollider | Physics | c-box | A box that others bump into.
+is_trigger | on | false | Others pass through, and scripts hear about it.
+material | asset physics | | How rough and how bouncy it is.
+center | three | [0, 0, 0] | Its middle, beside the object's own.
+size | three | [1, 1, 1] | How large it is along X, Y and Z.
+
+# SphereCollider | Physics | c-sphere | A ball that others bump into.
+is_trigger | on | false | Others pass through, and scripts hear about it.
+material | asset physics | | How rough and how bouncy it is.
+center | three | [0, 0, 0] | Its middle, beside the object's own.
+radius | number 0 - | 0.5 | Half its width.
+
+# CapsuleCollider | Physics | c-capsule | A rod with round ends that others bump into. Good for people.
+is_trigger | on | false | Others pass through, and scripts hear about it.
+material | asset physics | | How rough and how bouncy it is.
+center | three | [0, 0, 0] | Its middle, beside the object's own.
+radius | number 0 - | 0.5 | Half its width.
+height | number 0 - | 2 | Its length with both ends.
+direction | pick X-Axis, Y-Axis, Z-Axis | Y-Axis | The axis that it lies along.
+
+# MeshCollider | Physics | c-mesh-collider | The shape of a mesh that others bump into.
+convex | on | false | Fills dents. A mesh that moves with physics needs this.
+is_trigger | on | false | Others pass through, and scripts hear about it. | convex on
+material | asset physics | | How rough and how bouncy it is.
+mesh | asset mesh | | The shape. Without one, that of the Mesh Filter.
+
+# CharacterController | Physics | c-character | Moves a person or a monster along walls and over steps, without physics pushing it around. | one
+slope_limit | range 0 90 | 45 | The steepest slope it can walk up, in degrees.
+step_offset | number 0 - | 0.3 | The highest step it can take, in meters.
+skin_width | number 0.0001 - | 0.08 | How far others get into it. A tenth of the radius is good.
+min_move_distance | number 0 - | 0.001 | Shorter ways are not walked at all.
+center | three | [0, 0, 0] | Its middle, beside the object's own.
+radius | number 0 - | 0.5 | Half its width.
+height | number 0 - | 2 | How tall it is.
+
+# ConstantForce | Physics | c-force | Pushes and turns the object all the time. | one, needs Rigidbody
+force | three | [0, 0, 0] | A push along the axes of the scene, in newtons.
+relative_force | three | [0, 0, 0] | A push along the object's own axes.
+torque | three | [0, 0, 0] | A turn around the axes of the scene.
+relative_torque | three | [0, 0, 0] | A turn around the object's own axes.
+
+# AudioListener | Audio | c-listener | The ears of the game. One is enough, mostly on the camera. | one, stage 6
+
+# AudioSource | Audio | c-audio | Plays a sound from where its object stands. | stage 6
+clip as Audio Clip | asset sound | | The sound.
+mute | on | false | Plays it without a sound.
+play_on_awake | on | true | Starts with the scene.
+loop | on | false | Starts again at the end.
+volume | range 0 1 | 1 | How loud it is.
+pitch | range -3 3 | 1 | How high and fast it plays.
+spatial_blend | range 0 1 | 0 | 0 is the same everywhere, 1 comes from its place.
+min_distance | number 0 - | 1 | It is full within this distance.
+max_distance | number 0.01 - | 500 | It gets no quieter beyond this distance.
+
+# Lighting | | lighting | The light that comes from everywhere, the sky, the fog and the effects of a scene.
+= Skybox
+sky_tint | color | #3c6ba8 | The color of the sky high up.
+horizon | color | #c3dae2 | The color of the sky at the horizon.
+ground | color | #5a5149 | The color below the horizon.
+exposure | range 0 8 | 1 | How bright the sky is.
+sun_size | range 0 1 | 0.04 | How large the sun in the sky is.
+= Environment Lighting
+source | pick Skybox, Gradient, Color | Skybox | Where the light in the shadows comes from.
+intensity_multiplier | range 0 8 | 1 | How bright that light is.
+sky_color | color | #363a42 | The light from above. | source Gradient
+equator_color | color | #1d2022 | The light from the sides. | source Gradient
+ground_color | color | #0c0b09 | The light from below. | source Gradient
+ambient_color | color | #363a42 | The same light from all sides. | source Color
+= Environment Reflections
+reflection_intensity | range 0 1 | 1 | How much smooth surfaces mirror the sky.
+= Fog
+fog | on | false | Far things fade into a color.
+fog_color as Color | color | #808080 | The color of the fog. | fog on
+fog_mode as Mode | pick Linear, Exponential, Exponential Squared | Exponential Squared | How it gets thicker with distance. | fog on
+fog_density as Density | number 0 - | 0.01 | How thick it is. | fog on
+fog_start as Start | number | 0 | Where a linear fog starts, in meters. | fog_mode Linear
+fog_end as End | number | 300 | Where a linear fog hides everything, in meters. | fog_mode Linear
+= Post Processing
+tonemapping | pick None, Neutral, ACES | Neutral | Fits very bright light into what a screen can show. ACES looks like film.
+bloom | range 0 1 | 0.25 | Bright things glow.
+bloom_threshold | number 0 - | 0.9 | How bright something must be to glow.
+post_exposure | range -5 5 | 0 | Makes the whole picture brighter or darker.
+contrast | range -100 100 | 0 | Makes dark and bright differ more or less.
+saturation | range -100 100 | 0 | -100 is black and white.
+vignette | range 0 1 | 0.2 | Darkens the corners.
+
+# Material | | material | What a surface looks like.
+= Surface Options
+shader | pick Lit, Simple Lit, Unlit | Lit | Lit looks like real surfaces. Unlit shows the color alone, without any light.
+surface_type | pick Opaque, Transparent | Opaque | Transparent lets what is behind shine through.
+render_face | pick Front, Back, Both | Front | The sides of the surface that show.
+alpha_clipping | on | false | Holes where the picture is see-through, without soft edges.
+threshold | range 0 1 | 0.5 | What is more see-through than this becomes a hole. | alpha_clipping on
+receive_shadows | on | true | Whether shadows fall on it. | !shader Unlit
+= Surface Inputs
+base_map | asset texture | | The picture on the surface.
+base_color | color | #ffffff | The color, multiplied with the picture.
+metallic | range 0 1 | 0 | 1 is bare metal. | shader Lit
+smoothness | range 0 1 | 0.5 | 0 is rough like chalk, 1 is a mirror. | !shader Unlit
+normal_map | asset texture | | A picture that makes small bumps. | !shader Unlit
+normal_scale | number | 1 | How deep the bumps are. | normal_map some
+emission | on | false | The surface shines by itself. | !shader Unlit
+emission_color | color | #ffffff | The color that it shines in. | emission on
+emission_intensity | number 0 - | 1 | How bright it shines. | emission on
+tiling | two | [1, 1] | How often the picture repeats across and up.
+offset | two | [0, 0] | Moves the picture.
+
+# PhysicsMaterial | | c-physic | How rough and how bouncy a surface is.
+dynamic_friction | number 0 - | 0.6 | How much it brakes what slides over it.
+static_friction | number 0 - | 0.6 | How much it holds what lies still.
+bounciness | range 0 1 | 0 | 1 bounces back all the way.
+friction_combine | pick Average, Minimum, Multiply, Maximum | Average | What counts when two surfaces touch.
+bounce_combine | pick Average, Minimum, Multiply, Maximum | Average | What counts when two surfaces touch.
+"#

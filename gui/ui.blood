@@ -9,8 +9,10 @@ pub struct Ui {
     /// Pixels in a point.
     scale: f32 = 1.0
     /// Size of normal text and of code, in points.
-    text_size: f32 = 14.0
-    code_size: f32 = 13.0
+    text_size: f32 = 12.0
+    code_size: f32 = 12.0
+    /// Room for the names in `prop`, in points.
+    label_width: f32 = 120.0
     /// Size of the window in points.
     width: f32 = 0.0
     height: f32 = 0.0
@@ -97,7 +99,7 @@ enum Shape {
     Checker { place: Rect, radius: Corners }
 }
 
-pub fn Ui.new(p: pack.Pack, look: Look) -> Ui fails { MissingAsset } { Ui { paint: Paint.open(p)?, theme: Theme.make(look) } }
+pub fn Ui.new(p: pack.Pack, theme: Theme) -> Ui fails { MissingAsset } { Ui { paint: Paint.open(p)?, theme } }
 
 /// Mixes a name into a number, so that boxes keep their identity from frame to frame.
 @overflow(wrap)
@@ -698,7 +700,7 @@ pub fn Ui.tip(mut ui: Ui, id: u64, text: str) {
     ui.name(id, text)
     if text.is_empty() || !ui.touch(id).over || ui.input.down[0] { return }
     if ui.tip_id != id { ui.tip_id = id; ui.tip_since = ui.input.time }
-    let left = ui.tip_since + 0.45 - ui.input.time
+    let left = ui.tip_since + 0.5 - ui.input.time
     if left > 0.0 { ui.wake_in(left) } else { ui.tip_text.clear(); ui.tip_text.push(text) }
 }
 
@@ -708,7 +710,7 @@ priv fn Ui.show_tip(mut ui: Ui) {
     let (x, y) = ui.mouse()
     let t = ui.theme
     let text = std.mem.take(mut ui.tip_text)
-    ui.group(max_w: 420.0, pad: sides(8.0, 5.0), fill: t.popup, border: t.line, radius: corners(t.radius), shadow: 10.0, float: .Some(Float { dx: x + 12.0, dy: y + 20.0, layer: 9000, window: true }))
+    ui.group(max_w: 420.0, pad: sides(8.0, 5.0), fill: t.popup, border: t.popup_line, radius: corners(t.radius), shadow: 8.0, float: .Some(Float { dx: x + 12.0, dy: y + 20.0, layer: 9000, window: true }))
     ui.text(text, wrap: true)
     ui.close()
 }

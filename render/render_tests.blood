@@ -1,0 +1,63 @@
+namespace render_tests
+
+priv fn v(x: f32, y: f32, z: f32) -> math.Vec3 { math.Vec3 { x, y, z } }
+priv fn near(a: f32, b: f32) -> bool { std.f32.abs(a - b) < 0.001 }
+priv fn same(a: math.Vec3, b: math.Vec3) -> bool { near(a.x, b.x) && near(a.y, b.y) && near(a.z, b.z) }
+
+test "every built-in mesh has the right size, and its fronts look outward" {
+    for (name, low, high) in [
+        ("Cube", v(-0.5, -0.5, -0.5), v(0.5, 0.5, 0.5)), ("Sphere", v(-0.5, -0.5, -0.5), v(0.5, 0.5, 0.5)), ("Capsule", v(-0.5, -1.0, -0.5), v(0.5, 1.0, 0.5))
+        ("Cylinder", v(-0.5, -1.0, -0.5), v(0.5, 1.0, 0.5)), ("Plane", v(-5.0, 0.0, -5.0), v(5.0, 0.0, 5.0)), ("Quad", v(-0.5, -0.5, 0.0), v(0.5, 0.5, 0.0))
+    ] {
+        let .Some(s) = render.named_shape(name) else { assert false; return }
+        assert same(s.low, low) && same(s.high, high)
+        assert s.corners.len() > 0 && s.corners.len() % 3 == 0 && s.spans.len() == 1
+        let i: u64 = 0
+        while i < s.corners.len() {
+            let (a, b, c) = (s.corners[i].to_u64(), s.corners[i + 1].to_u64(), s.corners[i + 2].to_u64())
+            let front = s.points[c].sub(s.points[a]).cross(s.points[b].sub(s.points[a]))
+            assert front.dot(s.normals[a].add(s.normals[b]).add(s.normals[c])) > 0.0
+            i += 3
+        }
+        for n in s.normals { assert near(n.length(), 1.0) }
+    }
+    assert render.named_shape("Teapot").is_none()
+    for n in render.shape_names() { assert render.named_shape(n).is_some() }
+}
+
+test "a ray finds the nearest side of a mesh" {
+    let s = render.cube()
+    assert s.hit(v(0.0, 0.0, -3.0), v(0.0, 0.0, 1.0)) is .Some(t) && near(t, 2.5)
+    assert s.hit(v(0.0, 0.0, -3.0), v(0.0, 0.0, 2.0)) is .Some(t) && near(t, 1.25)
+    assert s.hit(v(0.0, 2.0, -3.0), v(0.0, 0.0, 1.0)).is_none()
+    // Nothing behind counts.
+    assert s.hit(v(0.0, 0.0, -3.0), v(0.0, 0.0, -1.0)).is_none()
+    // A flat mesh has a box without any height.
+    assert render.plane().hit(v(1.0, 4.0, 1.0), v(0.0, -1.0, 0.0)) is .Some(t) && near(t, 4.0)
+}
+
+test "a camera finds the place of a point, and the ray back through it" {
+    let eye = render.Eye { position: v(1.0, 2.0, -5.0), turn: math.Quat.from_rotation_y(0.3).mul(math.Quat.from_rotation_x(0.2)) }
+    for e in [eye, render.Eye { flat: true, half: 3.0, ..eye }] {
+        let p = v(0.7, 1.5, 2.0)
+        let .Some((x, y, deep)) = e.place(p, 1.6) else { assert false; return }
+        let (from, way) = e.ray(x, y, 1.6)
+        assert same(from.add(way.scale(deep)), p)
+        // The matrix for the card says the same.
+        let c = e.matrix(1.6).mul_vec4(p.extend(1.0))
+        assert near(c.x / c.w * 0.5 + 0.5, x) && near(0.5 - c.y / c.w * 0.5, y)
+        assert c.z / c.w > 0.0 && c.z / c.w < 1.0
+    }
+    // Ahead of a camera that is not turned, right is right and up is up.
+    let plain = render.Eye {}
+    assert plain.place(v(1.0, 1.0, 5.0), 1.0) is .Some(at) && at.0 > 0.5 && at.1 < 0.5
+    assert plain.place(v(0.0, 0.0, -5.0), 1.0).is_none()
+}
+
+test "light from the sky is brighter above than below, and plain light is the same everywhere" {
+    let a = render.Air {}
+    let (up, side, down) = a.around()
+    assert up.y > down.y && side.y > down.y && up.z > up.x
+    let (p, q, r) = render.Air { from: .Plain, ..a }.around()
+    assert p == q && q == r
+}

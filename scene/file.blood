@@ -1,0 +1,193 @@
+/// Scene files: JSON that people and AIs can read and write, with one line for each component and only
+/// what differs from the start.
+namespace scene
+
+pub struct Trouble { why: str }
+
+priv fn Object.write(s: Scene, k: Kinds, id: u64, indent: str, mut out: str) {
+    let o = s.copy_of(id)
+    let deep = "$indent  "
+    out.push("$indent{\n$deep\"id\": $id,\n$deep\"name\": ${std.json.encode(o.name)}")
+    if !o.on { out.push(",\n$deep\"active\": false") }
+    if o.still { out.push(",\n$deep\"static\": true") }
+    if o.tag != "Untagged" { out.push(",\n$deep\"tag\": ${std.json.encode(o.tag)}") }
+    if o.layer != 0 { out.push(",\n$deep\"layer\": ${o.layer}") }
+    let p = o.place
+    for (key, v, start) in [("position", p.position, 0.0f64), ("rotation", p.euler, 0.0f64), ("scale", p.scale, 1.0f64)] {
+        if v.x != start || v.y != start || v.z != start { out.push(",\n$deep\"$key\": [${number_text(v.x)}, ${number_text(v.y)}, ${number_text(v.z)}]") }
+    }
+    if o.link is .Some(l) { out.push(",\n$deep\"prefab\": {\"file\": ${std.json.encode(l.file)}, \"id\": ${l.id}}") }
+    for r in o.rest { out.push(",\n$deep${std.json.encode(r.0)}: ${r.1}") }
+    if o.parts.len() > 0 {
+        out.push(",\n$deep\"components\": [")
+        for i in 0..o.parts.len() {
+            let c = o.parts[i]
+            if i > 0 { out.push(",") }
+            let type = if c.kind == 0 { c.name.clone() } else { k.list[c.kind].name.clone() }
+            out.push("\n$deep  {\"component\": ${std.json.encode(type)}${if c.on { "" } else { ", \"enabled\": false" }}${k.write(c)}}")
+        }
+        out.push("\n$deep]")
+    }
+    if o.kids.len() > 0 {
+        out.push(",\n$deep\"children\": [\n")
+        for i in 0..o.kids.len() { if i > 0 { out.push(",\n") }; Object.write(s, k, o.kids[i], "$deep  ", mut out) }
+        out.push("\n$deep]")
+    }
+    out.push("\n$indent}")
+}
+
+/// The whole scene as a file. `engine` is the version that writes it.
+pub fn Scene.save(s: Scene, k: Kinds, engine: str) -> str {
+    let out = "{\n  \"engine\": ${std.json.encode(engine)},\n"
+    let light = k.write(s.light)
+    if !light.is_empty() { out.push("  \"lighting\": {${light[2..light.len()]}},\n") }
+    out.push("  \"objects\": ")
+    out.push(s.save_some(k, s.roots, "  "))
+    out.push("\n}\n")
+    out
+}
+
+/// Some objects with everything inside them, as a list. Also what the clipboard holds.
+pub fn Scene.save_some(s: Scene, k: Kinds, ids: Vec<u64>, indent: str = "") -> str {
+    if ids.is_empty() { return "[]" }
+    let out = "[\n"
+    for i in 0..ids.len() { if i > 0 { out.push(",\n") }; Object.write(s, k, ids[i], "$indent  ", mut out) }
+    out.push("\n$indent]")
+    out
+}
+
+/// What goes on while objects are read.
+struct Reading { problems: Vec<str> = [], ids: Map<u64, u64> = Map.new(), made: Vec<u64> = [], most: u64 = 0, keep_ids: bool }
+
+/// Reads a scene file. Mistakes that leave the rest readable are listed, each with its place.
+pub fn Scene.load(k: Kinds, text: str, mut problems: Vec<str>) -> Scene fails { Trouble } {
+    let bytes = std.bytes.of_str(text)
+    let c = std.json.Cursor.new(bytes)
+    check(bytes)?
+    if (c.kind() ?? .Null) != .Object { fail Trouble { why: "A scene file holds a JSON object." } }
+    let s = Scene { light: k.make("Lighting") }
+    let r = Reading { keep_ids: true }
+    while (c.next_field() ?? .None) is .Some(f) {
+        match f.key_str() ?? "" {
+            "engine" => {}
+            "lighting" => { let p: Vec<str> = []; s.light = k.read_part("Lighting", f.value, mut p); for x in p { r.problems.push("lighting: $x") } }
+            "objects" => { if (f.value.kind() ?? .Null) != .Array { fail Trouble { why: "\"objects\" must be a list." } }; s.read_objects(k, f.value, 0, "objects", mut r) }
+            key => r.problems.push("\"$key\" is not a part of a scene${near(key, ["engine", "lighting", "objects"])}")
+        }
+    }
+    s.mend(k, mut r)
+    for p in r.problems { problems.push(p.clone()) }
+    s.forget()
+    s
+}
+
+/// Says what is wrong when a text is no JSON at all.
+priv fn check(bytes: [u8]) fails { Trouble } {
+    let c = std.json.Cursor.new(bytes)
+    c.skip_value() catch { e => { let at = e.location(bytes); fail Trouble { why: "Line ${at.line}, column ${at.column}: ${e.format()}" } } }
+    if !c.at_end() { let line: u64 = 1; for b in bytes[0..c.offset()] { if b == '\n' { line += 1 } }; fail Trouble { why: "Line $line: the file should end here, but more follows." } }
+}
+
+/// Puts objects from a text, such as the clipboard or a prefab, into the scene. They get new numbers.
+/// Returns the new objects that stand directly in `parent`.
+pub fn Scene.load_some(mut s: Scene, k: Kinds, text: str, parent: u64, mut problems: Vec<str>) -> Vec<u64> fails { Trouble } {
+    let bytes = std.bytes.of_str(text)
+    check(bytes)?
+    let c = std.json.Cursor.new(bytes)
+    if (c.kind() ?? .Null) != .Array { fail Trouble { why: "These are no objects of a scene." } }
+    let r = Reading { keep_ids: false }
+    let before = s.kids(parent).len()
+    s.read_objects(k, c, parent, "objects", mut r)
+    s.mend(k, mut r)
+    for p in r.problems { problems.push(p.clone()) }
+    s.kids(parent).slice(before, s.kids(parent).len())
+}
+
+priv fn Scene.read_objects(mut s: Scene, k: Kinds, c: std.json.Cursor, parent: u64, place: str, mut r: Reading) {
+    let list = c
+    let n: u64 = 0
+    while (list.next_elem() ?? .None) is .Some(e) { s.read_object(k, e, parent, "$place[$n]", mut r); n += 1 }
+}
+
+priv fn Scene.read_object(mut s: Scene, k: Kinds, c: std.json.Cursor, parent: u64, place: str, mut r: Reading) {
+    if (c.kind() ?? .Null) != .Object { r.problems.push("$place must be an object in braces"); return }
+    let o = Object { name: (c.opt_str("name") ?? .None) ?? "GameObject" }
+    let where = "$place \"${o.name}\""
+    let id: u64 = 0
+    let kids: Option<std.json.Cursor> = .None
+    let all = c
+    while (all.next_field() ?? .None) is .Some(f) {
+        let v = f.value
+        let bad: Option<str> = match f.key_str() ?? "" {
+            "id" => { id = v.as_u64() ?? 0; if id == 0 { .Some("\"id\" must be a whole number above 0") } else { .None } }
+            "name" => if (try v.as_str()) is .Ok(_) { .None } else { .Some("\"name\" must be text in quotes") }
+            "active" => if (try v.as_bool()) is .Ok(x) { o.on = x; .None } else { .Some("\"active\" must be true or false") }
+            "static" => if (try v.as_bool()) is .Ok(x) { o.still = x; .None } else { .Some("\"static\" must be true or false") }
+            "tag" => if (try v.as_str()) is .Ok(x) { o.tag = x; .None } else { .Some("\"tag\" must be text in quotes") }
+            "layer" => if (try v.as_u64()) is .Ok(x) { o.layer = std.num.min(x, 31); .None } else { .Some("\"layer\" must be a number from 0 to 31") }
+            "position" => if Type.Vector(3).read(v) is .Some(.Vector(x)) { o.place.position = x.vec3(); .None } else { .Some("\"position\" must be ${Type.Vector(3).says()}") }
+            "rotation" => if Type.Vector(3).read(v) is .Some(.Vector(x)) { o.place.set_euler(x.vec3()); .None } else { .Some("\"rotation\" must be ${Type.Vector(3).says()} in degrees") }
+            "scale" => if Type.Vector(3).read(v) is .Some(.Vector(x)) { o.place.scale = x.vec3(); .None } else { .Some("\"scale\" must be ${Type.Vector(3).says()}") }
+            "prefab" => { o.link = .Some(Link { file: v.str_or("file", "") ?? "", id: v.u64_or("id", 0) ?? 0 }); .None }
+            "components" => {
+                let list = v
+                let n: u64 = 0
+                if (v.kind() ?? .Null) != .Array { .Some("\"components\" must be a list") } else {
+                    while (list.next_elem() ?? .None) is .Some(e) { o.parts.push(read_component(k, e, "$where > components[$n]", mut r)); n += 1 }
+                    .None
+                }
+            }
+            "children" => { kids = .Some(v); .None }
+            key => {
+                o.rest.push((key.clone(), (v.raw() ?? std.bytes.of_str("null")).to_str() ?? "null"))
+                .Some("\"$key\" is no part of an object${near(key, ["id", "name", "active", "static", "tag", "layer", "position", "rotation", "scale", "prefab", "components", "children"])}, so it is kept as it is")
+            }
+        }
+        if bad is .Some(why) { r.problems.push("$where: $why") }
+    }
+    if r.keep_ids && id != 0 {
+        if s.has(id) { r.problems.push("$where: the number $id belongs to \"${s.name(id)}\" too, so this object got a new one") } else { s.next = id }
+    }
+    let new = s.add(move o, parent)
+    if id != 0 && !r.ids.contains(id) { r.ids.insert(id, new) }
+    r.made.push(new)
+    r.most = std.num.max(r.most, new)
+    s.next = r.most + 1
+    if kids is .Some(list) { s.read_objects(k, list, new, "$where > children", mut r) }
+}
+
+priv fn read_component(k: Kinds, c: std.json.Cursor, place: str, mut r: Reading) -> Part {
+    let type = (c.opt_str("component") ?? .None) ?? ""
+    let .Some(kind) = k.find(type) else {
+        let names = [x.name.clone() for x in k.list if !x.menu.is_empty()]
+        r.problems.push("$place: ${if type.is_empty() { "it needs a \"component\" with a name such as \"Light\"" } else { "nobody knows the component \"$type\"${near(type, names)}" }}, so it is kept as it is")
+        let p = Part { name: type }
+        let all = c
+        while (all.next_field() ?? .None) is .Some(f) { match f.key_str() ?? "" { "component" => {}, "enabled" => p.on = f.value.as_bool() ?? true, key => p.rest.push((key, (f.value.raw() ?? std.bytes.of_str("null")).to_str() ?? "null")) } }
+        return p
+    }
+    let p = k.make_at(kind)
+    let found: Vec<str> = []
+    let all = c
+    while (all.next_field() ?? .None) is .Some(f) { match f.key_str() ?? "" { "component" => {}, "enabled" => p.on = f.value.as_bool() ?? true, key => k.take(mut p, key, f.value, mut found) } }
+    for x in found { r.problems.push("$place $type: $x") }
+    p
+}
+
+/// Fields that point to other objects follow them to their new numbers.
+priv fn Scene.mend(mut s: Scene, k: Kinds, mut r: Reading) {
+    for id in r.made {
+        let o = s.copy_of(id)
+        let changed = false
+        for p in mut o.parts { for v in mut p.values { if v.follow(r.ids) { changed = true } } }
+        if changed { s.change(id, { mut x => x.parts = o.parts.clone() }) }
+    }
+}
+
+priv fn Value.follow(mut v: Value, ids: Map<u64, u64>) -> bool {
+    match v {
+        .Object(id) => { if ids.get_cloned(id) is .Some(new) { if new != id { v = .Object(new); return true } }; false }
+        .List(items) => { let out = items.clone(); let changed = false; for x in mut out { if x.follow(ids) { changed = true } }; if changed { v = .List(out) }; changed }
+        _ => false
+    }
+}

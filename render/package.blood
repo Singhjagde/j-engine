@@ -1,0 +1,11 @@
+/// Draws scenes: surfaces in light and shadow, sky, fog and glow, and the helpers of the editor. It
+/// gets plain lists of what to draw and knows nothing of objects or files.
+Package {
+    name: "render"
+    deps: [
+        Dep { name: "gfx", source: .Path { path: "../gfx" }, caps: [] }
+        Dep { name: "pack", source: .Path { path: "../pack" }, caps: [] }
+        Dep { name: "math", source: .Blood, caps: [] }
+    ]
+    caps: []
+}

@@ -58,7 +58,7 @@ pub fn Ui.popup(mut ui: Ui, id: u64, style: Style) -> bool {
         return false
     }
     ui.open(id, Style {
-        fill: t.popup, border: t.line, radius: corners(t.radius + 1.0), shadow: 14.0, solid: true
+        fill: t.popup, border: t.popup_line, radius: corners(t.radius), shadow: 12.0, solid: true
         float: .Some(Float { dx: p.x, dy: p.y, layer: layer + 1, window: true }), ..style
     })
     true
@@ -66,21 +66,21 @@ pub fn Ui.popup(mut ui: Ui, id: u64, style: Style) -> bool {
 
 /// Shows a menu when it is open. Returns what was chosen, once.
 pub fn Ui.menu<A>(mut ui: Ui, id: u64, move items: Vec<Item<A>>) -> Option<A> {
-    if !ui.popup(id, dir: .Column, pad: sides(4.0, 4.0), min_w: 160.0) { return .None }
+    if !ui.popup(id, dir: .Column, pad: sides(1.0, 3.0), min_w: 150.0) { return .None }
     let out: Option<A> = .None
     let t = ui.theme
     let ticks = false
     let icons = false
     for x in items { if x.on.is_some() { ticks = true }; if !x.icon.is_empty() { icons = true } }
-    let row = std.f32.ceil(ui.text_size * 1.4) + 6.0
+    let row = ui.line_height() + 3.0
     let depth = ui.popups.find_index({ p => p.id == id }) ?? 0
     ui.open(ui.key("items"), dir: .Column, w: GROW, max_h: ui.height - 16.0, scroll_y: true)
     let i = 0u64
     for x in move items {
         i += 1
         if x.line {
-            ui.group(w: GROW, pad: sides(6.0, 4.0))
-            ui.group(w: GROW, h: .Px(1.0), fill: t.line)
+            ui.group(w: GROW, pad: sides(4.0, 3.0))
+            ui.group(w: GROW, h: .Px(1.0), fill: if t.dark { hex(0x4f4f4f) } else { t.line })
             ui.close()
             ui.close()
             if x.text.is_empty() { continue }
@@ -101,15 +101,15 @@ pub fn Ui.menu<A>(mut ui: Ui, id: u64, move items: Vec<Item<A>>) -> Option<A> {
                 if x.more.len() > 0 && !x.off { let r = ui.rect(key); ui.show_popup(sub, r.right() + 2.0, r.y - 5.0, key) }
             }
         }
-        ui.open(key, w: GROW, h: .Px(row), pad: sides(8.0, 0.0), gap: 8.0, y: .Middle, solid: true, radius: corners(t.radius), fill: if lit { t.chosen } else { CLEAR })
-        let color = if x.off { t.text_off } else if lit { t.text_strong } else { t.text }
-        if ticks { if x.on ?? false { ui.icon("check", t.accent, 14.0) } else { ui.space(.Px(14.0), .Px(1.0)) } }
-        if icons { if x.icon.is_empty() { ui.space(.Px(16.0), .Px(1.0)) } else { ui.icon(x.icon, if x.off { t.text_off } else if x.color.a > 0.0 { x.color } else { color }) } }
+        ui.open(key, w: GROW, h: .Px(row), pad: Edges { l: 6.0, r: 8.0 }, gap: 6.0, y: .Middle, solid: true, radius: corners(2.0), fill: if lit { t.chosen } else { CLEAR })
+        let color = if x.off { t.text_off } else if lit { t.on_chosen() } else { t.text }
+        // Ticks share their column with icons, as few menus have both.
+        if ticks || icons { if x.on ?? false { ui.icon("check", color, 13.0) } else if !x.icon.is_empty() { ui.icon(x.icon, if x.off { fade(WHITE, 0.35) } else if x.color.a > 0.0 { x.color } else if t.dark { WHITE } else { color }, 14.0) } else { ui.space(.Px(13.0), .Px(1.0)) } } else { ui.space(.Px(8.0), .Px(1.0)) }
         ui.text(x.text, color: .Some(color))
         ui.space(GROW, .Px(1.0))
         ui.space(.Px(12.0), .Px(1.0))
-        if x.keys is .Some(k) { ui.text(k.text(), color: .Some(if x.off { t.text_off } else { t.text_dim }), size: ui.text_size * 0.92) }
-        if x.more.len() > 0 { ui.icon("right", color, 12.0) }
+        if x.keys is .Some(k) { ui.text(k.text(), color: .Some(if x.off { t.text_off } else if lit { color } else { t.text_dim })) }
+        if x.more.len() > 0 { ui.icon("fold-shut", color, 9.0) }
         ui.close()
         if x.more.len() > 0 { if ui.menu(sub, move x.more) is .Some(a) { out = .Some(a) } }
         if m.clicked && !x.off && x.act.is_some() { out = x.act }
@@ -125,7 +125,7 @@ pub fn Ui.menu_bar<A>(mut ui: Ui, move menus: Vec<(str, Vec<Item<A>>)>, tight: b
     if tight {
         // One button holds all menus.
         let all = ui.key("menus")
-        if ui.button("Menu", icon: "menu", flat: true, on: ui.popup_shows(all), tight: true) { let r = ui.rect(ui.button_id("Menu", "menu")); ui.show_popup(all, r.x, r.bottom() + 1.0) }
+        if ui.button("Menu", face: .Flat, icon: "menu", on: ui.popup_shows(all), tight: true) { let r = ui.rect(ui.button_id("Menu", "menu")); ui.show_popup(all, r.x, r.bottom() + 1.0) }
         let items: Vec<Item<A>> = []
         for m in move menus { let (name, more) = m; items.push(Item { text: name, more: move more }) }
         return ui.menu(all, move items)
@@ -147,7 +147,7 @@ pub fn Ui.menu_bar<A>(mut ui: Ui, move menus: Vec<(str, Vec<Item<A>>)>, tight: b
             ui.show_popup(id, r.x, r.bottom() + 1.0)
             open_now = true
         }
-        ui.open(title, pad: sides(8.0, 4.0), solid: true, radius: corners(t.radius), fill: if shows { t.chosen } else if hit.over { t.hover } else { CLEAR })
+        ui.open(title, pad: sides(7.0, 0.0), h: .Px(ui.line_height() + 2.0), y: .Middle, solid: true, radius: corners(t.radius), fill: if shows || hit.over { t.tool_hover } else { CLEAR })
         ui.text(name, color: .Some(if shows || hit.over { t.text_strong } else { t.text }))
         ui.close()
         if ui.menu(id, move items) is .Some(a) { out = .Some(a) }
@@ -172,15 +172,15 @@ pub fn Ui.dialog(mut ui: Ui, name: str, title: str, w: f32, h: Size) -> bool {
     let height = if h is .Px(p) { Size.Px(std.f32.min(p, ui.height - 24.0)) } else { h }
     ui.open(id, Style {
         dir: .Column, w: .Px(std.f32.min(w, ui.width - 24.0)), h: height, max_h: ui.height - 24.0, solid: true
-        fill: t.panel, border: t.line, radius: corners(t.radius + 3.0), shadow: 30.0
+        fill: t.panel, border: t.popup_line, radius: corners(t.radius + 2.0), shadow: 24.0
         float: .Some(Float { on_x: 0.5, on_y: 0.5, at_x: 0.5, at_y: 0.5, dx, dy, layer: layer + 1, window: true })
     })
-    let top = t.radius + 3.0
-    ui.open(bar, w: GROW, pad: Edges { l: 12.0, t: 6.0, r: 6.0, b: 6.0 }, y: .Middle, solid: true, fill: t.strip, radius: Corners { tl: top, tr: top })
+    let top = t.radius + 2.0
+    ui.open(bar, w: GROW, pad: Edges { l: 10.0, t: 3.0, r: 4.0, b: 3.0 }, y: .Middle, solid: true, fill: t.strip, radius: Corners { tl: top, tr: top })
     ui.text(title, font: .Strong, color: .Some(t.text_strong), w: GROW)
-    let gone = ui.button("", icon: "close", flat: true, tip: "Close (Esc)")
+    let gone = ui.button("", face: .Flat, icon: "close", tip: "Close (Esc)")
     ui.close()
-    ui.open(mix_id(id, "body"), dir: .Column, w: GROW, h: if h is .Fit { .Fit } else { GROW }, pad: edges(12.0), gap: 10.0)
+    ui.open(mix_id(id, "body"), dir: .Column, w: GROW, h: if h is .Fit { .Fit } else { GROW }, pad: edges(10.0), gap: 8.0)
     if front && ui.popups.is_empty() && ui.input.take_key(ESCAPE).is_some() { gone = true }
     ui.in_front = front
     gone
