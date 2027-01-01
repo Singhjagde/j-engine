@@ -1,22 +1,76 @@
 # J Engine
 
-A small 3D and 2D game engine. Games are written in the [Blood](https://github.com/anomalyco/blood) language, and one command-line tool, `bengine`, does all the work: making a game, checking it, playing it, taking pictures of it and exporting it. It is made so that Claude Code and other AI coding tools can do everything from a terminal.
+A free game engine with an editor that looks and works like [Godot](https://github.com/godotengine/godot)'s, written in the [Blood](https://github.com/anomalyco/blood) language. The editor runs as a program on a computer and as a page in a browser. Everything can also be done from a terminal, so that Claude Code and other AI coding tools can work with it.
 
-Version 0.1.0, an early version. It exports to the **web**. Exporting to Windows, macOS, Linux, Android and iOS is planned and does not work yet.
+![The editor with a project open](docs/editor.png)
 
-The engine is being rebuilt on Vulkan, WebGPU and the Box3D physics library. [docs/FEASIBILITY.md](docs/FEASIBILITY.md) shows what has been proven so far and on which systems.
+**Version 0.2.0 is an early version.** The engine is built in nine stages, and the first is done.
 
-## Build the tool
+| Stage | What you can do after it | |
+| --- | --- | --- |
+| 1. The editor window | Open it, look around and make a project | done |
+| 2. Building a scene | Put a scene together with the mouse, and play it | next |
+| 3. Code in Blood | Write a script and see the change at once | |
+| 4. 3D | Models, materials, lights, shadows, physics | |
+| 5. 2D | Sprites, tile maps, 2D physics and lights | |
+| 6. Animation, sound and game menus | | |
+| 7. Easy mode | Make a game from ready-made parts, without code | |
+| 8. Export and share | Web, Windows, Linux, Mac, Android, iPhone | |
+| 9. Prove it | Whole games, a manual, version 1.0 | |
 
-You need [Blood 0.0.28](https://github.com/anomalyco/blood/releases/tag/v0.0.28) and Clang (LLVM).
+The full list is in [docs/plan](docs/plan/index.html). You cannot build a scene in the editor yet: buttons that belong to a later stage are gray and say so. Until then, the command-line tool `bengine` [makes web games from text files](#make-a-web-game-today).
+
+J Engine has its own code, name and icons. It is not part of the Godot project, and it does not open Godot projects.
+
+## Open the editor
+
+You need [Blood 0.0.28](https://github.com/anomalyco/blood/releases/tag/v0.0.28), Clang (LLVM 22 or newer) and a graphics driver with Vulkan. Also:
+
+- **Windows:** the Visual Studio 2022 Build Tools with the C++ tools and the Windows SDK.
+- **Linux:** the X11 development packages (`libx11-dev libxcursor-dev libxrandr-dev libxinerama-dev libxi-dev libxext-dev`).
+- **macOS, Apple chip:** `brew install vulkan-loader molten-vk`, and `DYLD_FALLBACK_LIBRARY_PATH="$(brew --prefix)/lib"` in front of the command that opens the editor.
+
+Build the tool once, then let it build and open the editor:
 
 ```powershell
 blood build bengine.main -o bin/bengine.exe --release
 ```
 
-## Try it
+```powershell
+.\bin\bengine.exe editor
+```
 
-Play a sample game in your browser (PowerShell, from this folder):
+The same editor as a page in your browser (Chrome or Edge), served to this computer only:
+
+```powershell
+.\bin\bengine.exe editor --web --open
+```
+
+In the browser, projects stay inside the browser on your computer. They cannot be downloaded yet.
+
+## What the editor does now
+
+- **Projects:** make, open, import, rename, copy, search, sort and remove them. New ones start empty, for 3D or for 2D.
+- **3D view:** fly with the right mouse button and WASD, turn with the middle one, zoom with the wheel, jump to a side with the keys of the number pad or the axes in the corner.
+- **2D view:** rulers, grid, and the frame that the game's window will show.
+- **Files:** a tree with search, sorting and favorites. Make, rename, move, copy and delete; on a computer, deleted files go to the recycle bin.
+- **Inspector:** shows the chosen file, with a preview of pictures.
+- **Settings:** dark and light themes, colors, text size, every shortcut, and the project's settings.
+- **Window:** docks that you drag to another place and size, saved layouts, a command palette (Ctrl+Shift+P), full screen, and narrow windows down to the width of a phone.
+
+## Where it was tested
+
+| | How |
+| --- | --- |
+| Windows 11 | By hand with NVIDIA and Intel graphics, and by automatic tests with a software driver |
+| Linux, x64 and ARM | Automatic tests only, with a software driver and no real screen |
+| macOS, Apple chip | Automatic tests only, on a virtual Mac |
+| Chrome, Edge | By hand on Windows, and by automatic tests in Chrome |
+| Firefox, Safari, phones | Not tried. A browser needs WebGPU; the plan is to add WebGL 2 for the others. |
+
+## Make a web game today
+
+The tool `bengine` makes, checks, plays and exports 3D and 2D games from text files. Play a sample (PowerShell, from this folder):
 
 ```powershell
 .\bin\bengine.exe --dir games/drone-arena preview --open
@@ -26,9 +80,7 @@ Play a sample game in your browser (PowerShell, from this folder):
 .\bin\bengine.exe --dir games/slime-hop preview --open
 ```
 
-Press Ctrl+C in the terminal to stop.
-
-## Make a game
+Press Ctrl+C in the terminal to stop. Make your own:
 
 ```powershell
 .\bin\bengine.exe --dir games new my-game
@@ -36,14 +88,11 @@ Press Ctrl+C in the terminal to stop.
 
 Add `-t platformer` for a 2D platformer or `-t blank` for an empty world. The default is a first-person shooter.
 
-Then open the new folder in Claude Code and say what you want. The folder holds its own instructions for the AI (`CLAUDE.md` and `AGENTS.md`), its own copy of the engine, and a `bengine.cmd` that runs the tool. Leave the preview open beside it: every saved change shows up by itself.
-
-If you move this folder, point each game at the new place with `bin\bengine.exe --dir GAME_FOLDER upgrade`.
-
-## Commands
+Then open the new folder in Claude Code and say what you want. The folder holds its own instructions for the AI (`CLAUDE.md` and `AGENTS.md`), its own copy of the engine, and a `bengine.cmd` that runs the tool. Leave the preview open beside it: every saved change shows up by itself. If you move this folder, point each game at the new place with `bin\bengine.exe --dir GAME_FOLDER upgrade`.
 
 | Command | What it does |
 | --- | --- |
+| `editor` | Opens the editor; `--web` serves it to your browser. |
 | `new NAME` | Makes a game. |
 | `preview` | Plays it in the browser and updates when files change. |
 | `check` | Finds mistakes in the code, the scene and the assets. |
@@ -57,46 +106,24 @@ If you move this folder, point each game at the new place with `bin\bengine.exe 
 
 `--json` works with every command, for tools. `bengine COMMAND --help` shows the options.
 
-## What it can do
-
-- **Looks:** stylized, realistic or retro. It is one setting, so the same game can be shown in all three.
-- **3D picture:** sun shadows, soft contact shadows, glow, up to 8 lamps at once, fog, sky with clouds, ten built-in surfaces, `.glb` models with textures, see-through things.
-- **2D picture:** sprites from image files, frame animation, tiling, mirroring, layers.
-- **Player control:** first person, third person, platformer, top-down, or none.
-- **Physics:** walls, slopes, stairs, balls that roll and bounce, moving platforms, rays for shooting, and enemies that walk round obstacles.
-- **Also:** on-screen text and bars, eleven built-in sounds, camera shake, sparks, touch controls on phones, and a picture that lowers its own resolution when the graphics chip is too slow.
-
-## What it cannot do yet
-
-- Export to anything but the web. A web export opens in a browser on any system.
-- Play characters with moving skeletons, or your own sound files.
-- Exact collision for models and cones: a model collides as its box, and a cone as a cylinder.
-- Draw more than 8192 things or 480 different groups of things at once. Only the 8 nearest lamps give light.
-- Play online with others, or save progress.
-
-It has been tested in Chrome on Windows. Firefox, Safari and real phones have not been tried.
-
-## Needs
-
-- Blood 0.0.28
-- Chrome or Edge, for `shot`
+These games have shadows, glow, lamps, fog, `.glb` models without moving skeletons, sprites, simple physics, built-in sounds, on-screen text and touch control. They cannot play sound files, save progress or play online, and they export only to the web. The editor does not open them; its own way of making games arrives with stages 2 to 8 and will replace this one.
 
 ## Folders
 
 | Folder | What is in it |
 | --- | --- |
-| `bin/` | The tool. |
-| `engine/` | The engine, written in Blood. |
-| `cli/` | The tool's code, written in Blood. |
-| `host/web/` | The page, the renderer and the input code for browsers. |
-| `templates/` | What `new` copies. |
-| `games/` | Two sample games. |
-| `docs/FRAME.md` | How the engine hands a picture to a renderer. |
-| `feasibility/` | Small programs that prove what Blood can do on each system. |
-| `tools/` | Installs the exact Blood version, for automatic tests. |
+| `apps/` | The editor as a program for computers (`desktop`) and for browsers (`web`). |
+| `editor/` | The editor itself. |
+| `gui/`, `gfx/` | Our own buttons, lists and text; and drawing with Vulkan and WebGPU. |
+| `assets/` | Fonts, icons, shaders and license texts that the editor needs. |
+| `host/` | The page for browsers, and GLFW, which opens windows on computers. |
+| `engine/`, `templates/`, `games/` | The engine behind today's web games, what `new` copies, and two samples. |
+| `cli/` | The `bengine` tool. |
+| `tests/`, `tools/` | Pictures that the editor must match, and scripts for tests and for installing tools. |
+| `feasibility/` | Small programs that [prove what Blood can do](docs/FEASIBILITY.md) on each system. |
 
-`AGENTS.md` explains how to work on the engine itself.
+[AGENTS.md](AGENTS.md) explains how to work on the engine itself.
 
-## Licence
+## License
 
-MIT, see [LICENSE](LICENSE). Code from other projects is listed in [THIRD_PARTY.md](THIRD_PARTY.md).
+MIT, see [LICENSE](LICENSE). [THIRD_PARTY.md](THIRD_PARTY.md) lists the work of others.

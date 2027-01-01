@@ -2,15 +2,26 @@
 
 This folder is the engine. To work on a game, go to its folder and read the `AGENTS.md` there.
 
-The engine and the tool are written in Blood 0.0.28. The language guide comes with Blood: `share/blood/skill/SKILL.md` in its install folder. Read it before editing `.blood` files.
+J Engine is written in Blood 0.0.28. The language guide comes with Blood: `share/blood/skill/SKILL.md` in its install folder. Read it before editing `.blood` files.
 
 ## The parts
 
+The editor. Each part uses only those below it.
+
+- `apps/desktop/` and `apps/web/` with `host/page/`: the hosts. They open the window or the page, pass on input, and read and write files.
+- `editor/`: everything that people see. `app.blood` holds the state, `window.blood` the window, `manager.blood` the list of projects, `acts.blood` every command with its shortcut, `settings.blood` every setting, and `robot.blood` uses the editor from written steps.
+- `gui/`: our own toolkit. Each frame describes the whole window again; `layout.blood` works out the places, `widgets.blood` and `menu.blood` hold the buttons, lists, menus and dialogs, `font.blood` draws the letters.
+- `gfx/`: drawing commands. `gfx/vulkan/` carries them out on computers and `host/page/gpu.js` in browsers.
+- `pack/`: puts `assets/` into the one file `jengine.pack`. `host/glfw/`: opens windows on computers.
+
+Today's web games, which the editor will replace stage by stage.
+
 - `engine/`: scene loading, physics, player control, the frame. It has no browser code and draws nothing.
-- `host/web/`: `engine.js` runs the loop, input, sound and live reload; `render.js` draws the frame with WebGL2. The layout between them and the engine is in `docs/FRAME.md`.
-- `cli/`: the `bengine` tool. `main.blood` holds the commands, and the other files are named after what they do.
+- `host/web/`: `engine.js` runs the loop, input, sound and live reload; `render.js` draws the frame with WebGL 2. The layout between them and the engine is in `docs/FRAME.md`.
 - `templates/`: `shared/` goes into every game, plus one of `shooter`, `platformer` and `blank`.
 - `games/`: sample games, made by the tool. Do not edit them by hand; change the template and make them again.
+
+Both: `cli/` is the `bengine` tool. `main.blood` holds the commands, and the other files are named after what they do.
 
 ## After a change
 
@@ -21,16 +32,45 @@ blood lint
 blood build bengine.main -o bin/bengine.exe --release
 ```
 
-- Stop every running `bengine` first, because Windows locks the file.
-- The tool reads `engine/`, `host/` and `templates/` when it runs, so only changes in `cli/` or `engine/` need a rebuild. (`check` and `scene` use the engine code inside the tool.)
-- Existing games keep their own copy of the engine. Run `bengine upgrade` in them.
+After a change to the editor or anything below it, also:
+
+```
+bin/bengine.exe editor --build
+bin/bengine.exe editor --web --build
+node tools/pictures_test.mjs --desktop "bin/J Engine.exe" --page bin/web
+node tools/page_test.mjs
+```
+
+- Stop every running `bengine` and J Engine first, because Windows locks the files.
+- `pictures_test` compares the editor with `tests/pictures`. When the look changes on purpose, run it with `--make`, look at every new picture, and commit them.
+- `page_test --window` also checks the locked mouse and the full screen, which a hidden browser refuses. `--software` draws without a graphics card.
+- After a change in `gfx/vulkan/`, run `tools/vulkan_check.sh blood test gfx/vulkan --show-output`. It needs Vulkan's validation layers and must stay quiet.
+- After a change to a shader (`assets/shaders/*.wgsl`), run `tools/shaders.sh`. `tools/install_naga.sh` fetches what it needs.
+- The tool reads `engine/`, `host/` and `templates/` when it runs, so for web games only changes in `cli/` or `engine/` need a rebuild. Existing games keep their own copy of the engine: run `bengine upgrade` in them.
 - Lint still lists some fallbacks and clean-up steps that ignore errors on purpose. Look at new ones.
 
-Then try it for real: make a game in a temporary folder and run `check`, `sim`, `shot` and `export web --single`. Open the picture and look at it.
+Then try it for real. For the web games, make a game in a temporary folder and run `check`, `sim`, `shot` and `export web --single`. For the editor, use it from written steps, without a window and without touching any file, and look at the picture:
+
+```
+"bin/J Engine.exe" --hidden --memory --step 'click "Create"' --step 'type My Game' --step 'key Enter' --shot a.png
+```
+
+`--step help` lists the steps.
 
 ## Rules that keep it working
 
-- A step must be deterministic. The browser and `sim` must give the same numbers, so the engine uses no clock, and random numbers come only from `World.random`.
+- Draw only through `gfx`, so that Vulkan and WebGPU show the same.
+- `editor/` and what is below it never ask for the time, the files, the clipboard or the window by themselves. The host gives them, files through `editor.Desk`. Every host's files follow the same rules, and `editor.desk_problem` tests them.
+- What belongs to a later stage is shown gray, with `later(stage)` as its hint. Never show a button that looks alive and does nothing.
+- The editor must work at any text size and down to a window 400 points wide. `App.room()` tells how much fits beside each other.
+- Icons are our own drawings: 16 x 16, white, in `assets/icons`. Fonts and everything else that is not ours need a license text in `assets/licenses` and a line in `THIRD_PARTY.md`.
+- A step of a game must be deterministic. The browser and `sim` must give the same numbers, so the engine uses no clock, and random numbers come only from `World.random`.
 - A new scene key needs three things: its entry in `engine/fields.blood` (which feeds `describe scene` and the unknown-key check), its reading code in `engine/scene.blood`, and a test.
-- Error messages say what is wrong, where, and what to do next.
+- The version number stands in `cli/main.blood`, `editor/project.blood` and `apps/desktop/package.blood`. A test keeps them equal.
+
+## Style
+
+- `blood guide style` and `blood guide naming` hold for the code. JavaScript has no semicolons, two spaces and no packages from npm.
+- Names are short, plain words. A comment says why, or what a name cannot say, in full sentences.
+- Messages say what is wrong, where, and what to do next. Words on the screen are plain American English.
 - Text shown by `describe api` comes from the `///` comments in `engine/`, so write them for someone making a game.

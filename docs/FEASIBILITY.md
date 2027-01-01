@@ -1,6 +1,6 @@
 # Can J Engine be written in Blood?
 
-Milestone 1. Checked on 31 December 2026 with **Blood 0.0.28** (build 905363dd), the version this repository is pinned to. Every "yes" below was built and run on that system by the programs in [`feasibility/`](../feasibility/), and the tests run again on every push.
+Milestone 1. Checked on 31 December 2026 with **Blood 0.0.28** (build 905363dd), the version this repository is pinned to. Every "yes" below was built and run on that system by the programs in [`feasibility/`](../feasibility/), and the tests run again on every push. The window probe is gone since version 0.2.0: the editor itself now opens windows and draws with Vulkan and WebGPU on these systems.
 
 **Answer: yes. None of the four checks in the plan rules Blood out. Phones are the least proven part: their libraries build, but nothing has run on a phone.**
 
@@ -16,7 +16,7 @@ Milestone 1. Checked on 31 December 2026 with **Blood 0.0.28** (build 905363dd),
 | Graphics starts | Vulkan, Intel and NVIDIA | Vulkan, software driver | Vulkan through MoltenVK, virtual graphics card | WebGPU, draws a triangle | not tried | not tried |
 | Code swapped while running | 0.5 to 1.3 s | 0.1 to 0.4 s | 0.2 to 1.5 s | not tried here | - | - |
 
-GitHub's Windows machine has no Vulkan driver, so Vulkan on Windows was checked on a desktop PC only. Engine 0.1.0 already reloads game code in the browser in about 3 seconds, by a different method.
+GitHub's Windows machine has no Vulkan driver, so at first Vulkan on Windows was checked on a desktop PC only. The tests now use the software driver that Chrome brings along. Engine 0.1.0 already reloads game code in the browser in about 3 seconds, by a different method.
 
 ## What each test does
 
@@ -24,7 +24,7 @@ GitHub's Windows machine has no Vulkan driver, so Vulkan on Windows was checked 
 | --- | --- |
 | Physics | Box3D drops a box and a ball on a floor. Both come to rest within 2 cm of the right height. Windows and the browser give the same number, 0.4999296. |
 | Sound | miniaudio mixes a 440 Hz tone. The test checks its pitch and loudness. |
-| Window and Vulkan | GLFW opens a hidden window, Vulkan starts, and every graphics card is opened. No picture is drawn yet; that is Milestone 2. |
+| Window and Vulkan | GLFW opened a hidden window, Vulkan started, and every graphics card was opened. Now `tools/pictures_test.mjs` checks whole pictures of the editor. |
 | Swapping code | A program keeps running while its game code is edited and rebuilt twice. The new code takes over and the game state stays. |
 | Browser | Blood draws a triangle through WebGPU in headless Chrome. The test reads the pixels back, runs the physics, and checks that Blood and C do not overwrite each other's memory. |
 
@@ -44,15 +44,14 @@ GitHub's Windows machine has no Vulkan driver, so Vulkan on Windows was checked 
 - **Blood on Windows is marked experimental** by its makers.
 - **No Intel Macs.** Blood has no build for them.
 - **Only 64-bit ARM Android.** That covers current phones, but not the Android emulator on an ordinary PC.
-- **Shaders.** WebGPU reads WGSL and Vulkan reads SPIR-V. Turning one into the other has not been tried yet and is the first job in Milestone 2.
+- **Shaders.** WebGPU reads WGSL and Vulkan reads SPIR-V. Settled in version 0.2.0: naga turns one into the other ahead of time, and both show the same picture.
 
 ## Not tested
 
 - Any real phone or tablet. Android and iPhone libraries were built, not run.
-- Drawing with Vulkan, and the WebGL 2 fallback for the new renderer.
+- The WebGL 2 fallback for the new renderer.
 - Firefox and Safari.
 - Real speakers and real graphics cards on Linux and macOS. The test machines have neither.
-- Vulkan validation layers. They come in with the first drawing in Milestone 2.
 
 ## Run it yourself
 
@@ -60,7 +59,6 @@ From `feasibility/`, with Blood 0.0.28 and Clang on the path:
 
 ```
 blood test physics audio
-blood run window
 blood run speaker
 node tools/hot_test.mjs
 ```
