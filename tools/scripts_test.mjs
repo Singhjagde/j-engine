@@ -1,4 +1,4 @@
-// Plays the small game in tests/scripts with the desktop program, without a window: Blood compiles its
+// Plays the small games in tests/scripts and tests/flat with the desktop program, without a window: Blood compiles its
 // scripts, and steps press the keys. Then it breaks the scripts in several ways and looks at what the
 // Console says. Works on copies in a temporary folder.
 // Usage: node tools/scripts_test.mjs PROGRAM
@@ -53,6 +53,9 @@ await play('a game with scripts, keys, prefabs, triggers, timers and two scenes'
 ])
 // These start from what is compiled already.
 await Promise.all([
+  play('a 2D game with animations, tiles that are dug and built, and 2D physics', copy(path.join(home, 'tests', 'flat'), 'flat'), [
+    'size 1400 860', 'game 960 540', 'ready', 'play', 'wait 0.6', 'hold D 0.9', 'wait 0.1', 'key Space', 'wait 1.8', 'click 669 405', 'wait 0.1', 'right 669 351', 'wait 0.2'
+  ], ['Jump', 'Idle', 'Run', 'Hero took Coin', 'Idle', 'Jump', 'Idle', 'Dug 3, -1', 'Built 3, 0']),
   play('numbers that stay until the next time', copy(plain, 'again'), begin, ['ran 1.0 times before', 'Landed on Ground']),
   play('mistakes with their places, which keep Play away', copy(plain, 'mistakes', {
     'Coin.blood': t => t.replace('g.destroy()', 'g.destory()'), 'Ending.blood': t => t.replace('"leave", 0.5', '"leave", "soon"')

@@ -1,0 +1,87 @@
+/// Animation: lets the pictures of clips follow each other on the objects that have the component.
+namespace play
+
+/// What an object plays: the file of the clip, and how far it is.
+struct Playing { clip: str = "", time: f64 = 0.0, on: bool = false, fresh: bool = true, awake: bool = false }
+
+/// Looks at objects that are new or different, for those that play animations.
+fn Game.look_for_clips(mut g: Game, ids: Vec<u64>) {
+    let kind = g.kinds.find("Animation") ?? 0
+    for id in ids {
+        let has = if g.scene.objects.get_view(id) is .Some(o) { o.part(kind).is_some() } else { false }
+        if !has { if g.plays.contains(id) { let _ = g.plays.shift_remove(id) } } else if !g.plays.contains(id) { g.plays.insert(id, Playing {}) }
+    }
+}
+
+/// The clips that an object can play, the first one being the one at the start.
+fn Game.clips_of(g: Game, id: u64) -> Vec<str> {
+    let out: Vec<str> = []
+    if g.scene.objects.get_view(id) is .Some(o) {
+        if o.part(g.kinds.find("Animation") ?? 0) is .Some(i) {
+            out.push(g.kinds.text(o.parts[i], "animation"))
+            for c in g.kinds.assets(o.parts[i], "animations") { if !c.is_empty() && !out.contains(c) { out.push(c.clone()) } }
+        }
+    }
+    out
+}
+/// The name of a clip: that of its file.
+fn clip_name(path: str) -> str { let from = if (try path.rfind("/")) is .Ok(i) { i + 1 } else { 0u64 }; let end = if path.ends_with(".anim") { path.len() - 5 } else { path.len() }; path[from..end].clone() }
+
+/// Lets a clip begin.
+fn Game.begin_clip(mut g: Game, id: u64, path: str) {
+    let speed = g.clip_speed(id)
+    let time = if speed < 0.0 { if g.clips.get_view(path) is .Some(c) { c.length() } else { 0.0 } } else { 0.0 }
+    g.plays.insert(id, Playing { clip: path.clone(), time, on: true, awake: true })
+}
+priv fn Game.clip_speed(g: Game, id: u64) -> f64 { if g.scene.objects.get_view(id) is .Some(o) { if o.part(g.kinds.find("Animation") ?? 0) is .Some(i) { return g.kinds.number(o.parts[i], "speed") } }; 1.0 }
+
+/// Moves every clip on and shows its picture.
+fn Game.animate(mut g: Game, step: f64) {
+    if g.plays.len() == 0 { return }
+    let kind = g.kinds.find("Animation") ?? 0
+    for id in g.plays.keys_view().to_vec() {
+        let p = g.plays.get_cloned(id) ?? continue
+        let (on, auto) = if g.scene.objects.get_view(id) is .Some(o) { if o.part(kind) is .Some(i) { (o.parts[i].on, g.kinds.on(o.parts[i], "play_automatically")) } else { continue } } else { continue }
+        // Like everything else, it sleeps while its object is off, and then begins again.
+        let awake = on && g.scene.is_on(id)
+        if !awake { if p.awake { g.plays.insert(id, Playing {}) }; continue }
+        if !p.awake {
+            p.awake = true
+            let first = g.clips_of(id).get_cloned(0) ?? ""
+            if auto && !p.on && !first.is_empty() { g.begin_clip(id, first); p = g.plays.get_cloned(id) ?? continue } else { g.plays.insert(id, p.clone()) }
+        }
+        if !p.on { continue }
+        let .Some(c) = g.clips.get_cloned_str(p.clip) else { continue }
+        // The first picture shows for a whole frame, before the time goes on.
+        let speed = g.clip_speed(id)
+        if p.fresh { p.fresh = false } else { p.time += step * speed }
+        if c.at(if speed < 0.0 { p.time - 0.000_002 } else { p.time }) is .Some(n) { g.show_sprite(id, c.sprites[n]) }
+        if c.is_over(p.time, speed) { p.on = false } else if c.loops { let long = c.length(); p.time -= std.f64.floor(p.time / std.f64.max(long, 0.000001)) * long }
+        g.plays.insert(id, p)
+    }
+}
+
+fn Game.show_sprite(mut g: Game, id: u64, path: str) {
+    let kind = g.kinds.find("SpriteRenderer") ?? 0
+    let at: Option<u64> = if g.scene.objects.get_view(id) is .Some(o) { o.part(kind) } else { .None }
+    let .Some(i) = at else { return }
+    let n = g.kinds.list[kind].fields.find_index({ f => f.key == "sprite" }) ?? 0
+    if g.scene.objects.get_view(id) is .Some(o) { if o.parts[i].values[n] == scene.Value.Asset(path.clone()) { return } }
+    g.scene.change(id, { mut o => o.parts[i].values[n] = .Asset(path.clone()) })
+}
+
+/// A tilemap that scripts changed in this frame goes back into the scene, all its tiles at once.
+fn Game.settle_tiles(mut g: Game) {
+    if g.boards.len() == 0 { return }
+    let kind = g.kinds.find("Tilemap") ?? 0
+    for (id, b) in std.mem.take(mut g.boards).entries() {
+        if !b.changed { continue }
+        let o = g.scene.copy_of(id)
+        let .Some(i) = o.part(kind) else { continue }
+        let p = o.parts[i].clone()
+        b.board.write(g.kinds, mut p)
+        g.scene.change(id, { mut o => o.parts[i] = p.clone() })
+    }
+}
+/// The tiles of a tilemap while scripts read and change them.
+struct Tiles { board: scene.Board = scene.Board {}, changed: bool = false }

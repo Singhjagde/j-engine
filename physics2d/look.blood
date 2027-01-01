@@ -1,0 +1,82 @@
+/// Questions about the world: what a ray hits, what is at a place, and what something would bump into.
+namespace physics2d
+
+/// What counts when somebody looks around: layers, one bit for each, whether triggers are seen, and
+/// whether a shape counts that the look starts in.
+@derive(Copy, Eq) pub struct Sees { layers: u32 = 0xffff_ffff, triggers: bool = true, inside: bool = true, but: Option<u64> = .None }
+
+/// Where something meets a shape. `normal` points away from the shape.
+@derive(Copy, Eq) pub struct Hit { shape: u64, body: u64, at: math.DVec2, normal: math.DVec2, far: f64 }
+
+fn World.is_seen(w: World, shape: u64, sees: Sees) -> bool {
+    let s = w.shapes[shape]
+    !s.gone && (sees.layers >> (s.layer & 31)) & 1 == 1 && (sees.triggers || !s.trigger) && sees.but != .Some(s.body)
+}
+
+/// The pieces whose rectangle meets another one.
+priv fn World.pieces_near(w: World, b: Bounds, sees: Sees) -> Vec<u64> {
+    let out: Vec<u64> = []
+    // Everything is asked directly, since shapes may have changed since the last step.
+    for i in 0..w.pieces.len() { if !w.pieces[i].gone && w.pieces[i].around.meets(b) && w.is_seen(w.pieces[i].shape, sees) { out.push(i) } }
+    out
+}
+
+/// What a shape that moves along `way` bumps into, the nearest first. Every collider is there once.
+pub fn World.cast_all(w: World, core: Core, way: math.DVec2, far: f64, sees: Sees) -> Vec<Hit> {
+    let d = way.normalize_or_zero()
+    if d == math.DVec2.ZERO { return [] }
+    let start = core.bounds()
+    let long = std.f64.clamp(far, 0.0, 1.0e6)
+    let out: Vec<Hit> = []
+    for i in w.pieces_near(start.around(Bounds { low: start.low.add(d.scale(long)), high: start.high.add(d.scale(long)) }).grown(0.001), sees) {
+        let shape = w.pieces[i].shape
+        let (gap, _, at) = apart(w.pieces[i].now, core)
+        let hit = if gap <= 0.0 { if !sees.inside { continue }; Hit { shape, body: w.shapes[shape].body, at: if core.points.len() == 1 { core.points[0] } else { at }, normal: d.neg(), far: 0.0 } } else {
+            let .Some((t, normal, place)) = sweep(w.pieces[i].now, core, d, long) else { continue }
+            Hit { shape, body: w.shapes[shape].body, at: place, normal, far: t }
+        }
+        if out.find_index({ h => h.shape == shape }) is .Some(k) { if hit.far < out[k].far { out[k] = hit } } else { out.push(hit) }
+    }
+    // What is equally far goes by its number, so that the order is always the same.
+    out.sort_by({ a, b => a.far.cmp(b.far) })
+    out
+}
+pub fn World.cast(w: World, core: Core, way: math.DVec2, far: f64, sees: Sees) -> Option<Hit> { let all = w.cast_all(core, way, far, sees); if all.is_empty() { .None } else { .Some(all[0]) } }
+
+/// What a ray hits.
+pub fn World.ray_all(w: World, from: math.DVec2, way: math.DVec2, far: f64, sees: Sees) -> Vec<Hit> { w.cast_all(Core.circle(from, 0.0), way, far, sees) }
+pub fn World.ray(w: World, from: math.DVec2, way: math.DVec2, far: f64, sees: Sees) -> Option<Hit> { w.cast(Core.circle(from, 0.0), way, far, sees) }
+
+/// The colliders that overlap a shape, in the order in which they were made.
+pub fn World.at(w: World, core: Core, sees: Sees) -> Vec<u64> {
+    let out: Vec<u64> = []
+    for i in w.pieces_near(core.bounds(), sees) { if !out.contains(w.pieces[i].shape) && apart(w.pieces[i].now, core).0 <= 0.0 { out.push(w.pieces[i].shape) } }
+    out.sort()
+    out
+}
+
+/// The point of a collider that is nearest to a place, and how far away it is. Below zero, the place is inside.
+pub fn World.nearest_point(w: World, shape: u64, to: math.DVec2) -> Option<(math.DVec2, f64)> {
+    let best: Option<(math.DVec2, f64)> = .None
+    for p in w.shapes[shape].pieces {
+        let (gap, _, at) = apart(w.pieces[p].now, Core.circle(to, 0.0))
+        if best is .Some(b) { if b.1 <= gap { continue } }
+        best = .Some((if gap <= 0.0 { to } else { at }, gap))
+    }
+    best
+}
+
+/// How far apart two bodies are. Below zero they are inside each other.
+pub fn World.between_bodies(w: World, a: u64, b: u64) -> f64 {
+    let best = 1.0e300f64
+    for s in w.bodies[a].shapes { for t in w.bodies[b].shapes { for p in w.shapes[s].pieces { for q in w.shapes[t].pieces { best = std.f64.min(best, apart(w.pieces[p].now, w.pieces[q].now).0) } } } }
+    best
+}
+
+/// Whether a body touches another collider, or what is on one of these layers.
+pub fn World.touches(w: World, body: u64, layers: u32) -> bool {
+    w.touching.any({ p => w.meets_as(p >> 32, p & 0xffff_ffff, body, layers) || w.meets_as(p & 0xffff_ffff, p >> 32, body, layers) })
+}
+priv fn World.meets_as(w: World, own: u64, other: u64, body: u64, layers: u32) -> bool {
+    w.shapes[own].body == body && (layers >> (w.shapes[other].layer & 31)) & 1 == 1
+}

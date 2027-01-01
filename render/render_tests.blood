@@ -61,3 +61,65 @@ test "light from the sky is brighter above than below, and plain light is the sa
     let (p, q, r) = render.Air { from: .Plain, ..a }.around()
     assert p == q && q == r
 }
+
+priv fn flat_point(x: f32, y: f32) -> math.Vec2 { math.Vec2 { x, y } }
+
+test "a shape is cut into triangles that fill it" {
+    // An L, which has a corner that turns inward.
+    let l: Vec<math.Vec2> = [flat_point(0.0, 0.0), flat_point(3.0, 0.0), flat_point(3.0, 1.0), flat_point(1.0, 1.0), flat_point(1.0, 3.0), flat_point(0.0, 3.0)]
+    assert near(render.area_of(l), 10.0)
+    let t = render.triangles_of(l)
+    assert t.len() == 12
+    let sum: f32 = 0.0
+    let i: u64 = 0
+    while i < t.len() {
+        let one = -render.area_of([l[t[i].to_u64()], l[t[i + 1].to_u64()], l[t[i + 2].to_u64()]])
+        assert one > 0.0
+        sum += one
+        i += 3
+    }
+    assert near(sum, 10.0)
+}
+
+test "the light of a shape fades out around it, whichever way its points go" {
+    let square: Vec<math.Vec2> = [flat_point(-1.0, -1.0), flat_point(1.0, -1.0), flat_point(1.0, 1.0), flat_point(-1.0, 1.0)]
+    let one = render.light_shape(square, 0.5)
+    square.reverse()
+    let two = render.light_shape(square, 0.5)
+    for s in [one, two] {
+        assert near(s.low.x, -1.5) && near(s.high.y, 1.5)
+        assert s.corners.len() % 3 == 0 && s.corners.all({ c => c.to_u64() < s.points.len() })
+    }
+    assert render.light_shape([flat_point(0.0, 0.0), flat_point(1.0, 0.0)], 0.5).corners.is_empty()
+}
+
+/// How far the light of a row gets in one direction, in parts of its radius.
+priv fn reach(p: render.Plan, row: u64, x: f32, y: f32) -> f32 {
+    let at = std.f32.clamp((std.f32.atan2(y, x) / std.f32.TAU + 0.5) * render.AROUND.to_f32(), 0.0, render.AROUND.to_f32() - 1.0).to_u64()
+    let i = (row * render.AROUND.to_u64() + at) * 4
+    (p.bytes[i].to_u32() * 65536 + p.bytes[i + 1].to_u32() * 256 + p.bytes[i + 2].to_u32()).to_f32() / 16_777_215.0
+}
+
+test "walls end the light of 2D lights" {
+    let box: Vec<math.Vec2> = [flat_point(2.0, -1.0), flat_point(3.0, -1.0), flat_point(3.0, 1.0), flat_point(2.0, 1.0)]
+    let walls = [render.Wall { a: box[i], b: box[(i + 1) % 4] } for i in 0..4]
+    let light = render.FlatLight { outer: 10.0, dark: 1.0 }
+    let p = render.plan_flats([light], walls, 1, 7)
+    assert p.sets.len() == 1 && p.rows == 1 && p.stamp == 7 && p.of_layer.len() == 32
+    // The box stays bright itself: its far side throws the shadow.
+    assert std.f32.abs(reach(p, 0, 1.0, 0.0) - 0.3) < 0.001 && reach(p, 0, -1.0, 0.0) > 0.999 && reach(p, 0, 0.0, 1.0) > 0.999
+    for w in 0..4 { walls[w].on_itself = true }
+    assert std.f32.abs(reach(render.plan_flats([light], walls, 1, 8), 0, 1.0, 0.0) - 0.2) < 0.001
+    // Without shadows, or too far away, there is no row.
+    assert render.plan_flats([render.FlatLight { outer: 10.0 }], walls, 1, 9).rows == 0
+    assert render.plan_flats([render.FlatLight { outer: 1.0, dark: 1.0 }], walls, 1, 9).rows == 0
+}
+
+test "every sorting layer has its own light" {
+    let all = render.FlatLight { beam: .Global }
+    let second = render.FlatLight { layers: 2 }
+    let p = render.plan_flats([all, second], [], 3, 1)
+    assert p.sets.len() == 2 && p.of_layer[0] == 1 && p.of_layer[1] == 2 && p.of_layer[2] == 1 && p.of_layer[31] == 1
+    // No lights, no pictures of light.
+    assert render.plan_flats([], [], 3, 2).of_layer.is_empty()
+}

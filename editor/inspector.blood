@@ -199,7 +199,7 @@ priv fn nth_part(o: scene.Object, kind: u64, n: u64) -> Option<u64> { let left =
 
 /// What lines need to know: names of layers, and what is being dragged.
 fn App.around(a: App, off: bool) -> Around {
-    Around { layers: layers_of(a.work.project), files: a.carry.files.clone(), kind: if a.carry.files.len() == 1 { a.work.files.kind_of(a.carry.files[0]) } else { "" }, objects: a.carry.objects.clone(), dropped: a.carry.dropped, off }
+    Around { layers: layers_of(a.work.project), sorting: sorting_of(a.work.project), files: a.carry.files.clone(), kind: if a.carry.files.len() == 1 { a.work.files.kind_of(a.carry.files[0]) } else { "" }, objects: a.carry.objects.clone(), dropped: a.carry.dropped, off }
 }
 
 priv fn App.show_part(mut a: App, objects: Vec<u64>, active: u64, i: u64) needs { Desk } {
@@ -227,6 +227,13 @@ priv fn App.show_part(mut a: App, objects: Vec<u64>, active: u64, i: u64) needs 
     if kind.stage > 0 { a.ui.group(w: gui.GROW, pad: gui.edges(6.0)); a.ui.help_box("This works from stage ${kind.stage} on (${stage_name(kind.stage)}). Until then it is kept with the scene.", .Info); a.ui.close() }
     a.ui.open(a.ui.key("fields $i"), dir: .Column, w: gui.GROW, gap: 2.0, pad: gui.Edges { l: 18.0, t: 4.0, r: 6.0, b: 7.0 })
     if kind.script { a.script_line(kind.name) }
+    let words = edit_words(a.kinds, p)
+    if !words.is_empty() && objects.len() == 1 {
+        let this = Editing { id: active, kind: p.kind, n }
+        a.ui.prop("")
+        if a.ui.button(words, face: .Push, icon: "edit-shape", on: a.editing == this, w: gui.GROW, tip: "Shows dots in the Scene view that change the shape. Where it has corners, click on a side to add one, and hold Ctrl and click on a corner to remove it.") { a.editing = if a.editing == this { Editing {} } else { this }; a.ui.again = true }
+        a.ui.close()
+    }
     let now = p.clone()
     let from: Option<scene.Part> = if a.doc.scene.source(active, a.shelf) is .Some(x) { o.source_part(x, i) } else { .None }
     let around = Around { from, ..a.around(false) }
@@ -261,6 +268,7 @@ priv fn App.field_did(mut a: App, objects: Vec<u64>, old: scene.Part, now: scene
         .Changed => a.change_part(objects, old.kind, n, "Change ${f.label}") { mut p => take_change(mut p.values[x.field], old.values[x.field], now.values[x.field]) }
         .Pick(at) => a.start_pick(Pick { target: .Field { objects: objects.clone(), kind: old.kind, n, field: x.field, at }, type: picked_type(f.type), start: value_at(old.values[x.field], at) })
         .Show(at) => a.show_value(value_at(old.values[x.field], at))
+        .Names => a.open_page(true, "Tags and Layers")
         .Nothing | .Over | .Menu => {}
     }
 }
@@ -427,7 +435,7 @@ fn App.shader_choice(mut a: App, path: str) {
 fn App.asset_fields(mut a: App, path: str) {
     let .Some(x) = a.stage.assets.get_cloned_str(path) else { return }
     let now = x.part.clone()
-    let around = Around { skip: "shader", ..a.around(a.playing()) }
+    let around = Around { skip: if a.kinds.of(now).name == "RuleTile" { "rules rule_sprites" } else { "shader" }, ..a.around(a.playing()) }
     a.ui.open(a.ui.key("fields of $path"), dir: .Column, w: gui.GROW, gap: 2.0, pad: gui.Edges { l: 18.0, t: 4.0, r: 6.0, b: 7.0 })
     let did = show_fields(mut a.ui, a.kinds, mut now, [], a.doc.scene, around)
     a.ui.close()
@@ -448,7 +456,7 @@ fn App.change_asset(mut a: App, path: str, part: scene.Part, name: str) {
     let .Some(x) = a.stage.assets.get_cloned_str(path) else { return }
     if !a.playing() { a.doc.history.keep_file(path, x.part, part) }
     // A game that runs hears of it in its next frame.
-    if a.playing() && a.kinds.of(part).data { a.run.take_data(path, write_asset(a.kinds, part)) }
+    if a.playing() && (a.kinds.of(part).data || a.kinds.of(part).name == "AnimationClip") { a.run.take_data(path, write_asset(a.kinds, part)) }
     x.part = part.clone()
     x.changed = true
     x.stale = true

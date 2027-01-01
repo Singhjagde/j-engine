@@ -35,7 +35,7 @@ pub fn App.open_project(mut a: App, path: str) needs { Desk } {
     a.work = Work { path: p.clone(), name: project_name(project, p), project: move project, recent: [r.clone() for r in state.recent if Desk.exists(join(p, r))], files: move files }
     a.tools = state.tools
     for n in 0..a.views.len() {
-        let l = if n < state.looks.len() { state.looks[n] } else { SavedLook {} }
+        let l = if n < state.looks.len() { state.looks[n] } else { first_look(a.work.project) }
         let at = Look { pivot: math.DVec3 { x: l.x, y: l.y, z: l.z }, yaw: l.yaw, pitch: l.pitch, size: std.f64.clamp(l.size, 0.001, 100000.0) }
         a.views[n].now = at
         a.views[n].goal = at
@@ -89,6 +89,9 @@ fn App.close_project(mut a: App) needs { Desk } {
         a.projects[i].star = star
     }
     a.pictures.clear()
+    a.old_sheets = true
+    a.import_edits.clear()
+    a.sprites = SpriteEdit {}
     a.hub.chosen = path
     a.sort_projects()
     a.ui.again = true
@@ -258,7 +261,7 @@ priv fn App.menu_lines(a: App, name: str) -> Vec<gui.Item<Act>> {
             a.item(.NextWin), a.item(.LastWin), line(), gui.Item { text: "Layouts", more: a.layout_items() }, a.item(.Maximize), a.item(.FullScreen), line()
             gui.Item { text: "General", more: [a.item(.Show(.Scene)), a.item(.Show(.Game)), a.item(.Show(.Inspector)), a.item(.Show(.Hierarchy)), a.item(.Show(.Project)), a.item(.Show(.Console))] }
             gui.Item { text: "Rendering", more: [a.item(.Show(.Lighting))] }
-            gui.Item { text: "Analysis", more: [a.item(.Show(.Profiler)), a.item(.Show(.Statistics))] }
+            gui.Item { text: "2D", more: [a.item(.Show(.SpriteEditor)), a.item(.Show(.TilePalette))] }, gui.Item { text: "Animation", more: [a.item(.Show(.Animation)), gui.Item { text: "Animator", icon: "c-animator", color: gui.WHITE, off: true, tip: later(6) }] }, gui.Item { text: "Analysis", more: [a.item(.Show(.Profiler)), a.item(.Show(.Statistics))] }
             line(), a.item(.Shot)
         ]
         _ => [a.item(.About), line(), a.item(.Manual), a.item(.Scripting), line(), a.item(.ReportBug), a.item(.Suggest), line(), a.item(.CopyInfo), a.item(.SettingsFolder), a.item(.Licenses)]
@@ -282,11 +285,18 @@ fn App.create_items(a: App) -> Vec<gui.Item<Act>> {
     let out: Vec<gui.Item<Act>> = [a.item(.Make(.Empty)), a.item(.Make(.EmptyChild)), a.item(.MakeParent)]
     let more = later_objects()
     let groups: Vec<(str, Vec<New>)> = [
-        ("3D Object", [.Cube, .Sphere, .Capsule, .Cylinder, .Plane, .Quad]), ("2D Object", [.Sprite]), ("Effects", [.LineShape]), ("Light", [.Sun, .Point, .Spot])
+        ("3D Object", [.Cube, .Sphere, .Capsule, .Cylinder, .Plane, .Quad]), ("2D Object", []), ("Effects", [.LineShape]), ("Light", [.Sun, .Point, .Spot, .GlobalLight, .SpotLight, .ShapeLight, .SpriteLight])
         ("Audio", []), ("Video", []), ("UI (Canvas)", []), ("Rendering", [])
     ]
     for (name, kinds) in groups {
         let lines: Vec<gui.Item<Act>> = []
+        if name == "2D Object" {
+            for (group, all) in flat_objects() {
+                let inside: Vec<gui.Item<Act>> = []
+                for n in all { let x = a.item(.Make(n)); x.color = gui.WHITE; inside.push(x) }
+                if group.is_empty() { lines.push(line()); for x in inside { lines.push(x.clone()) } } else { lines.push(gui.Item { text: group.clone(), more: move inside }) }
+            }
+        }
         for n in kinds { let x = a.item(.Make(n)); x.color = gui.WHITE; lines.push(x) }
         let first = true
         for i in 0..more.len() { if more[i].0 == name { if first && lines.len() > 0 { lines.push(line()) }; first = false; lines.push(a.item(.Later(i))) } }
@@ -319,11 +329,16 @@ fn App.why_off(a: App, x: ActInfo) -> str {
         .Exit => if a.web { "To quit, close this page." } else { "" }
         .ShowInExplorer | .SettingsFolder => if a.web { IN_BROWSER } else { "" }
         .Import => if a.web { "Not built yet: pages cannot take files from your computer so far." } else { "" }
+        .Undo if a.edits_sprites() => if a.sprites.can_undo() { "" } else { "off" }
+        .Redo if a.edits_sprites() => if a.sprites.can_redo() { "" } else { "off" }
         .Undo => if a.playing() || !a.doc.history.can_undo() && !a.doc.scene.is_changed() { "off" } else { "" }
         .Redo => if a.playing() || !a.doc.history.can_redo() { "off" } else { "" }
         .Frame | .LockView | .SelectChildren | .MakeParent | .Center | .ClearParent | .First | .Last | .MoveToView | .AlignWithView | .AlignView | .FlipActive | .AddPart | .AddKind(_) | .Cut | .Copy | .Make(.EmptyChild) | .Dependencies => {
             if x.act == .Dependencies { if files { "" } else { "off" } } else if some { "" } else { "off" }
         }
+        .Delete if a.has_cells() => ""
+        .Delete | .Duplicate if a.has_pictures() => ""
+        .Brush(i) => if a.layout.find_win(.TilePalette).is_none() || i < 7 && a.painter.map == 0 && !a.painter.edit || i >= 7 && a.painter.brush.is_empty() { "off" } else { "" }
         .Duplicate | .Rename | .Delete => if some || files { "" } else { "off" }
         .OpenFile | .CopyPath | .Properties => if files || some { "" } else { "off" }
         .PasteInside => if a.clip.is_empty() || !some { "off" } else { "" }

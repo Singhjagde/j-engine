@@ -1,0 +1,161 @@
+/// Sorting layers, cut pictures, outlines and tiles.
+namespace flat_tests
+
+priv fn kinds() -> scene.Kinds fails { scene.BadTable } { scene.Kinds.standard()? }
+priv fn p2(x: f64, y: f64) -> math.DVec2 { math.DVec2 { x, y } }
+priv fn close(a: math.DVec2, b: math.DVec2) -> bool { a.distance(b) < 0.0001 }
+
+/// A picture from rows of text: everything but a dot is solid.
+priv fn drawn(rows: Vec<str>) -> Vec<u8> {
+    let out: Vec<u8> = []
+    for r in rows { for i in 0..r.len() { let on = r.byte(i) != '.'; for _ in 0..4 { out.push(if on { 255 } else { 0 }) } } }
+    out
+}
+
+test "sorting layers order around Default" {
+    let names: Vec<str> = ["Back", "Default", "Front"]
+    assert scene.sorting_order(names, "Default", 3.0) == 3
+    assert scene.sorting_order(names, "Back", 32767.0) < scene.sorting_order(names, "Default", -32768.0)
+    assert scene.sorting_order(names, "Front", -32768.0) > scene.sorting_order(names, "Default", 32767.0)
+    // A layer that is gone counts as Default.
+    assert scene.sorting_order(names, "Lost", 5.0) == 5
+    assert scene.sorting_bits(names, ["Front"]) == 4 && scene.sorting_bits(names, ["Back", "Default"]) == 3
+    assert scene.sorting_bits(names, [scene.EVERYTHING]) & 7 == 7
+}
+
+test "a path may name a sprite of a sheet" {
+    assert scene.file_of("Assets/Hero.png#Run_1") == "Assets/Hero.png" && scene.sprite_name("Assets/Hero.png#Run_1") == "Run_1"
+    // Only behind the ending of a picture. Folders and names may hold the sign too.
+    assert scene.file_of("Assets/a#b.png") == "Assets/a#b.png" && scene.file_of("Assets/a#b.png#c") == "Assets/a#b.png"
+    assert scene.file_of("Assets/Main.scene") == "Assets/Main.scene" && scene.sprite_name("Assets/Hero.png").is_empty()
+    assert scene.file_kind("Assets/Hero.png#Run_1") == "sprite"
+}
+
+test "a sprite is one line of text" {
+    let s = scene.Sprite { name: "Run 1", piece: scene.Piece { x: 16, y: 0, w: 16, h: 24, pivot_x: 0.5, pivot_y: 0.0, border: [1, 2, 3, 4] } }
+    assert scene.read_sprite(s.write()) == .Some(s.clone())
+    assert scene.read_sprite("1 2").is_none() && scene.read_sprite("").is_none()
+    let k = kinds()?
+    let import = k.make("TextureImporter")
+    assert !k.is_sheet(import)
+    k.set(mut import, "sprite_mode", .Pick(1))
+    k.set(mut import, "sprites", .List([.Text(s.write()), .Text("nonsense")]))
+    assert k.is_sheet(import) && k.sprites(import) == [s.clone()]
+}
+
+test "a sheet is cut by a grid" {
+    let p = drawn(["aa..bb", "aa..bb", "......", "cc...."])
+    let all = scene.cut_grid(p, 6, 4, (2, 2), (0, 0), (0, 0), true)
+    assert all.len() == 6
+    let some = scene.cut_grid(p, 6, 4, (2, 2), (0, 0), (0, 0), false)
+    assert some.len() == 3 && some[1].x == 4 && some[1].y == 0 && some[2].x == 0 && some[2].y == 2
+    let apart = scene.cut_grid(p, 6, 4, (2, 2), (0, 0), (2, 0), false)
+    assert apart.len() == 3 && apart[1].x == 4
+    let named = scene.named_pieces("Hero", some)
+    assert named[2].name == "Hero_2"
+}
+
+test "a sheet is cut around what stands alone" {
+    let p = drawn(["aaa...b.", "a.a..bb.", "aaa.....", "........", "..cccc..", "x......."])
+    let all = scene.cut_islands(p, 8, 6, 2)
+    assert all.len() == 3
+    assert all.any({ q => q.x == 0 && q.y == 0 && q.w == 3 && q.h == 3 })
+    assert all.any({ q => q.x == 5 && q.y == 0 && q.w == 2 && q.h == 2 })
+    assert all.any({ q => q.x == 2 && q.y == 4 && q.w == 4 && q.h == 1 })
+    let t = scene.trimmed(p, 8, scene.Piece { x: 4, y: 0, w: 4, h: 4 })
+    assert t.x == 5 && t.y == 0 && t.w == 2 && t.h == 2
+}
+
+test "an outline goes around the picture" {
+    let p = drawn(["........", "..####..", "..####..", "..####..", "..####..", "........", "........", "........"])
+    let o = scene.trace(p, 8, scene.Piece { x: 0, y: 0, w: 8, h: 8 })
+    assert o.len() == 4
+    let (left, right) = ([q.x for q in o], [q.y for q in o])
+    left.sort_by({ a, b => a.cmp(b) })
+    right.sort_by({ a, b => a.cmp(b) })
+    assert left[3] - left[0] > 3.5 && left[3] - left[0] < 4.5 && right[3] - right[0] > 3.5 && right[3] - right[0] < 4.5
+}
+
+test "cells are kept as rows of text" {
+    let c = scene.Cells {}
+    for x in -2i32..3 { c.set(x, 0, scene.Cell { tile: 1 }) }
+    c.set(5, 0, scene.Cell { tile: 2, turn: 5 })
+    c.set(-7, -3, scene.Cell { tile: 3 })
+    assert c.write() == ["-3 -7: 3", "0 -2: 1*5 .*2 2^5"]
+    assert scene.read_cells(c.write()) == c
+    assert c.bounds() == .Some((-7, -3, 6, 1)) && c.all().len() == 7
+    assert c.at(5, 0) == scene.Cell { tile: 2, turn: 5 } && c.at(3, 0).tile == 0 && c.at(0, 9).tile == 0
+    c.set(5, 0, scene.Cell {})
+    c.set(-7, -3, scene.Cell {})
+    assert c.write() == ["0 -2: 1*5"]
+    for x in -2i32..3 { c.set(x, 0, scene.Cell {}) }
+    assert c.is_empty() && c.write().is_empty() && c.bounds().is_none()
+    // What makes no sense is left out, and nothing grows without end.
+    assert scene.read_cells(["", "5", "a b: 1", "0 0: 1*999999999999 2", "1 0: x 4"]).at(1, 1).tile == 4
+}
+
+test "every cell knows its middle, whatever its form" {
+    for layout in [scene.Layout.Rectangle, .Hexagon, .Isometric] {
+        let l = scene.Lattice { layout, size: math.DVec3 { x: 1.2, y: 0.8, z: 0.0 }, gap: if layout == .Hexagon { math.DVec3.ZERO } else { math.DVec3 { x: 0.1, y: 0.05, z: 0.0 } } }
+        for y in -3i32..4 { for x in -3i32..4 {
+            let m = l.middle(x, y)
+            assert l.cell(m) == (x, y)
+            let o = l.outline(x, y)
+            // Just inside every corner it is still this cell.
+            for c in o { assert l.cell(m.add(c.sub(m).scale(0.95))) == (x, y) }
+            assert close(l.anchor(x, y, scene.Four { x: 0.5, y: 0.5, z: 0.0, w: 0.0 }), m)
+            for n in l.around(x, y) { if n is .Some(q) { assert l.middle(q.0, q.1).distance(m) < 2.0 } }
+        } }
+    }
+    let l = scene.Lattice {}
+    assert close(l.middle(2, -1), p2(2.5, -0.5)) && close(l.anchor(2, -1, scene.Four { x: 0.0, y: 0.0, z: 0.0, w: 0.0 }), p2(2.0, -1.0))
+}
+
+test "a rule tile looks at its neighbors" {
+    // An edge with nothing above, and everything else.
+    let rules: Vec<str> = [".x.#.... turned", "........"]
+    let none = [true, true, true, true, true, true, true, true]
+    assert scene.rule_for(rules, none, 1).rule == .Some(1)
+    let top = none
+    top[1] = false
+    let r = scene.rule_for(rules, top, 1)
+    assert r.rule == .Some(0) && r.turn == 0
+    // Nothing on the left: the picture is turned to the left by a quarter.
+    let side = none
+    side[3] = false
+    let t = scene.rule_for(rules, side, 1)
+    assert t.rule == .Some(0) && t.turn == 1
+    let (_, up) = scene.turned_sides(1)
+    assert close(up, p2(-1.0, 0.0))
+    assert scene.rule_for(["######## none"], top, 2) == scene.Ruled { rule: .None, turn: 0, collider: 2 }
+}
+
+test "ground made of tiles has one outline" {
+    let solid: Map<(i32, i32), bool> = Map.new()
+    for x in 0i32..5 { solid.insert((x, 0), true) }
+    solid.insert((1, 1), true)
+    let o = scene.cell_outlines(scene.Lattice {}, solid)
+    assert o.len() == 1 && o[0].len() == 8
+    // A ring has an outer and an inner outline.
+    let ring: Map<(i32, i32), bool> = Map.new()
+    for y in 0i32..3 { for x in 0i32..3 { if x != 1 || y != 1 { ring.insert((x, y), true) } } }
+    assert scene.cell_outlines(scene.Lattice {}, ring).len() == 2
+}
+
+test "tiles bump where their pictures are" {
+    let c = scene.read_cells(["0 0: 1*3 2 3"])
+    let looks: Vec<Option<scene.TileLook>> = [
+        .Some(scene.TileLook { sprites: ["box"], collider: 1 })
+        .Some(scene.TileLook { sprites: ["slope"], collider: 1 })
+        .Some(scene.TileLook { sprites: ["box"], collider: 0 })
+    ]
+    let laid = scene.lay_tiles(c, looks, scene.Lattice {})
+    assert laid.len() == 5
+    let outlines: Map<str, Vec<math.DVec2>> = Map.new()
+    outlines.insert("box", [p2(-0.5, -0.5), p2(0.5, -0.5), p2(0.5, 0.5), p2(-0.5, 0.5)])
+    outlines.insert("slope", [p2(-0.5, -0.5), p2(0.5, -0.5), p2(-0.5, 0.5)])
+    let all = scene.tile_outlines(laid, looks, scene.Lattice {}, scene.Four { x: 0.5, y: 0.5, z: 0.0, w: 0.0 }, outlines)
+    // Three boxes side by side and the slope behind them are one shape.
+    assert all.len() == 1 && all[0].len() == 4
+    assert all[0].any({ q => q.distance(p2(3.0, 1.0)) < 0.001 }) && all[0].any({ q => q.distance(p2(4.0, 0.0)) < 0.001 })
+}

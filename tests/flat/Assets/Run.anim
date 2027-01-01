@@ -1,0 +1,10 @@
+{
+  "engine": "0.5.0",
+  "samples": 10,
+  "sprites": [
+    "Assets/Hero.png#Hero_0",
+    "Assets/Hero.png#Hero_1",
+    "Assets/Hero.png#Hero_2",
+    "Assets/Hero.png#Hero_3"
+  ]
+}

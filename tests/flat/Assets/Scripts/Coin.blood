@@ -1,0 +1,11 @@
+namespace game
+
+/// Something to collect.
+pub struct Coin {
+    worth: u64 = 1
+}
+
+pub fn Coin.on_trigger_enter_2d(mut me: Coin, mut g: play.Game, other: play.GameObject) {
+    g.log("${g.name(other)} took ${g.name()}")
+    g.destroy()
+}

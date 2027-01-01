@@ -10,6 +10,7 @@ Package {
         Dep { name: "scene", source: .Path { path: "../scene" }, caps: [] }
         Dep { name: "show", source: .Path { path: "../show" }, caps: [] }
         Dep { name: "physics", source: .Path { path: "../physics" }, caps: [] }
+        Dep { name: "physics2d", source: .Path { path: "../physics2d" }, caps: [] }
         Dep { name: "play", source: .Path { path: "../play" }, caps: [] }
         Dep { name: "math", source: .Blood, caps: [] }
         Dep { name: "image", source: .Blood, caps: [] }

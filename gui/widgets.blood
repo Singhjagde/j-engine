@@ -151,7 +151,7 @@ pub fn Ui.choice_box(mut ui: Ui, id: u64, text: str, look: ValueLook = ValueLook
     let m = ui.touch(id)
     let list = mix_id(id, "list")
     let r = ui.rect(id)
-    if m.pressed && !off { ui.show_popup(list, r.x, r.bottom() + 1.0) }
+    if m.pressed && !off { ui.flip_list(list, r.x, r.bottom() + 1.0, id) }
     ui.open(id, Style {
         w, h: .Px(ui.line_height()), min_w: 30.0, pad: Edges { l: 5.0, r: 5.0 }, gap: 4.0, y: .Middle, solid: true, radius: corners(t.radius), border: t.button_line
         fill: if off { fade(t.choice, 0.5) } else if m.over || ui.popup_shows(list) { t.choice_hover } else { t.choice }

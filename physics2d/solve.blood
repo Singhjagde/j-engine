@@ -1,0 +1,197 @@
+/// Works out how bodies push each other, and moves them, in the same way as the 3D physics: every step is
+/// cut into parts, stiff and lazy springs pull apart what is inside each other, and afterwards the speed
+/// that came from them is taken out again.
+namespace physics2d
+
+/// How a body moves during one step: its speed, and how far it got.
+@derive(Copy) struct Motion { speed: math.DVec2, spin: f64, shift: math.DVec2 = math.DVec2.ZERO, angle: f64 = 0.0, turn: Turn = Turn {} }
+/// How easily it moves along the axes of the world, and turns. Zero for what stands still.
+@derive(Copy) struct Ease { light: math.DVec2 = math.DVec2.ZERO, easy: f64 = 0.0 }
+
+/// No faster than this, things that are inside each other come out again, in meters in a second.
+priv const OUT_SPEED: f64 = 4.0
+/// Nothing turns faster, in radians in a second.
+priv const MOST_SPIN: f64 = 200.0
+
+fn Motion.at(m: Motion, from: math.DVec2) -> math.DVec2 { v(m.speed.x - m.spin * from.y, m.speed.y + m.spin * from.x) }
+fn Motion.kick(mut m: Motion, e: Ease, push: math.DVec2, from: math.DVec2) {
+    m.speed = v(m.speed.x + push.x * e.light.x, m.speed.y + push.y * e.light.y)
+    m.spin += e.easy * cross(from, push)
+}
+
+/// What one unit of speed along `way` costs at a point of both bodies.
+fn hardness(a: Ease, b: Ease, from_a: math.DVec2, from_b: math.DVec2, way: math.DVec2) -> f64 {
+    let (x, y) = (cross(from_a, way), cross(from_b, way))
+    let all = way.dot(way.mul(a.light)) + way.dot(way.mul(b.light)) + x * x * a.easy + y * y * b.easy
+    if all > 0.0 { 1.0 / all } else { 0.0 }
+}
+
+fn World.solve(mut w: World, step: f64) {
+    let parts = std.num.max(w.parts, 1)
+    let h = step / parts.to_f64()
+    let (m, e, awake): (Vec<Motion>, Vec<Ease>, Vec<u64>) = ([], [], [])
+    for i in 0..w.bodies.len() {
+        let b = w.bodies[i]
+        let moves = !b.gone && b.moves != .Never && !b.asleep
+        if moves { awake.push(i) }
+        let (speed, spin) = if b.moves == .Guided { b.lead ?? (b.speed, b.spin) } else { (b.speed, b.spin) }
+        m.push(Motion { speed: if moves { speed } else { math.DVec2.ZERO }, spin: if moves { spin } else { 0.0 } })
+        e.push(if moves && b.moves == .Freely { Ease { light: b.light(), easy: b.easy } } else { Ease {} })
+    }
+    if awake.is_empty() { return }
+    w.prepare(m, e, h)
+    w.prepare_joints()
+    for _ in 0..parts {
+        for i in awake {
+            let b = w.bodies[i]
+            if b.moves != .Freely { continue }
+            let pull = v(if b.hold_x { 0.0 } else { w.pull.x * b.falls }, if b.hold_y { 0.0 } else { w.pull.y * b.falls })
+            m[i].speed = m[i].speed.add(pull.add(b.push.mul(e[i].light)).scale(h)).scale(1.0 / (1.0 + h * (b.drag + b.slowed)))
+            m[i].spin = std.f64.clamp((m[i].spin + e[i].easy * b.twist * h) / (1.0 + h * (b.spin_drag + b.spin_slowed)), -MOST_SPIN, MOST_SPIN)
+        }
+        w.start_warm(mut m, e)
+        w.solve_joints(mut m, e, true, h, step)
+        w.push_apart(mut m, e, true, h)
+        for i in awake {
+            m[i].shift = m[i].shift.add(m[i].speed.scale(h))
+            m[i].angle += m[i].spin * h
+            m[i].turn = Turn.of(m[i].angle)
+        }
+        w.solve_joints(mut m, e, false, h, step)
+        w.push_apart(mut m, e, false, h)
+    }
+    w.throw_back(mut m, e)
+    for i in awake {
+        let before = w.bodies[i].at
+        w.bodies[i].at = before.add(m[i].shift)
+        w.bodies[i].angle += m[i].angle
+        w.bodies[i].turn = Turn.of(w.bodies[i].angle)
+        if w.bodies[i].moves != .Freely { continue }
+        w.bodies[i].speed = m[i].speed
+        w.bodies[i].spin = m[i].spin
+        if m[i].shift.length() > w.bodies[i].thin { w.keep_back(i, before) }
+    }
+    w.break_joints(h)
+}
+
+/// Works out what stays the same for every point during the step.
+priv fn World.prepare(mut w: World, m: Vec<Motion>, e: Vec<Ease>, h: f64) {
+    let beats = std.f64.min(30.0, 0.25 / h)
+    let (firm, soft) = (Soft.of(beats * 2.0, 10.0, h), Soft.of(beats, 10.0, h))
+    for i in 0..w.contacts.len() {
+        let c = w.contacts[i]
+        if c.idle { continue }
+        c.soft = if w.bodies[c.a].moves == .Freely && w.bodies[c.b].moves == .Freely { soft } else { firm }
+        let side = left_of(c.normal)
+        for k in 0..c.count {
+            let s = c.spots[k]
+            s.from_a = s.at.sub(w.bodies[c.a].at)
+            s.from_b = s.at.sub(w.bodies[c.b].at)
+            s.rest = s.gap - s.from_b.sub(s.from_a).dot(c.normal)
+            s.hard = hardness(e[c.a], e[c.b], s.from_a, s.from_b, c.normal)
+            s.hard_side = hardness(e[c.a], e[c.b], s.from_a, s.from_b, side)
+            s.meet = m[c.b].at(s.from_b).sub(m[c.a].at(s.from_a)).dot(c.normal)
+            s.most = 0.0
+            c.spots[k] = s
+        }
+        w.contacts[i] = c
+    }
+}
+
+/// Pushes as much as in the last part, which is nearly right already.
+priv fn World.start_warm(w: World, mut m: Vec<Motion>, e: Vec<Ease>) {
+    for c in w.contacts {
+        if c.idle { continue }
+        let (a, b, side) = (m[c.a], m[c.b], left_of(c.normal))
+        for k in 0..c.count {
+            let s = c.spots[k]
+            let push = c.normal.scale(s.push).add(side.scale(s.push_side))
+            a.kick(e[c.a], push.neg(), s.from_a)
+            b.kick(e[c.b], push, s.from_b)
+        }
+        m[c.a] = a
+        m[c.b] = b
+    }
+}
+
+/// One round over all points. With `pulls`, what is inside each other also comes apart.
+priv fn World.push_apart(mut w: World, mut m: Vec<Motion>, e: Vec<Ease>, pulls: bool, h: f64) {
+    let one_by = 1.0 / h
+    for i in 0..w.contacts.len() {
+        let c = w.contacts[i]
+        if c.idle { continue }
+        let (a, b, x, y, side) = (m[c.a], m[c.b], e[c.a], e[c.b], left_of(c.normal))
+        // Along the surface first: staying apart is more important, so it has the last word.
+        for k in 0..c.count {
+            let s = c.spots[k]
+            let speed = b.at(s.from_b).sub(a.at(s.from_a)).dot(side) - c.belt
+            let most = c.rub * s.push + c.grip
+            let push = std.f64.clamp(s.push_side - s.hard_side * speed, -most, most)
+            let more = side.scale(push - s.push_side)
+            c.spots[k].push_side = push
+            a.kick(x, more.neg(), s.from_a)
+            b.kick(y, more, s.from_b)
+        }
+        for k in 0..c.count {
+            let s = c.spots[k]
+            let gap = b.shift.sub(a.shift).add(b.turn.mul(s.from_b)).sub(a.turn.mul(s.from_a)).dot(c.normal) + s.rest
+            let (back, weight, give) = if gap > 0.0 { (gap * one_by, 1.0f64, 0.0f64) } else if pulls { (std.f64.max(c.soft.pull * gap, -OUT_SPEED), c.soft.weight, c.soft.give) } else { (0.0f64, 1.0f64, 0.0f64) }
+            let speed = b.at(s.from_b).sub(a.at(s.from_a)).dot(c.normal)
+            let push = std.f64.max(s.push - s.hard * weight * (speed + back) - give * s.push, 0.0)
+            c.spots[k].push = push
+            c.spots[k].most = std.f64.max(s.most, push)
+            let more = c.normal.scale(push - s.push)
+            a.kick(x, more.neg(), s.from_a)
+            b.kick(y, more, s.from_b)
+        }
+        m[c.a] = a
+        m[c.b] = b
+        w.contacts[i] = c
+    }
+}
+
+/// Gives back speed to what bounces.
+priv fn World.throw_back(mut w: World, mut m: Vec<Motion>, e: Vec<Ease>) {
+    for i in 0..w.contacts.len() {
+        let c = w.contacts[i]
+        if c.idle || c.bounce <= 0.0 { continue }
+        let (a, b) = (m[c.a], m[c.b])
+        for k in 0..c.count {
+            let s = c.spots[k]
+            if s.meet > -w.bounce_from || s.most == 0.0 { continue }
+            let speed = b.at(s.from_b).sub(a.at(s.from_a)).dot(c.normal)
+            let push = std.f64.max(s.push - s.hard * (speed + c.bounce * s.meet), 0.0)
+            c.spots[k].push = push
+            let more = c.normal.scale(push - s.push)
+            a.kick(e[c.a], more.neg(), s.from_a)
+            b.kick(e[c.b], more, s.from_b)
+        }
+        m[c.a] = a
+        m[c.b] = b
+        w.contacts[i] = c
+    }
+}
+
+/// Keeps a fast body on its side of what stands still: its middle must not pass a surface.
+priv fn World.keep_back(mut w: World, i: u64, before: math.DVec2) {
+    let b = w.bodies[i]
+    let all = b.at.sub(before)
+    let far = all.length()
+    let way = all.scale(1.0 / far)
+    let layers = w.layers_of(i)
+    if layers == 0 { return }
+    let dot = Core.circle(before, b.thin * 0.5)
+    let found: Vec<u64> = []
+    w.still.near(Bounds.nothing().with(before).with(b.at).grown(b.thin), mut found)
+    found.sort()
+    let best = far
+    for f in found {
+        let p = w.still_pieces[f]
+        let s = w.pieces[p].shape
+        if w.shapes[s].trigger || (layers >> (w.shapes[s].layer & 31)) & 1 == 0 || w.shapes[s].effect.kind == .Platform { continue }
+        if sweep(w.pieces[p].now, dot, way, best) is .Some(hit) { if hit.0 > 0.0 { best = hit.0 } }
+    }
+    if best < far { w.bodies[i].at = before.add(way.scale(best)) }
+}
+/// The layers that the solid shapes of a body meet.
+priv fn World.layers_of(w: World, body: u64) -> u32 { let out: u32 = 0; for s in w.bodies[body].shapes { if !w.shapes[s].trigger { out |= w.meets[(w.shapes[s].layer & 31).to_u64()] } }; out }

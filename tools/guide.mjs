@@ -1,4 +1,4 @@
-// Writes the list of functions at the end of docs/SCRIPTING.md from the comments in play/ask.blood.
+// Writes the list of functions at the end of docs/SCRIPTING.md from the comments in play/ask.blood and ask2d.blood.
 // Usage: node tools/guide.mjs [--check]   With --check it only tells whether the list is up to date.
 import fs from 'node:fs'
 import path from 'node:path'
@@ -7,7 +7,7 @@ import { fileURLToPath } from 'node:url'
 const home = path.dirname(path.dirname(fileURLToPath(import.meta.url)))
 const guide = path.join(home, 'docs', 'SCRIPTING.md')
 const MARK = '## Everything that scripts can do\n'
-const types = ['GameObject', 'Prefab', 'Ray', 'RaycastHit', 'Collision', 'ForceMode', 'Touches', 'Color', 'TextAsset', 'ME', 'NONE']
+const types = ['GameObject', 'Prefab', 'Ray', 'RaycastHit', 'Collision', 'ForceMode', 'Touches', 'Color', 'Cell', 'Sprite', 'Tile', 'TextAsset', 'ME', 'NONE']
 const named = text => text.replace(new RegExp(`(?<![.\\w])(${types.join('|')})(?!\\w)`, 'g'), 'play.$1')
 
 /** A function as scripts write it: `g.find(name: str) -> play.GameObject`. */
@@ -25,7 +25,8 @@ function asCalled (line) {
 const parts = []
 const kinds = []
 let help = []
-for (const line of fs.readFileSync(path.join(home, 'play', 'ask.blood'), 'utf8').split(/\r?\n/)) {
+const source = ['ask.blood', 'ask2d.blood'].map(f => fs.readFileSync(path.join(home, 'play', f), 'utf8')).join('\n')
+for (const line of source.split(/\r?\n/)) {
   if (line.startsWith('/// ')) { help.push(line.slice(4)); continue }
   if (line.startsWith('// ')) parts.push({ title: line.slice(3), lines: [] })
   const type = /^(?:@derive\(.*?\) )?pub (?:struct|enum) (.*)$/.exec(line)

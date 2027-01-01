@@ -1,0 +1,567 @@
+/// 2D bodies: what 2D physics knows about the objects of the scene. Everything happens on the plane of
+/// x and y; how far back an object is does not matter.
+namespace play
+
+/// What a component means to 2D physics.
+@derive(Copy, Eq) enum Role { Nothing, Rigid, Collider, Tiles, Lattice, Force, Joint, Effect }
+
+fn roles_of(k: scene.Kinds) -> Vec<Role> {
+    [match x.name {
+        "Rigidbody2D" => Role.Rigid
+        "BoxCollider2D" | "CircleCollider2D" | "CapsuleCollider2D" | "PolygonCollider2D" | "EdgeCollider2D" | "TilemapCollider2D" => Role.Collider
+        "Tilemap" => Role.Tiles
+        "Grid" => Role.Lattice
+        "ConstantForce2D" => Role.Force
+        "DistanceJoint2D" | "FixedJoint2D" | "FrictionJoint2D" | "HingeJoint2D" | "RelativeJoint2D" | "SliderJoint2D" | "SpringJoint2D" | "TargetJoint2D" | "WheelJoint2D" => Role.Joint
+        "AreaEffector2D" | "BuoyancyEffector2D" | "PlatformEffector2D" | "PointEffector2D" | "SurfaceEffector2D" => Role.Effect
+        _ => Role.Nothing
+    } for x in k.list]
+}
+
+/// The body of an object, and where the scene has it.
+@derive(Copy) struct FlatHeld {
+    body: u64
+    moves: physics2d.Moves
+    smooth: Smooth = .Never
+    pushed: bool = false
+    /// How many bodies it lies inside of in the Hierarchy.
+    depth: u64 = 0
+    /// Where the object is, and the angle of its body there.
+    at: math.DVec3, turn: math.DQuat, angle: f64
+    /// Where it was a step earlier, and what the scene shows now when it is between two steps.
+    from: math.DVec3, from_turn: math.DQuat
+    shown: bool = false
+    shown_at: math.DVec3 = math.DVec3.ZERO
+}
+
+/// 2D physics of a game.
+pub struct Flat {
+    world: physics2d.World = physics2d.World {}
+    bodies: Map<u64, FlatHeld> = Map.new()
+    seen: Map<u64, Seen> = Map.new()
+    roles: Vec<Role> = []
+    nested: bool = false
+    /// What files hold, by their path: physics materials, tiles, and the outlines of sprites in meters
+    /// from their pivots, for tiles with colliders.
+    surfaces: Map<str, physics2d.Rough> = Map.new()
+    tiles: Map<str, scene.Part> = Map.new()
+    outlines: Map<str, Vec<math.DVec2>> = Map.new()
+}
+
+fn flat(p: math.DVec3) -> math.DVec2 { math.DVec2 { x: p.x, y: p.y } }
+
+/// How an object is turned on the plane, in radians.
+fn angle_on_plane(turn: math.DQuat) -> f64 { let x = turn.mul_vec3(math.DVec3.X); physics2d.angle_of(x.y, x.x) }
+/// Turns something on the plane without changing how it leans.
+fn turned_by(turn: math.DQuat, angle: f64) -> math.DQuat {
+    if angle == 0.0 { return turn }
+    let half = physics2d.Turn.of(angle * 0.5)
+    math.DQuat { x: 0.0, y: 0.0, z: half.s, w: half.c }.mul(turn)
+}
+
+/// A place on the plane, seen from a body that stands at `at` and is turned by `turn`.
+priv struct Into { matrix: math.DMat4, at: math.DVec2, turn: physics2d.Turn }
+priv fn Into.go(i: Into, p: math.DVec2) -> math.DVec2 { i.turn.back(flat(i.matrix.transform_point3(v3(p.x, p.y, 0.0))).sub(i.at)) }
+/// The same for a direction with its length.
+priv fn Into.way(i: Into, p: math.DVec2) -> math.DVec2 { i.turn.back(flat(i.matrix.transform_vector3(v3(p.x, p.y, 0.0)))) }
+priv fn v3(x: f64, y: f64, z: f64) -> math.DVec3 { math.DVec3 { x, y, z } }
+priv fn v2(x: f64, y: f64) -> math.DVec2 { math.DVec2 { x, y } }
+
+priv fn Game.role(g: Game, kind: u64) -> Role { if kind < g.flat.roles.len() { g.flat.roles[kind] } else { .Nothing } }
+fn Game.is_rigid(g: Game, id: u64) -> bool { if g.scene.objects.get_view(id) is .Some(o) { o.parts.any({ p => g.role(p.kind) == .Rigid }) } else { false } }
+
+/// The object whose body the colliders of `id` belong to: the nearest one with a Rigidbody 2D, or itself.
+fn Game.flat_owner(g: Game, id: u64) -> u64 {
+    let at = id
+    while at != 0 { if g.is_rigid(at) { return at }; at = g.scene.parent(at) }
+    id
+}
+
+priv fn Game.seen_flat(g: Game, id: u64) -> Seen {
+    let .Some(o) = g.scene.objects.get_view(id) else { return Seen { parent: 0, on: false, layer: 0, scale: math.DVec3.ONE, parts: [], owner: 0 } }
+    Seen { parent: o.parent, on: o.on, layer: o.layer, scale: o.place.scale, parts: [p.clone() for p in o.parts if g.role(p.kind) != .Nothing], owner: g.flat_owner(id) }
+}
+
+/// Looks at objects that are new or different, and makes the bodies again that depend on them.
+fn Game.take_in_flat(mut g: Game, ids: Vec<u64>) {
+    let again: Map<u64, bool> = Map.new()
+    for id in ids {
+        if id == 0 { continue }
+        let old = g.flat.seen.get_cloned(id)
+        if !g.scene.has(id) {
+            if old is .Some(o) { again.insert(o.owner, true); again.insert(id, true); let _ = g.flat.seen.shift_remove(id) }
+            continue
+        }
+        let now = g.seen_flat(id)
+        if old is .Some(o) { if o == now { continue }; if g.adjust_flat(id, o, now) { g.flat.seen.insert(id, now); continue } }
+        // A parent, a Grid or a Rigidbody that changed matters for everything inside.
+        let deep = if old is .Some(o) { o.on != now.on || o.parent != now.parent || o.scale != now.scale || o.owner != now.owner || g.matters_inside(o) || g.matters_inside(now) } else { false }
+        let list: Vec<u64> = if deep { g.scene.family(id) } else { [id] }
+        for k in list {
+            if g.flat.seen.get_view(k) is .Some(o) { again.insert(o.owner, true) }
+            let new = g.seen_flat(k)
+            again.insert(new.owner, true)
+            g.flat.seen.insert(k, new)
+        }
+    }
+    if again.is_empty() { return }
+    for id in again.keys_view().to_vec() { g.make_flat(id) }
+    g.flat.nested = g.flat.bodies.values_view().any({ h => h.depth > 0 })
+    g.join_flat()
+}
+/// Changes the body of an object in place when that is enough, so that it keeps what it touches.
+priv fn Game.adjust_flat(mut g: Game, id: u64, old: Seen, now: Seen) -> bool {
+    if old.parent != now.parent || old.on != now.on || old.layer != now.layer || old.scale != now.scale || old.owner != now.owner || old.parts.len() != now.parts.len() { return false }
+    let .Some(h) = g.flat.bodies.get_cloned(id) else { return false }
+    let (joints, effects) = (false, false)
+    for i in 0..old.parts.len() {
+        if old.parts[i].kind != now.parts[i].kind || old.parts[i].on != now.parts[i].on { return false }
+        if old.parts[i] == now.parts[i] { continue }
+        match g.role(old.parts[i].kind) {
+            .Rigid => { for key in ["body_type", "simulated", "material", "use_auto_mass"] { let n = g.kinds.field(old.parts[i], key); if old.parts[i].values[n] != now.parts[i].values[n] { return false } } }
+            .Force => {}
+            .Joint => joints = true
+            .Effect => effects = true
+            _ => return false
+        }
+    }
+    let o = g.scene.copy_of(id)
+    for p in o.parts {
+        if g.role(p.kind) != .Rigid { continue }
+        let mass = g.flat.world.bodies[h.body].mass
+        let held = g.flat.world.bodies[h.body].hold_turn
+        let body = std.mem.replace(mut g.flat.world.bodies[h.body], physics2d.Body {})
+        set_body(mut body, g.kinds, p)
+        let again = body.mass != mass || body.hold_turn != held
+        g.flat.world.bodies[h.body] = body
+        if again { g.flat.world.settle(h.body) }
+        g.flat.world.wake(h.body)
+        h.smooth = smooth_of(g.kinds, p)
+        g.flat.bodies.insert(id, h)
+    }
+    if effects {
+        let into = Into { matrix: g.scene.matrix(id), at: flat(h.at), turn: physics2d.Turn.of(h.angle) }
+        for s in g.flat.world.bodies[h.body].shapes.clone() {
+            if g.flat.world.shapes[s].id >> 8 != id || g.flat.world.shapes[s].effect.kind == .Nothing { continue }
+            if o.parts.find_index({ e => e.on && g.role(e.kind) == .Effect }) is .Some(e) { g.flat.world.shapes[s].effect = effect_of(g.kinds, o.parts[e], into) }
+        }
+        g.flat.world.wake(h.body)
+    }
+    if joints { g.flat.world.joints.retain({ j => j.id >> 8 != id }); g.join_flat() }
+    true
+}
+
+/// What a Rigidbody 2D says about its body, except for its type.
+priv fn set_body(mut body: physics2d.Body, k: scene.Kinds, p: scene.Part) {
+    if !body.weighed { body.mass = std.f64.max(k.number(p, "mass"), 0.0001) }
+    body.drag = k.number(p, "linear_damping")
+    body.spin_drag = k.number(p, "angular_damping")
+    body.falls = k.number(p, "gravity_scale")
+    body.quick = k.picked(p, "collision_detection") == "Continuous"
+    body.tells = k.on(p, "use_full_kinematic_contacts")
+    body.hold_x = k.bits(p, "freeze_position") & 1 != 0
+    body.hold_y = k.bits(p, "freeze_position") & 2 != 0
+    body.hold_turn = k.bits(p, "freeze_rotation") & 4 != 0
+    body.sleeps = k.picked(p, "sleeping_mode") != "Never Sleep"
+    if body.moves != .Freely { return }
+    if body.hold_x { body.speed.x = 0.0 }
+    if body.hold_y { body.speed.y = 0.0 }
+    if body.hold_turn { body.spin = 0.0 }
+}
+priv fn smooth_of(k: scene.Kinds, p: scene.Part) -> Smooth { match k.picked(p, "interpolate") { "Interpolate" => .Between, "Extrapolate" => .Ahead, _ => .Never } }
+
+priv fn Game.matters_inside(g: Game, s: Seen) -> bool { s.parts.any({ p => { let r = g.role(p.kind); r == .Rigid || r == .Lattice } }) }
+
+/// The objects whose colliders belong to the body of `top`.
+priv fn Game.gather_flat(g: Game, id: u64, top: u64, mut out: Vec<u64>) {
+    if id != top && g.is_rigid(id) { return }
+    if g.scene.objects.get_view(id) is .Some(o) { if !o.on { return } }
+    out.push(id)
+    for k in g.scene.kids(id) { g.gather_flat(k, top, mut out) }
+}
+
+/// Makes the body of an object, or takes it away when it needs none. A body that there was keeps its speed.
+fn Game.make_flat(mut g: Game, id: u64) {
+    let (speed, spin) = (math.DVec2.ZERO, 0.0f64)
+    let met = g.flat.world.pairs()
+    if g.flat.bodies.get_cloned(id) is .Some(old) {
+        speed = g.flat.world.bodies[old.body].speed
+        spin = g.flat.world.bodies[old.body].spin
+        g.flat.world.remove(old.body)
+        let _ = g.flat.bodies.shift_remove(id)
+    }
+    if !g.scene.has(id) || !g.scene.is_on(id) { return }
+    let o = g.scene.copy_of(id)
+    let k = g.kinds
+    let rigid = o.parts.find_index({ p => g.role(p.kind) == .Rigid })
+    if rigid.is_none() && !o.parts.any({ p => g.role(p.kind) == .Collider && p.on }) { return }
+    let (at, turn) = (g.scene.position(id), g.scene.turn(id))
+    let angle = angle_on_plane(turn)
+    let body = physics2d.Body { id, angle, speed, spin }
+    let (smooth, surface) = (Smooth.Never, g.rules.flat_surface.clone())
+    if rigid is .Some(i) {
+        let p = o.parts[i]
+        if !k.on(p, "simulated") { return }
+        body.moves = match k.picked(p, "body_type") { "Dynamic" => .Freely, "Kinematic" => .Guided, _ => .Never }
+        body.weighed = k.on(p, "use_auto_mass")
+        set_body(mut body, k, p)
+        body.asleep = k.picked(p, "sleeping_mode") == "Start Asleep" && g.steps == 0
+        smooth = smooth_of(k, p)
+        if !k.text(p, "material").is_empty() { surface = k.text(p, "material") }
+    }
+    if body.moves == .Never { body.speed = math.DVec2.ZERO; body.spin = 0.0 }
+    let members: Vec<u64> = []
+    if rigid.is_some() { g.gather_flat(id, id, mut members) } else { members.push(id) }
+    let (asleep, moves) = (body.asleep, body.moves)
+    let b = g.flat.world.add(body, flat(at))
+    for m in members {
+        let into = Into { matrix: g.scene.matrix(m), at: flat(at), turn: physics2d.Turn.of(angle) }
+        let x = g.scene.copy_of(m)
+        for i in 0..x.parts.len() {
+            if !x.parts[i].on || g.role(x.parts[i].kind) != .Collider { continue }
+            let cores = g.cores(x, x.parts[i], into)
+            if cores.is_empty() { continue }
+            let p = x.parts[i]
+            let path = k.text(p, "material")
+            let shape = physics2d.Shape { id: m << 8 | i, layer: x.layer.to_u32() & 31, trigger: k.on(p, "is_trigger"), density: k.number(p, "density") }
+            shape.rough = g.flat.surfaces.get_cloned_str(if path.is_empty() { surface } else { path }) ?? physics2d.Rough {}
+            if k.on(p, "used_by_effector") { if x.parts.find_index({ e => e.on && g.role(e.kind) == .Effect }) is .Some(e) { shape.effect = effect_of(k, x.parts[e], into) } }
+            let _ = g.flat.world.give(b, shape, cores)
+        }
+    }
+    g.flat.world.settle(b)
+    // What it touched before, it has not just met.
+    g.flat.world.know_again(b, met)
+    if asleep { g.flat.world.bodies[b].asleep = true }
+    let (depth, up) = (0u64, o.parent)
+    while up != 0 { if g.is_rigid(up) { depth += 1 }; up = g.scene.parent(up) }
+    g.flat.bodies.insert(id, FlatHeld { body: b, moves, smooth, depth, pushed: o.parts.any({ p => g.role(p.kind) == .Force && p.on }), at, turn, angle, from: at, from_turn: turn })
+}
+
+/// The convex pieces of a collider, seen from its body.
+priv fn Game.cores(mut g: Game, o: scene.Object, p: scene.Part, into: Into) -> Vec<physics2d.Core> {
+    let k = g.kinds
+    let middle = k.vector(p, "offset")
+    let off = v2(middle.x, middle.y)
+    let (x, y) = (into.way(v2(1.0, 0.0)), into.way(v2(0.0, 1.0)))
+    // Seen from the side, nothing is left of it.
+    if std.f64.abs(x.x * y.y - x.y * y.x) < 1.0e-12 { return [] }
+    match k.of(p).name {
+        "BoxCollider2D" => {
+            let s = k.vector(p, "size")
+            let (a, b, r) = (std.f64.abs(s.x) * 0.5, std.f64.abs(s.y) * 0.5, std.f64.max(k.number(p, "edge_radius"), 0.0))
+            if a == 0.0 && b == 0.0 { return if r > 0.0 { [physics2d.Core.circle(into.go(off), r)] } else { [] } }
+            physics2d.solids_or_line([into.go(off.add(q)) for q in [v2(-a, -b), v2(a, -b), v2(a, b), v2(-a, b)]], r)
+        }
+        "CircleCollider2D" => { let r = k.number(p, "radius") * std.f64.max(x.length(), y.length()); if r > 0.0 { [physics2d.Core.circle(into.go(off), r)] } else { [] } }
+        "CapsuleCollider2D" => {
+            let s = k.vector(p, "size")
+            let (wide, high) = (std.f64.abs(s.x) * x.length(), std.f64.abs(s.y) * y.length())
+            let (r, long, way) = if k.picked(p, "direction") == "Vertical" { (wide * 0.5, high * 0.5, y) } else { (high * 0.5, wide * 0.5, x) }
+            if r <= 0.0 { return [] }
+            let (at, up) = (into.go(off), way.normalize_or_zero().scale(std.f64.max(long - r, 0.0)))
+            [physics2d.Core.rod(at.sub(up), at.add(up), r)]
+        }
+        "PolygonCollider2D" => physics2d.solids_of([[into.go(off.add(q)) for q in k.points(p, "points")]], 0.0)
+        "EdgeCollider2D" => { let r = std.f64.max(k.number(p, "edge_radius"), 0.0); physics2d.line_of([into.go(off.add(q)) for q in k.points(p, "points")], false, r) }
+        _ => {
+            let out: Vec<Vec<math.DVec2>> = []
+            // Mirrored, all outlines go around the other way.
+            let mirrored = x.x * y.y - x.y * y.x < 0.0
+            for points in g.tile_shapes(o) { let q = [into.go(off.add(c)) for c in points]; if mirrored { q.reverse() }; out.push(q) }
+            physics2d.solids_of(out, 0.0)
+        }
+    }
+}
+
+/// The outlines of the tiles of an object, seen from the object.
+priv fn Game.tile_shapes(g: Game, o: scene.Object) -> Vec<Vec<math.DVec2>> {
+    let .Some(i) = o.parts.find_index({ p => g.role(p.kind) == .Tiles && p.on }) else { return [] }
+    let k = g.kinds
+    let p = o.parts[i]
+    let looks: Vec<Option<scene.TileLook>> = [if g.flat.tiles.get_cloned_str(path) is .Some(t) { k.tile_look(t) } else { .None } for path in k.assets(p, "tiles")]
+    let l = g.scene.lattice(k, o.id)
+    let m = l.lies()
+    let all = scene.tile_outlines(scene.lay_tiles(scene.read_cells(k.texts(p, "cells")), looks, l), looks, l, k.vector(p, "tile_anchor"), g.flat.outlines)
+    [[flat(m.transform_point3(v3(q.x, q.y, 0.0))) for q in points] for points in all]
+}
+
+/// What an effector does, with angles seen from the body.
+priv fn effect_of(k: scene.Kinds, p: scene.Part, into: Into) -> physics2d.Effect {
+    let turned = { let a = into.way(v2(1.0, 0.0)); physics2d.angle_of(a.y, a.x) }
+    let up = { let b = into.way(v2(0.0, 1.0)); physics2d.angle_of(b.y, b.x) }
+    let e = physics2d.Effect { layers: k.bits(p, "collider_mask") }
+    match k.of(p).name {
+        "AreaEffector2D" => {
+            e.kind = .Wind
+            e.turns = !k.on(p, "use_global_angle")
+            e.angle = k.number(p, "force_angle") * DEGREE + if e.turns { turned } else { 0.0 }
+            e.strength = k.number(p, "force_magnitude")
+            e.vary = k.number(p, "force_variation")
+        }
+        "BuoyancyEffector2D" => {
+            e.kind = .Water
+            e.density = k.number(p, "density")
+            // The water stays level, even when its object leans.
+            e.level = k.number(p, "surface_level") * flat(into.matrix.y_axis.truncate()).length() + into.matrix.w_axis.y - into.at.y
+            e.turns = false
+            e.angle = k.number(p, "flow_angle") * DEGREE
+            e.strength = k.number(p, "flow_magnitude")
+            e.vary = k.number(p, "flow_variation")
+        }
+        "PlatformEffector2D" => {
+            e.kind = .Platform
+            e.one_way = k.on(p, "use_one_way")
+            e.arc = k.number(p, "surface_arc") * DEGREE
+            e.angle = up + k.number(p, "rotational_offset") * DEGREE
+            e.side_rubs = k.on(p, "use_side_friction")
+            e.side_bounces = k.on(p, "use_side_bounce")
+            e.side_arc = k.number(p, "side_arc") * DEGREE
+        }
+        "PointEffector2D" => {
+            e.kind = .Magnet
+            e.strength = k.number(p, "force_magnitude")
+            e.vary = k.number(p, "force_variation")
+            e.scale = k.number(p, "distance_scale")
+            e.weaker = match k.picked(p, "force_mode") { "Constant" => 0, "Inverse Linear" => 1, _ => 2 }
+        }
+        _ => {
+            e.kind = .Belt
+            e.strength = k.number(p, "speed")
+            e.vary = k.number(p, "speed_variation")
+            e.grip = k.number(p, "force_scale")
+            e.rubs = k.on(p, "use_friction")
+            e.bounces = k.on(p, "use_bounce")
+        }
+    }
+    if e.kind != .Platform && e.kind != .Belt { e.drag = k.number(p, "linear_damping"); e.spin_drag = k.number(p, "angular_damping") }
+    e
+}
+
+/// Takes over where others moved objects since the last step.
+fn Game.sync_flat(mut g: Game, moved: Vec<u64>, every: f64) {
+    if g.flat.bodies.len() == 0 { return }
+    let done: Map<u64, bool> = Map.new()
+    let again: Vec<u64> = []
+    for id in moved {
+        if done.contains(id) || !g.scene.has(id) { continue }
+        done.insert(id, true)
+        let .Some(s) = g.flat.seen.get_cloned(id) else { continue }
+        // A collider that moved within its body, or something that grew, needs another body.
+        if s.owner != id && s.parts.len() > 0 || g.scene.place(id).scale != s.scale { again.push(id); continue }
+        for k in g.scene.family(id) { if g.flat.bodies.contains(k) { g.follow_flat(k, every) } }
+    }
+    if again.is_empty() { return }
+    for id in again { if g.flat.seen.get_cloned(id) is .Some(s) { s.scale = math.DVec3.ZERO; g.flat.seen.insert(id, s) } }
+    g.take_in_flat(again)
+}
+
+/// Lets a body go where the scene has its object now.
+priv fn Game.follow_flat(mut g: Game, id: u64, every: f64) {
+    let .Some(h) = g.flat.bodies.get_cloned(id) else { return }
+    let (at, turn) = (g.scene.position(id), g.scene.turn(id))
+    if at.distance_sq(h.at) < 1.0e-18 && std.f64.abs(turn.dot(h.turn)) > 1.0 - 1.0e-15 { return }
+    // The shorter way around.
+    let off = (angle_on_plane(turn) - h.angle) / 6.283_185_307_179_586
+    let angle = h.angle + (off - std.f64.round(off)) * 6.283_185_307_179_586
+    // What is guided takes along what stands on it, unless it jumps somewhere else.
+    if h.moves == .Guided && every > 0.0 && at.distance(h.at) < 1.5 { g.flat.world.guide(h.body, flat(at), angle, every) } else { g.flat.world.put(h.body, flat(at), angle) }
+    h.at = at
+    h.turn = turn
+    h.angle = angle
+    h.from = at
+    h.from_turn = turn
+    h.shown = false
+    g.flat.bodies.insert(id, h)
+}
+
+/// Constant forces.
+fn Game.push_flat(mut g: Game) {
+    for (id, h) in g.flat.bodies.entries() {
+        if !h.pushed { continue }
+        let o = g.scene.copy_of(id)
+        for p in o.parts {
+            if g.role(p.kind) != .Force || !p.on { continue }
+            let (a, b) = (g.kinds.vector(p, "force"), g.kinds.vector(p, "relative_force"))
+            let way = v2(a.x, a.y).add(physics2d.Turn.of(h.angle).mul(v2(b.x, b.y)))
+            let twist = g.kinds.number(p, "torque")
+            if way.length_sq() > 0.0 { g.flat.world.force(h.body, way) }
+            if twist != 0.0 { g.flat.world.torque(h.body, twist) }
+        }
+    }
+}
+
+/// Puts the objects where physics moved their bodies.
+fn Game.write_back_flat(mut g: Game) {
+    let all: Vec<(u64, FlatHeld)> = []
+    // What a script gave a speed moves, even when gravity does not pull it.
+    for (id, h) in g.flat.bodies.entries() { if h.moves != .Never && (h.depth > 0 || !g.flat.world.bodies[h.body].asleep) { let (p, a) = g.flat.world.place(h.body); if h.moves == .Freely || p != flat(h.at) || a != h.angle { all.push((id, h)) } } }
+    if all.is_empty() { return }
+    // What lies inside another body comes after it.
+    if g.flat.nested { all.sort_by_key({ x => x.1.depth }) }
+    g.hand_over()
+    for (id, old) in all {
+        let h = old
+        let (at, angle) = g.flat.world.place(h.body)
+        h.from = h.at
+        h.from_turn = h.turn
+        h.at = v3(at.x, at.y, h.at.z)
+        h.turn = turned_by(h.turn, angle - h.angle).normalize_or_identity()
+        h.angle = angle
+        g.flat.bodies.insert(id, h)
+        g.scene.set_lie(id, h.at, h.turn)
+    }
+    g.hand_over()
+}
+
+/// Shows bodies between two steps, for those whose Rigidbody 2D wants it.
+fn Game.smooth_flat(mut g: Game, part: f64) {
+    for (id, old) in g.flat.bodies.entries() {
+        let h = old
+        if h.smooth == .Never || h.moves == .Never || g.flat.world.bodies[h.body].asleep && h.from == h.at { continue }
+        let (at, turn) = if h.smooth == .Between { (h.from.lerp(h.at, part), h.from_turn.nlerp(h.turn, part)) } else { (h.at.add(h.at.sub(h.from).scale(part)), h.turn) }
+        g.scene.set_lie(id, at, turn)
+        h.shown = true
+        h.shown_at = g.scene.position(id)
+        g.flat.bodies.insert(id, h)
+    }
+}
+/// Puts bodies that are shown between two steps back to where they really are.
+fn Game.restore_flat(mut g: Game) {
+    for (id, old) in g.flat.bodies.entries() {
+        if !old.shown { continue }
+        let h = old
+        h.shown = false
+        g.flat.bodies.insert(id, h)
+        // Somebody moved it meanwhile, so that place counts.
+        if g.scene.position(id).distance_sq(h.shown_at) > 1.0e-18 { continue }
+        g.scene.set_lie(id, h.at, h.turn)
+    }
+}
+
+/// The object that hears about what the shape touches: the one with the body.
+fn Game.flat_owner_of(g: Game, shape: u64) -> u64 { let id = g.flat.world.shapes[shape].id >> 8; if g.flat.seen.get_view(id) is .Some(s) { s.owner } else { id } }
+
+/// Adds what touches since the last step.
+fn Game.note_flat_meetings(mut g: Game) {
+    for e in g.flat.world.events.clone() {
+        if g.flat.world.shapes[e.one].gone || g.flat.world.shapes[e.two].gone { continue }
+        let m = Meeting { what: match e.what { .Starts => .Starts, .Stays => .Stays, .Ends => .Ends }, flat: true, one: g.flat_owner_of(e.one), two: g.flat_owner_of(e.two), trigger: e.trigger, one_part: g.flat.world.shapes[e.one].id >> 8, two_part: g.flat.world.shapes[e.two].id >> 8 }
+        if !e.trigger && e.what != .Ends {
+            let least = 1.0e300f64
+            for c in g.flat.world.contacts {
+                let (s, t) = (g.flat.world.pieces[c.one].shape, g.flat.world.pieces[c.two].shape)
+                let same = s == e.one && t == e.two
+                if !same && !(s == e.two && t == e.one) { continue }
+                for i in 0..c.count {
+                    let p = c.spots[i]
+                    if p.gap >= least { continue }
+                    least = p.gap
+                    m.at = v3(p.at.x, p.at.y, 0.0)
+                    // For the first one, the surface of the other looks back at it.
+                    let n = if same { c.normal.neg() } else { c.normal }
+                    m.normal = v3(n.x, n.y, 0.0)
+                    m.speed = std.f64.max(m.speed, std.f64.abs(p.meet))
+                }
+            }
+        }
+        g.meetings.push(m)
+    }
+}
+
+/// Makes the 2D joints that are missing in the world.
+priv fn Game.join_flat(mut g: Game) {
+    if !g.flat.seen.values_view().any({ s => s.parts.any({ p => g.role(p.kind) == .Joint }) }) { return }
+    let there = [j.id for j in g.flat.world.joints]
+    for id in g.flat.bodies.keys_view().to_vec() {
+        let o = g.scene.copy_of(id)
+        for i in 0..o.parts.len() { if o.parts[i].on && g.role(o.parts[i].kind) == .Joint && !there.contains(id << 8 | i) { g.join_one(id, o.parts[i], id << 8 | i) } }
+    }
+}
+
+/// The place of a point of an object, seen from a body.
+priv fn Game.seen_from(g: Game, h: Option<FlatHeld>, at: math.DVec2) -> math.DVec2 { if h is .Some(x) { physics2d.Turn.of(x.angle).back(at.sub(flat(x.at))) } else { at } }
+
+priv fn spot_on(m: math.DMat4, q: scene.Four) -> math.DVec2 { flat(m.transform_point3(v3(q.x, q.y, 0.0))) }
+
+priv fn Game.join_one(mut g: Game, id: u64, p: scene.Part, name: u64) {
+    let .Some(own) = g.flat.bodies.get_cloned(id) else { return }
+    let k = g.kinds
+    let kind = k.of(p).name
+    let target = kind == "TargetJoint2D"
+    let other = if target { 0 } else { k.object(p, "connected_body") }
+    let held: Option<FlatHeld> = if other == 0 { .None } else { g.flat.bodies.get_cloned(g.flat_owner(other)) }
+    let body: Option<u64> = if held is .Some(h) { .Some(h.body) } else { .None }
+    let here = g.scene.matrix(id)
+    // Where the point that is held lies in the scene, on both sides.
+    let at = if kind == "RelativeJoint2D" { flat(own.at) } else { spot_on(here, k.vector(p, "anchor")) }
+    let there = at
+    if target { if !k.on(p, "auto_configure_target") { let q = k.vector(p, "target"); there = v2(q.x, q.y) } } else if kind == "RelativeJoint2D" {
+        if !k.on(p, "auto_configure_offset") { let q = k.vector(p, "linear_offset"); there = if held is .Some(h) { flat(h.at).add(physics2d.Turn.of(h.angle).mul(v2(q.x, q.y))) } else { v2(q.x, q.y) } }
+    } else if !k.on(p, "auto_configure_connected_anchor") { let q = k.vector(p, "connected_anchor"); there = if other == 0 || !g.scene.has(other) { v2(q.x, q.y) } else { spot_on(g.scene.matrix(other), q) } }
+
+    let j = physics2d.Joint { a: body, b: .Some(own.body), on_a: g.seen_from(held, there), on_b: g.seen_from(.Some(own), at), id: name, meets: target || k.on(p, "enable_collision") }
+    // 0 stands for a joint that nothing breaks.
+    if k.number(p, "break_force") > 0.0 { j.breaks_at = k.number(p, "break_force") }
+    if kind != "DistanceJoint2D" && kind != "SpringJoint2D" && !target { if k.number(p, "break_torque") > 0.0 { j.breaks_turning = k.number(p, "break_torque") } }
+    let motor = kind == "HingeJoint2D" || kind == "SliderJoint2D" || kind == "WheelJoint2D"
+    if motor {
+        j.motor = k.on(p, "use_motor")
+        j.motor_force = k.number(p, "maximum_motor_force")
+        j.motor_speed = k.number(p, "motor_speed") * if kind == "SliderJoint2D" { 1.0 } else { DEGREE }
+    }
+    j.angle = g.flat.world.between(j.a, j.b)
+    let springs = kind == "FixedJoint2D" || kind == "SpringJoint2D" || kind == "WheelJoint2D" || target
+    if springs { j.beats = k.number(p, "frequency"); j.damping = k.number(p, "damping_ratio") }
+    let line = { let t = physics2d.Turn.of(if kind == "SliderJoint2D" || kind == "WheelJoint2D" { k.number(p, "angle") * DEGREE } else { 0.0 }); v2(t.c, t.s) }
+    match kind {
+        "DistanceJoint2D" | "SpringJoint2D" => {
+            j.holds = .Rope
+            j.long = if k.on(p, "auto_configure_distance") { at.distance(there) } else { k.number(p, "distance") }
+            j.slack = kind == "DistanceJoint2D" && k.on(p, "max_distance_only")
+        }
+        "FixedJoint2D" => j.steady = true
+        "FrictionJoint2D" => { j.steady = true; j.creep = .Some(0.0); j.most = k.number(p, "max_force"); j.most_turning = k.number(p, "max_torque") }
+        "RelativeJoint2D" => {
+            j.steady = true
+            j.creep = .Some(k.number(p, "correction_scale"))
+            j.most = k.number(p, "max_force")
+            j.most_turning = k.number(p, "max_torque")
+            if !k.on(p, "auto_configure_offset") { j.angle = k.number(p, "angular_offset") * DEGREE }
+        }
+        "TargetJoint2D" => { j.most = k.number(p, "max_force"); if j.beats <= 0.0 { j.beats = 1.0e-6 } }
+        "HingeJoint2D" | "WheelJoint2D" => {
+            // These count what the other object does, seen from this one: a wheel, seen from its car.
+            let (a, b, on_a, on_b) = (j.b, j.a, j.on_b, j.on_a)
+            j.a = a
+            j.b = b
+            j.on_a = on_a
+            j.on_b = on_b
+            j.angle = -j.angle
+            if kind == "WheelJoint2D" { j.holds = .Line; j.way = line } else {
+                j.limits = k.on(p, "use_limits")
+                j.low = std.f64.min(k.number(p, "lower_angle"), k.number(p, "upper_angle")) * DEGREE
+                j.high = std.f64.max(k.number(p, "lower_angle"), k.number(p, "upper_angle")) * DEGREE
+            }
+        }
+        _ => {
+            j.holds = .Line
+            j.steady = true
+            // The line turns with the object that it belongs to.
+            let way = flat(here.transform_vector3(v3(line.x, line.y, 0.0))).normalize_or_zero()
+            j.way = if held is .Some(h) { physics2d.Turn.of(h.angle).back(way) } else { way }
+            j.limits = k.on(p, "use_limits")
+            j.low = std.f64.min(k.number(p, "lower_translation"), k.number(p, "upper_translation"))
+            j.high = std.f64.max(k.number(p, "lower_translation"), k.number(p, "upper_translation"))
+        }
+    }
+    let _ = g.flat.world.hold(j)
+}
+
+/// The names of the joints that broke in the last step.
+fn Game.broken_flat(mut g: Game) -> Vec<u64> {
+    if !g.flat.world.joints.any({ j => j.broken }) { return [] }
+    let gone = [j.id for j in g.flat.world.joints if j.broken]
+    g.flat.world.joints.retain({ j => !j.broken })
+    gone
+}

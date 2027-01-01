@@ -1,0 +1,309 @@
+/// The Tile Palette: tiles to choose from, and the tools that paint them into the tilemaps of a scene.
+namespace editor
+
+@derive(Copy, Eq, Show) enum PaintTool { Select, Move, Paint, Box, Pick, Erase, Fill }
+fn paint_tools() -> Vec<(PaintTool, str, str, str)> {
+    [
+        (PaintTool.Select, "select-area", "Select Tiles", "Drag over cells to choose them. Delete removes their tiles."), (.Move, "move", "Move Tiles", "Drag over cells to choose them, then drag them away.")
+        (.Paint, "brush", "Paint Tiles", "Paint with the tiles that are chosen in the palette. Hold Shift to erase."), (.Box, "fill-box", "Fill a Box", "Drag a box that is filled with the chosen tiles.")
+        (.Pick, "eyedropper", "Pick Tiles", "Click a tile in the scene, or drag over several, to paint with them."), (.Erase, "eraser", "Erase Tiles", "Remove tiles. The eraser is as large as the brush."), (.Fill, "bucket", "Flood Fill", "Fill everything that hangs together and holds the same.")
+    ]
+}
+
+/// What the mouse does while its button is down. `before` is how it was when the button went down.
+priv struct Stroke { palette: bool, tool: PaintTool, from: (i32, i32), last: (i32, i32), before: scene.Board, board: scene.Board, moves: bool = false }
+
+/// What a preview was made for, so that it is not made again in every frame.
+@derive(Copy, Eq) priv struct GhostKey { palette: bool, tool: PaintTool, at: (i32, i32), from: (i32, i32), map: u64, brush: u64, step: u64 }
+
+struct Painter {
+    tool: Option<PaintTool> = .None
+    /// The palette that shows, and the tilemap that is painted.
+    path: str = ""
+    map: u64 = 0
+    /// The object that was chosen last, to see when another one is.
+    active: u64 = 0
+    brush: scene.Brush = scene.Brush {}
+    /// Counts how often the brush changed.
+    brushes: u64 = 0
+    /// The tools work on the palette itself.
+    edit: bool = false
+    /// The cells of the palette that the brush came from.
+    marked: Option<scene.Patch> = .None
+    /// The cells that are chosen, and whether they are in the palette.
+    chosen: Option<(bool, scene.Patch)> = .None
+    going: Option<Stroke> = .None
+    /// The cell under the mouse, and whether it is in the palette.
+    over: Option<(bool, (i32, i32))> = .None
+    /// How it would look if the button were let go now.
+    ghost: Option<(bool, scene.Board)> = .None
+    ghost_key: Option<GhostKey> = .None
+    /// How many points a meter takes up in the window, and which place is in its middle. 0 fits everything in.
+    zoom: f32 = 0.0
+    /// The room that everything was fitted into. It fits again in another room until someone zooms or moves.
+    fit_w: f32 = 0.0
+    fit_h: f32 = 0.0
+    x: f64 = 0.0
+    y: f64 = 0.0
+    pan: bool = false
+    /// What a new palette gets, and that its name is about to be typed.
+    name: str = "New Palette"
+    names: bool = false
+    grid: u64 = 0
+}
+
+fn Painter.take(mut p: Painter, move brush: scene.Brush) { p.brush = brush; p.brushes += 1; p.ghost_key = .None }
+
+/// The tool that paints now. Without the window there is none.
+fn App.painting(a: App) -> Option<PaintTool> { if a.painter.tool.is_some() && a.painter.map != 0 && a.layout.find_win(.TilePalette).is_some() { a.painter.tool } else { .None } }
+fn App.stop_painting(mut a: App) { a.painter.tool = .None; a.painter.going = .None; a.painter.chosen = .None; a.ui.again = true }
+fn App.start_painting(mut a: App, tool: PaintTool) {
+    // The same button puts the tool away again.
+    a.painter.tool = if a.painter.tool == .Some(tool) { .None } else { .Some(tool) }
+    if tool != .Select && tool != .Move || a.painter.tool.is_none() { a.painter.chosen = .None }
+    a.painter.ghost_key = .None
+    a.ui.again = true
+}
+
+/// The tilemaps of the scene, as people see them in the Hierarchy.
+fn App.tilemaps(a: App) -> Vec<u64> {
+    let kind = a.kinds.find("Tilemap") ?? 0
+    let out: Vec<u64> = []
+    for (id, _) in a.doc.scene.order({ _ => true }) { if a.doc.scene.objects.get_view(id) is .Some(o) { if o.part(kind).is_some() { out.push(id) } } }
+    out
+}
+/// Keeps the tilemap that is painted: the one that was chosen last, or else the first.
+fn App.check_painter(mut a: App) {
+    let all = a.tilemaps()
+    let id = a.doc.active()
+    if id != a.painter.active { a.painter.active = id; if all.contains(id) { a.painter.map = id } }
+    if !all.contains(a.painter.map) { a.painter.map = all.get_cloned(0) ?? 0; a.painter.going = .None; a.painter.chosen = .None }
+}
+
+priv fn App.map_part(a: App) -> Option<(u64, scene.Part)> {
+    if a.painter.map == 0 { return .None }
+    let o = a.doc.scene.copy_of(a.painter.map)
+    let .Some(i) = o.part(a.kinds.find("Tilemap") ?? 0) else { return .None }
+    .Some((i, o.parts[i].clone()))
+}
+fn App.palette_part(a: App) -> Option<scene.Part> { if a.stage.assets.get_view(a.painter.path) is .Some(x) { if a.kinds.of(x.part).name == "TilePalette" { return .Some(x.part.clone()) } }; .None }
+/// The cells that are painted: those of the palette, or those of the tilemap.
+fn App.board_now(a: App, palette: bool) -> Option<scene.Board> {
+    if palette { return if a.palette_part() is .Some(p) { .Some(a.kinds.board(p)) } else { .None } }
+    if a.map_part() is .Some(x) { .Some(a.kinds.board(x.1)) } else { .None }
+}
+/// Puts painted cells where they belong.
+fn App.put_board(mut a: App, palette: bool, b: scene.Board, title: str) {
+    if a.board_now(palette) is .Some(old) { if old == b { return } }
+    if palette {
+        let .Some(p) = a.palette_part() else { return }
+        b.write(a.kinds, mut p)
+        let path = a.painter.path.clone()
+        a.change_asset(path, p, title)
+    } else {
+        let .Some((i, p)) = a.map_part() else { return }
+        b.write(a.kinds, mut p)
+        a.doc.scene.change(a.painter.map) { mut o => o.parts[i] = p.clone() }
+        a.acting(title)
+    }
+    a.painter.ghost_key = .None
+    a.ui.again = true
+}
+
+/// The cells that the eraser takes around one.
+priv fn App.eraser(a: App, at: (i32, i32)) -> scene.Patch { let p = a.painter.brush.patch(); scene.Patch { x: at.0 + p.x, y: at.1 + p.y, ..p } }
+
+/// What the mouse does to the cells of a tilemap or a palette. `cell` is the one under the mouse.
+fn App.paint(mut a: App, palette: bool, l: scene.Lattice, cell: Option<(i32, i32)>, pressed: bool) {
+    let shift = a.ui.input.mods.shift
+    let fresh = false
+    if pressed && a.painter.going.is_none() && cell is .Some(at) {
+        // In the palette one takes tiles, unless the palette itself is being changed.
+        let tool = if palette && !a.painter.edit { PaintTool.Pick } else { a.painter.tool ?? .Pick }
+        if tool == .Paint && shift { tool = .Erase }
+        if a.board_now(palette) is .Some(b) {
+            let inside = if tool == .Move && a.painter.chosen is .Some((where_, p)) { where_ == palette && p.has(at.0, at.1) } else { false }
+            if !inside && (tool == .Move || tool == .Select) { a.painter.chosen = .None }
+            a.painter.going = .Some(Stroke { palette, tool, from: at, last: at, before: b.clone(), board: b, moves: inside })
+            fresh = true
+        }
+    }
+    let .Some(s) = std.mem.replace(mut a.painter.going, .None) else { return }
+    if s.palette != palette { a.painter.going = .Some(s); return }
+    let at = cell ?? s.last
+    if fresh || at != s.last {
+        let brush = a.painter.brush.clone()
+        match s.tool {
+            .Paint | .Erase => {
+                let way: Vec<(i32, i32)> = if fresh { [at] } else { scene.cells_between(s.last, at) }
+                for c in way { if s.tool == .Paint { s.board.stamp(brush, c, s.from, l) } else { s.board.clear(a.eraser(c)) } }
+                a.put_board(palette, s.board, if s.tool == .Paint { "Paint Tiles" } else { "Erase Tiles" })
+            }
+            .Fill => if fresh { s.board.flood(brush, at, l); a.put_board(palette, s.board, "Flood Fill") }
+            _ => {}
+        }
+        s.last = at
+        a.ui.again = true
+    }
+    if a.ui.input.down[0] { a.painter.going = .Some(s); return }
+    // The button went up.
+    a.ui.again = true
+    let patch = scene.patch_of(s.from, s.last)
+    match s.tool {
+        .Box => { s.board.fill_box(a.painter.brush, patch); a.put_board(palette, s.board, "Fill a Box") }
+        .Pick => {
+            let brush = s.before.pick(patch, s.last)
+            if brush.is_empty() && !palette { return }
+            a.painter.marked = if palette { .Some(patch) } else { .None }
+            a.painter.take(move brush)
+            if a.painter.tool is .Some(t) { if t == .Paint || t == .Box || t == .Fill || palette && a.painter.edit { return } }
+            a.painter.chosen = .None
+            a.painter.tool = .Some(.Paint)
+        }
+        .Select => a.painter.chosen = .Some((palette, patch))
+        .Move => {
+            if !s.moves { a.painter.chosen = .Some((palette, patch)); return }
+            if a.painter.chosen is .Some((_, p)) {
+                let by = (s.last.0 - s.from.0, s.last.1 - s.from.1)
+                s.board.shift(p, by, l)
+                a.painter.chosen = .Some((palette, scene.Patch { x: p.x + by.0, y: p.y + by.1, ..p }))
+                a.put_board(palette, s.board, "Move Tiles")
+            }
+        }
+        _ => {}
+    }
+}
+
+/// Works out how the cells would look if the mouse did now what it is about to do.
+fn App.look_ahead(mut a: App, palette: bool, l: scene.Lattice, cell: Option<(i32, i32)>) {
+    let tool = if a.painter.going is .Some(s) { s.tool } else if palette && !a.painter.edit { PaintTool.Pick } else if a.ui.input.mods.shift && a.painter.tool == .Some(.Paint) { PaintTool.Erase } else { a.painter.tool ?? .Pick }
+    let (from, drags) = if a.painter.going is .Some(s) { (s.from, true) } else { ((0i32, 0i32), false) }
+    let shows = if drags { tool == .Box || tool == .Move } else { tool == .Paint || tool == .Box || tool == .Fill }
+    let at = cell ?? (0, 0)
+    if !shows || cell.is_none() {
+        if a.painter.ghost is .Some(g) { if g.0 == palette { a.painter.ghost = .None; a.painter.ghost_key = .None; a.ui.again = true } }
+        return
+    }
+    let key = GhostKey { palette, tool, at, from: if drags { from } else { at }, map: if palette { 0 } else { a.painter.map }, brush: a.painter.brushes, step: a.doc.history.at + if drags { 1_000_000u64 } else { 0u64 } }
+    if a.painter.ghost_key == .Some(key) && !a.playing() { return }
+    let brush = a.painter.brush.clone()
+    let board: Option<scene.Board> = if a.painter.going is .Some(s) { .Some(s.before.clone()) } else { a.board_now(palette) }
+    let .Some(b) = board else { return }
+    match tool {
+        .Box => if drags { b.fill_box(brush, scene.patch_of(from, at)) } else { b.stamp(brush, at, at, l) }
+        .Move => if a.painter.chosen is .Some((_, p)) { let moves = if a.painter.going is .Some(s) { s.moves } else { false }; if moves { b.shift(p, (at.0 - from.0, at.1 - from.1), l) } }
+        .Fill => b.flood(brush, at, l)
+        _ => b.stamp(brush, at, at, l)
+    }
+    a.painter.ghost_key = .Some(key)
+    a.painter.ghost = .Some((palette, b))
+    a.ui.again = true
+}
+
+/// The cells to draw a line around: what is chosen, and what the tool is about to change.
+fn App.framed_cells(a: App, palette: bool) -> Vec<(scene.Patch, gfx.Color)> {
+    let out: Vec<(scene.Patch, gfx.Color)> = []
+    let blue = a.ui.theme.accent
+    if a.painter.chosen is .Some((where_, p)) {
+        if where_ == palette {
+            let by = (0i32, 0i32)
+            if a.painter.going is .Some(s) { if s.tool == .Move && s.moves { by = (s.last.0 - s.from.0, s.last.1 - s.from.1) } }
+            out.push((scene.Patch { x: p.x + by.0, y: p.y + by.1, ..p }, blue))
+        }
+    }
+    if palette && a.painter.marked is .Some(p) && !a.painter.edit { out.push((p, blue)) }
+    if a.painter.going is .Some(s) { if s.palette == palette && !s.moves && s.tool != .Paint && s.tool != .Erase && s.tool != .Fill { out.push((scene.patch_of(s.from, s.last), gui.WHITE)); return out } }
+    if a.painter.over is .Some((where_, at)) {
+        if where_ != palette { return out }
+        let tool = if palette && !a.painter.edit { PaintTool.Pick } else { a.painter.tool ?? .Pick }
+        let erase = tool == .Erase || tool == .Paint && a.ui.input.mods.shift
+        if erase { out.push((a.eraser(at), gfx.Color { r: 1.0, g: 0.42, b: 0.36, a: 1.0 })) } else if tool == .Paint && !a.painter.brush.is_empty() { out.push((a.eraser(at), gui.WHITE)) } else if a.painter.going.is_none() { out.push((scene.Patch { x: at.0, y: at.1 }, gui.WHITE)) }
+    }
+    out
+}
+
+/// Whether the Delete key means cells.
+fn App.has_cells(a: App) -> bool { a.painter.chosen.is_some() && a.painter.going.is_none() && (a.has_focus(.Scene) && a.painting().is_some() || a.has_focus(.TilePalette)) }
+fn App.delete_cells(mut a: App) {
+    let .Some((palette, p)) = a.painter.chosen else { return }
+    let .Some(b) = a.board_now(palette) else { return }
+    b.clear(p)
+    a.put_board(palette, b, "Delete Tiles")
+}
+
+/// Turns or mirrors the brush: 0 and 1 to the left and right, 2 and 3 sideways and upside down.
+fn App.turn_brush(mut a: App, how: u64) {
+    let l = a.lattice_of(false)
+    if how < 2 && l.layout == .Hexagon { a.tell(.Message, "A hexagon has no quarter turns, so only mirroring works here."); return }
+    let b = match how { 0 => a.painter.brush.turned(true, l), 1 => a.painter.brush.turned(false, l), 2 => a.painter.brush.mirrored(true, l), _ => a.painter.brush.mirrored(false, l) }
+    a.painter.take(move b)
+    a.ui.again = true
+}
+
+/// The grid of the palette or of the tilemap.
+fn App.lattice_of(a: App, palette: bool) -> scene.Lattice {
+    if palette { return if a.palette_part() is .Some(p) { a.kinds.lattice(p) } else { scene.Lattice {} } }
+    a.doc.scene.lattice(a.kinds, a.painter.map)
+}
+
+// The Scene view.
+
+/// From places on the grid of the tilemap to places in the scene.
+priv fn App.map_matrix(a: App) -> math.DMat4 { a.doc.scene.matrix(a.painter.map).mul(a.lattice_of(false).lies()) }
+
+/// The cell of the tilemap under the mouse.
+priv fn App.cell_under(a: App, f: Frame, x: f32, y: f32) -> Option<(i32, i32)> {
+    let m = a.map_matrix()
+    let (from, way) = f.ray(x, y)
+    let .Some(p) = meet_plane(from, way, m.w_axis.truncate().to_f32(), m.z_axis.truncate().normalize_or_zero().to_f32()) else { return .None }
+    let q = (m.try_inverse() ?? return .None).transform_point3(math.DVec3.from_f32(p))
+    let c = a.lattice_of(false).cell(math.DVec2 { x: q.x, y: q.y })
+    if std.num.max(c.0, -c.0) > scene.FAR_CELL || std.num.max(c.1, -c.1) > scene.FAR_CELL { .None } else { .Some(c) }
+}
+
+/// Paints in the Scene view.
+fn App.paint_scene(mut a: App, f: Frame, x: f32, y: f32, over: bool, pressed: bool) {
+    let goes = if a.painter.going is .Some(s) { !s.palette } else { false }
+    if !over && !goes { if a.painter.over is .Some((false, _)) { a.painter.over = .None; a.ui.again = true }; a.look_ahead(false, a.lattice_of(false), .None); return }
+    let cell = a.cell_under(f, x, y)
+    let now: Option<(bool, (i32, i32))> = if cell is .Some(c) { .Some((false, c)) } else { .None }
+    if a.painter.over != now { a.painter.over = now; a.ui.again = true }
+    let l = a.lattice_of(false)
+    a.paint(false, l, cell, pressed)
+    a.look_ahead(false, l, cell)
+}
+
+/// Lets the scene show the preview, or takes it away.
+fn App.show_ghost(mut a: App) {
+    let map = a.painter.map
+    let new: Option<show.Ghost> = .None
+    if a.painting().is_some() && a.painter.ghost is .Some(g) { if !g.0 { new = .Some(show.Ghost { map, cells: g.1.cells.write(), tiles: g.1.tiles.clone() }) } }
+    a.stage.set_ghost(new)
+}
+
+/// The cells of the grid that is chosen or painted, and the frames around what the tools work on.
+fn App.grid_lines(a: App, f: Frame, mut out: Vec<render.Line>) {
+    let paints = a.painting().is_some()
+    let id = if paints { a.painter.map } else { a.doc.active() }
+    if id == 0 || !a.doc.scene.has(id) { return }
+    let o = a.doc.scene.copy_of(id)
+    if o.part(a.kinds.find("Grid") ?? 0).is_none() && o.part(a.kinds.find("Tilemap") ?? 0).is_none() { return }
+    let l = a.doc.scene.lattice(a.kinds, id)
+    let m = a.doc.scene.matrix(id).mul(l.lies())
+    let .Some(back) = m.try_inverse() else { return }
+    // The part of the grid that the view sees.
+    let (low, high) = (math.DVec2 { x: 1.0e9, y: 1.0e9 }, math.DVec2 { x: -1.0e9, y: -1.0e9 })
+    let (at, normal) = (m.w_axis.truncate().to_f32(), m.z_axis.truncate().normalize_or_zero().to_f32())
+    for (x, y) in [(0.0f32, 0.0f32), (f.w, 0.0), (0.0, f.h), (f.w, f.h)] {
+        let (from, way) = f.ray(x, y)
+        let .Some(p) = meet_plane(from, way, at, normal) else { return }
+        let q = back.transform_point3(math.DVec3.from_f32(p))
+        low = math.DVec2 { x: std.f64.min(low.x, q.x), y: std.f64.min(low.y, q.y) }
+        high = math.DVec2 { x: std.f64.max(high.x, q.x), y: std.f64.max(high.y, q.y) }
+    }
+    let over = l.cells_in(low, high)
+    // Cells smaller than a few points would only make the view gray.
+    let small = std.f64.min(l.size.x, l.size.y).to_f32() / std.f32.max(f.grain(at), 0.000001)
+    if small > 5.0 { let c = gfx.Color { r: 1.0, g: 1.0, b: 1.0, a: std.f32.clamp((small - 5.0) * 0.02, 0.04, 0.14) }; for s in l.lines(over) { out.push(render.Line { a: m.transform_point3(s.0.extend(0.0)).to_f32(), b: m.transform_point3(s.1.extend(0.0)).to_f32(), color: c, width: 1.0 }) } }
+    if paints { for (p, color) in a.framed_cells(false) { for s in l.edge(p) { out.push(render.Line { a: m.transform_point3(s.0.extend(0.0)).to_f32(), b: m.transform_point3(s.1.extend(0.0)).to_f32(), color, width: 2.0 }) } } }
+}

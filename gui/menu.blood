@@ -2,7 +2,16 @@
 namespace gui
 
 /// An open menu or pop-up and where it hangs, in points. `owner` is the line of a menu that opened it.
-@derive(Copy, Eq) struct Popup { id: u64, x: f32, y: f32, owner: u64 = 0, seen: bool = false }
+@derive(Copy, Eq) struct Popup {
+    id: u64
+    x: f32
+    y: f32
+    /// The box that opened it. A press there does not close it.
+    owner: u64 = 0
+    seen: bool = false
+    /// The list of a field. What is chosen in it closes the list, but not the window that it hangs on.
+    list: bool = false
+}
 
 /// One line of a menu. `act` is what choosing it returns.
 pub struct Item<A> {
@@ -116,8 +125,21 @@ pub fn Ui.menu<A>(mut ui: Ui, id: u64, move items: Vec<Item<A>>) -> Option<A> {
     }
     ui.close()
     ui.close()
-    if out.is_some() { ui.hide_popups() }
+    if out.is_some() { ui.end_menu(id) }
     out
+}
+/// Closes a menu with everything that led to it.
+priv fn Ui.end_menu(mut ui: Ui, id: u64) {
+    let .Some(at) = ui.popups.find_index({ p => p.id == id }) else { return }
+    while at > 0 && !ui.popups[at].list { at -= 1 }
+    ui.popups.truncate(at)
+    ui.again = true
+}
+/// Opens the list of a field, or closes it again.
+fn Ui.flip_list(mut ui: Ui, id: u64, x: f32, y: f32, owner: u64) {
+    if ui.popup_shows(id) { ui.hide_popup(id); return }
+    ui.popups.push(Popup { id, x, y, owner, list: true })
+    ui.again = true
 }
 
 /// The menus at the top of the window. For little room, `tight` puts them all behind one button.

@@ -1,0 +1,9 @@
+namespace scene
+
+test "a clip knows its picture at every time" {
+    let c = Clip { samples: 10.0, sprites: ["a", "b", "c"] }
+    assert c.at(0.0) == .Some(0u64) && c.at(0.1) == .Some(1u64) && c.at(0.29) == .Some(2u64) && c.at(0.3) == .Some(0u64) && c.at(-0.05) == .Some(2u64)
+    let once = Clip { loops: false, ..c }
+    assert once.at(7.0) == .Some(2u64) && once.at(-1.0) == .Some(0u64) && once.is_over(0.3, 1.0) && !once.is_over(0.2, 1.0) && once.is_over(0.0, -1.0)
+    assert (Clip {}).at(1.0).is_none()
+}

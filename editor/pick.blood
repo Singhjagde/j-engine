@@ -35,7 +35,16 @@ priv fn App.offers(a: App) -> Vec<Offer> {
         .Asset(kind) => {
             if !(a.pick.target is .Scene) { out.push(Offer { value: .Asset(""), name: if kind == "material" { "Default-Material" } else { "None" }, icon: if kind == "material" { "material" } else { "" }, about: if kind == "material" { "Comes with the engine" } else { "" } }) }
             if kind == "mesh" { for n in render.shape_names() { out.push(Offer { value: .Asset(n.clone()), name: n.clone(), icon: "c-mesh", about: "Comes with the engine" }) } }
-            for p in a.work.files.all { if a.work.files.kind_of(p) == kind { out.push(Offer { value: .Asset(p.clone()), name: stem(base_name(p)), icon: asset_icon(kind), about: p.clone() }) } }
+            if kind == "sprite" { for n in scene.SHAPES { out.push(Offer { value: .Asset(n.clone()), name: n.clone(), icon: "c-sprite", about: "Comes with the engine" }) } }
+            if kind == "packable" {
+                let folders: Vec<str> = []
+                for p in a.work.files.all { let f = parent(p); if f.starts_with("$ASSETS/") && scene.file_kind(p) == "texture" && !folders.contains(f) { folders.push(f) } }
+                for f in folders { out.push(Offer { value: .Asset(f.clone()), name: base_name(f), icon: "folder", about: f.clone() }) }
+            }
+            for p in a.work.files.all {
+                let sprites = if kind == "sprite" { a.work.files.sprites_of(p) } else { [] }
+                if !sprites.is_empty() { for s in sprites { out.push(Offer { value: .Asset(s.clone()), name: asset_name(s), icon: "c-sprite", about: p.clone() }) } } else if a.work.files.kind_of(p) == kind || scene.fits_kind(kind, p) { out.push(Offer { value: .Asset(p.clone()), name: stem(base_name(p)), icon: asset_icon(asset_kind(p)), about: p.clone() }) }
+            }
         }
         .Object(part) => {
             out.push(Offer { value: .Object(0), name: "None", icon: "" })
@@ -69,7 +78,7 @@ fn App.show_pick(mut a: App) needs { Desk } {
     let shown = [i for i in 0..all.len() if find.is_empty() || std.text.lower(all[i].name).contains(find)]
     let now: Option<u64> = shown.find_index({ i => i == a.pick.at })
     let to: Option<u64> = if shown.is_empty() { .None } else if e.changed && !find.is_empty() { .Some(0) } else if down || up { if now is .Some(v) { .Some(if down { std.num.min(v + 1, shown.len() - 1) } else if v > 0 { v - 1 } else { 0 }) } else { .Some(0) } } else { .None }
-    let pictures = kind == "material" || kind == "texture"
+    let pictures = kind == "material" || kind == "texture" || kind == "sprite" || kind == "tile"
     let row = if pictures { std.f32.round(30.0 * z) } else { a.ui.row_height() + 4.0 }
     let area = a.ui.key("offers")
     if to is .Some(v) { a.ui.scroll_to(area, v.to_f32() * row, row) } else if fresh { if now is .Some(v) { a.ui.scroll_to(area, v.to_f32() * row, row) } }
@@ -84,7 +93,7 @@ fn App.show_pick(mut a: App) needs { Desk } {
         let m = a.ui.touch(id)
         a.ui.open(id, w: gui.GROW, h: .Px(row), gap: 6.0, y: .Middle, solid: true, pad: gui.sides(6.0, 0.0), fill: if on { t.chosen } else if m.over { t.hover } else if v % 2 == 1 { t.row } else { gui.CLEAR })
         let path = if o.value is .Asset(p) { p.clone() } else { "" }
-        if kind == "material" { a.still_picture(path, row - 4.0) } else if kind == "texture" && !path.is_empty() { let icon = a.picture(join(a.work.path, path), o.icon); a.ui.icon(icon, gui.WHITE, row - 4.0) } else if !o.icon.is_empty() { a.ui.icon(o.icon, gui.WHITE, a.ui.icon_size()) } else { a.ui.space(.Px(a.ui.icon_size()), .Px(1.0)) }
+        if kind == "material" { a.still_picture(path, row - 4.0) } else if kind == "sprite" && !path.is_empty() { a.sprite_picture(path, row - 4.0) } else if kind == "tile" && !path.is_empty() { let face = a.tile_face(path); a.sprite_picture(face, row - 4.0) } else if kind == "texture" && !path.is_empty() { let icon = a.picture(join(a.work.path, path), o.icon); a.ui.icon(icon, gui.WHITE, row - 4.0) } else if !o.icon.is_empty() { a.ui.icon(o.icon, gui.WHITE, a.ui.icon_size()) } else { a.ui.space(.Px(a.ui.icon_size()), .Px(1.0)) }
         a.ui.text(o.name, w: gui.GROW, color: .Some(if on { t.on_chosen() } else { t.text }))
         a.ui.group(max_w: 190.0 * z)
         a.ui.text(o.about, color: .Some(if on { gui.fade(t.on_chosen(), 0.7) } else { t.text_dim }))

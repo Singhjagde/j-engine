@@ -12,7 +12,7 @@ Programs made with [Blood](https://github.com/anomalyco/blood) 0.0.28 contain pa
 
 The full texts are in [`assets/licenses`](assets/licenses), and the editor shows them under Help, About J Engine, Licenses.
 
-Icons, the logo, the templates and the sample games are original work and have the license of this repository.
+Icons, the logo, the templates, the sample games and the pictures in `tests` and `docs` are original work and have the license of this repository.
 
 ## Tools that are not stored here
 

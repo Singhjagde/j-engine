@@ -60,9 +60,13 @@ pub fn Stage.box_of(st: Stage, r: render.Renderer, s: scene.Scene, id: u64) -> O
     for t in st.world.things {
         if t.id != id && !s.is_inside(t.id, id) { continue }
         let shape = r.shape(t.shape)
-        for c in box_corners(shape.low, shape.high) {
-            let p = t.matrix.transform_point3(c)
-            out = if out is .Some(b) { .Some((b.0.min(p), b.1.max(p))) } else { .Some((p, p)) }
+        // A flock covers what all of its members cover.
+        let places: Vec<math.Mat4> = if t.flock > 0 { [t.matrix.mul(x.matrix) for x in r.flock(t.flock)] } else { [t.matrix] }
+        for m in places {
+            for c in box_corners(shape.low, shape.high) {
+                let p = m.transform_point3(c)
+                out = if out is .Some(b) { .Some((b.0.min(p), b.1.max(p))) } else { .Some((p, p)) }
+            }
         }
     }
     out
@@ -71,12 +75,25 @@ pub fn box_corners(low: math.Vec3, high: math.Vec3) -> Vec<math.Vec3> {
     [math.Vec3 { x: if i & 1 == 0 { low.x } else { high.x }, y: if i & 2 == 0 { low.y } else { high.y }, z: if i & 4 == 0 { low.z } else { high.z } } for i in 0u32..8u32]
 }
 
-/// A camera of the scene: what it sees, and its part of the picture from 0 to 1, from the bottom left.
-@derive(Copy, Eq) pub struct Shot { eye: render.Eye, x: f32, y: f32, w: f32, h: f32, order: f64, id: u64 }
+/// A part of a picture from 0 to 1, from the bottom left.
+@derive(Copy, Eq) pub struct Part { x: f32, y: f32, w: f32, h: f32 }
 
-/// The cameras of a scene that are on, those with a higher number later and so in front.
-pub fn cameras(s: scene.Scene, k: scene.Kinds) -> Vec<Shot> {
+/// A camera of the scene: what it sees, and its part of the picture.
+@derive(Copy, Eq)
+pub struct Shot {
+    eye: render.Eye, x: f32, y: f32, w: f32, h: f32, order: f64, id: u64
+    /// How many pixels to draw, when that is not as many as the part has.
+    wide: u32 = 0
+    high: u32 = 0
+    /// The camera draws less than it could, and the rest of this part is black.
+    room: Option<Part> = .None
+}
+
+/// The cameras of a scene that are on, those with a higher number later and so in front. The picture is
+/// `wide` x `high` pixels.
+pub fn cameras(s: scene.Scene, k: scene.Kinds, wide: u32, high: u32) -> Vec<Shot> {
     let kind = k.find("Camera") ?? 0
+    let retro = k.find("PixelPerfectCamera") ?? 0
     let out: Vec<Shot> = []
     for (id, _) in s.order({ _ => true }) {
         let .Some(o) = s.objects.get_view(id) else { continue }
@@ -87,8 +104,46 @@ pub fn cameras(s: scene.Scene, k: scene.Kinds) -> Vec<Shot> {
         let (x, y) = (std.f64.clamp(v.x, 0.0, 1.0).to_f32(), std.f64.clamp(v.y, 0.0, 1.0).to_f32())
         let (w, h) = (std.f32.min(std.f64.clamp(v.z, 0.0, 1.0).to_f32(), 1.0 - x), std.f32.min(std.f64.clamp(v.w, 0.0, 1.0).to_f32(), 1.0 - y))
         if w <= 0.0 || h <= 0.0 { continue }
-        out.push(Shot { eye: eye_of(k, p, s.matrix(id)), x, y, w, h, order: k.number(p, "priority"), id })
+        let shot = Shot { eye: eye_of(k, p, s.matrix(id)), x, y, w, h, order: k.number(p, "priority"), id }
+        if o.part(retro) is .Some(i) { if o.parts[i].on && shot.eye.flat { shot = whole_pixels(k, o.parts[i], shot, wide, high) } }
+        out.push(shot)
     }
     out.sort_by_key({ s => std.f64.round(s.order * 1000.0).to_i64() })
+    out
+}
+
+/// Makes the pixels of a retro game all the same size: each fills a whole number of pixels on the screen.
+fn whole_pixels(k: scene.Kinds, p: scene.Part, shot: Shot, wide: u32, high: u32) -> Shot {
+    let unit = std.f32.max(k.number(p, "assets_pixels_per_unit").to_f32(), 1.0)
+    let size = k.vector(p, "reference_resolution")
+    let (rw, rh) = (std.f32.max(std.f64.round(size.x).to_f32(), 1.0), std.f32.max(std.f64.round(size.y).to_f32(), 1.0))
+    let (w, h) = (std.f32.max(std.f32.round(shot.w * wide.to_f32()), 1.0), std.f32.max(std.f32.round(shot.h * high.to_f32()), 1.0))
+    let zoom = std.f32.max(std.f32.floor(std.f32.min(w / rw, h / rh)), 1.0)
+    let crop = k.picked(p, "crop_frame")
+    let out = shot
+    // How many pixels are drawn.
+    let (cw, ch) = match crop {
+        "Pillarbox" => (std.f32.min(rw * zoom, w), h), "Letterbox" => (w, std.f32.min(rh * zoom, h)), "Windowbox" => (std.f32.min(rw * zoom, w), std.f32.min(rh * zoom, h)), "Stretch Fill" => (rw * zoom, rh * zoom), _ => (w, h)
+    }
+    if crop != "None" {
+        // How many pixels of the screen they cover.
+        let (sw, sh) = if crop == "Stretch Fill" { let by = std.f32.min(w / cw, h / ch); (std.f32.round(cw * by), std.f32.round(ch * by)) } else { (cw, ch) }
+        out.room = .Some(Part { x: shot.x, y: shot.y, w: shot.w, h: shot.h })
+        out.x = shot.x + std.f32.floor((w - sw) * 0.5) / wide.to_f32()
+        out.y = shot.y + std.f32.floor((h - sh) * 0.5) / high.to_f32()
+        out.w = sw / wide.to_f32()
+        out.h = sh / high.to_f32()
+        out.wide = cw.to_u32()
+        out.high = ch.to_u32()
+    }
+    let fine = unit * zoom
+    out.eye.half = ch / (2.0 * fine)
+    if k.picked(p, "grid_snapping") == "Pixel Snapping" { out.eye.snap = unit }
+    // The camera itself stands so that the pixels of the world lie on those of the screen.
+    let (right, up) = (shot.eye.right(), shot.eye.up())
+    let (x, y) = (shot.eye.position.dot(right), shot.eye.position.dot(up))
+    let (dx, dy) = (if cw.to_u32() & 1 == 1 { 0.5f32 } else { 0.0f32 }, if ch.to_u32() & 1 == 1 { 0.5f32 } else { 0.0f32 })
+    let (nx, ny) = ((std.f32.round(x * fine - dx) + dx) / fine, (std.f32.round(y * fine - dy) + dy) / fine)
+    out.eye.position = shot.eye.position.add(right.scale(nx - x)).add(up.scale(ny - y))
     out
 }

@@ -53,6 +53,15 @@ try {
 } catch (e) { failed++; console.log(`FAIL  ${e.message}`) }
 run('a prefab and a copy of it, by steps', ['use', 'prefab Ball Assets', 'add Assets/Ball.prefab name="Ball 2" position=[3, 1, 0]', 'save'], ['Made Assets/Ball.prefab', 'Added Ball 2'])
 run('the saved scene is as before', ['scene', 'get', 'Ball.position'], ['[0, 2, 0]'])
+// A 2D level without a mouse: a sheet of pictures becomes sprites, an animation and tiles.
+const level = path.join(work, 'Hill')
+run('a new 2D project', ['new', 'Hill', '--template', '2d'], ['Made '], true, work)
+for (const name of ['Hero.png', 'Ground.png']) fs.copyFileSync(path.join(import.meta.dirname, '..', 'tests', 'flat', 'Assets', name), path.join(level, 'Assets', name))
+run('sprites, an animation and tiles from pictures', ['use',
+  'slice Assets/Hero.png size=16x16 pixels_per_unit=16 filter_mode=Point', 'slice Assets/Ground.png size=16x16 pixels_per_unit=16 filter_mode=Point',
+  'clip Assets/Run.anim Assets/Hero.png#0-3 samples=10', 'add tilemap', 'paint Tilemap Assets/Ground.png#Ground_1 -3,-2 to 3,-2', 'paint Tilemap Square 0,0', 'tiles Tilemap', 'save'
+], ['Assets/Run.anim: 4 pictures, 0.4 s', '-2  aaaaaaa', '0  ...b...', 'a = Assets/Ground Tiles/Ground_1.tile'], true, level)
+run('nothing is wrong in the 2D project', ['check'], ['No mistakes found.'], true, level)
 // Windows lets go of programs a moment after they ended.
 fs.rmSync(work, { recursive: true, force: true, maxRetries: 10, retryDelay: 200 })
 process.exit(failed ? 1 : 0)

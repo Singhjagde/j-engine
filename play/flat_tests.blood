@@ -1,0 +1,196 @@
+/// 2D bodies, joints and effectors made from the components of a scene.
+namespace play
+
+priv fn flat_kinds() -> scene.Kinds { scene.Kinds.standard() ?? (scene.Kinds { list: [], at: Map.new() }) }
+priv fn p3(x: f64, y: f64) -> math.DVec3 { math.DVec3 { x, y, z: 0.0 } }
+priv fn close(a: f64, b: f64, by: f64) -> bool { std.f64.abs(a - b) <= by }
+
+/// An object with components, each as its name and the fields that are not as usual.
+fn flat_thing(k: scene.Kinds, name: str, x: f64, y: f64, parts: Vec<(str, Vec<(str, scene.Value)>)>) -> scene.Object {
+    let o = scene.Object { name: name.clone() }
+    for (kind, fields) in parts { let p = k.make(kind); for (key, v) in fields { k.set(mut p, key, v.clone()) }; o.parts.push(p) }
+    o.place.position = p3(x, y)
+    o
+}
+priv fn num(x: f64) -> scene.Value { .Number(x) }
+priv fn two(x: f64, y: f64) -> scene.Value { .Vector(scene.Four { x, y }) }
+priv fn pick(k: scene.Kinds, kind: str, key: str, name: str) -> scene.Value {
+    let p = k.make(kind)
+    if k.of(p).fields[k.field(p, key)].type is .Pick(names) { .Pick(names.find_index({ n => n == name }) ?? 0) } else { .Pick(0) }
+}
+priv fn floor(k: scene.Kinds) -> scene.Object { flat_thing(k, "Floor", 0.0, -0.5, [("BoxCollider2D", [("size", two(40.0, 1.0))])]) }
+priv fn flat_game(k: scene.Kinds, move s: scene.Scene) -> Game { let g = Game.new(k, Rules {}); g.begin(s); g }
+priv fn Game.pass(mut g: Game, seconds: f64) { for _ in 0..std.f64.round(seconds * 50.0).to_u64() { g.frame(0.02) { _, _ => () } } }
+
+test "2D things fall, and lie on a floor" {
+    let k = flat_kinds()
+    let s = scene.Scene {}
+    let _ = s.add(floor(k))
+    let box = s.add(flat_thing(k, "Box", -4.0, 3.0, [("Rigidbody2D", []), ("BoxCollider2D", [])]))
+    let ball = s.add(flat_thing(k, "Ball", -2.0, 3.0, [("Rigidbody2D", []), ("CircleCollider2D", [])]))
+    let rod = flat_thing(k, "Rod", 0.0, 3.0, [("Rigidbody2D", [("freeze_rotation", .Bits(4))]), ("CapsuleCollider2D", [])])
+    rod.place.position.z = 7.0
+    let rod = s.add(rod)
+    let three = s.add(flat_thing(k, "Three", 2.0, 3.0, [("Rigidbody2D", []), ("PolygonCollider2D", [])]))
+    let free = s.add(flat_thing(k, "Free", 4.0, 3.0, [("Rigidbody2D", [("gravity_scale", num(0.0))]), ("CircleCollider2D", [])]))
+    let fixed = s.add(flat_thing(k, "Fixed", 6.0, 3.0, [("Rigidbody2D", [("body_type", pick(k, "Rigidbody2D", "body_type", "Static"))]), ("CircleCollider2D", [])]))
+    let g = flat_game(k, s)
+    g.pass(3.0)
+    assert close(g.scene.position(box).y, 0.5, 0.01) && close(g.scene.position(ball).y, 0.5, 0.01) && close(g.scene.position(three).y, 0.5, 0.01)
+    assert close(g.scene.position(rod).y, 1.0, 0.01) && g.scene.position(rod).z == 7.0
+    assert g.scene.position(free).y == 3.0 && g.scene.position(fixed).y == 3.0
+    // The Inspector changes it while the game runs, and it keeps its speed.
+    g.scene.change(free, { mut o => k.set(mut o.parts[0], "gravity_scale", .Number(1.0)) })
+    g.pass(2.0)
+    assert close(g.scene.position(free).y, 0.5, 0.02)
+    g.scene.remove(fixed)
+    g.pass(0.1)
+    assert g.flat.bodies.len() == 6 && g.flat.world.bodies.len() == 7
+}
+
+test "2D shapes follow how objects are stretched, turned, mirrored and nested" {
+    let k = flat_kinds()
+    let s = scene.Scene {}
+    let top = flat_thing(k, "Top", 0.0, 5.0, [("Rigidbody2D", [("use_auto_mass", .On(true)), ("gravity_scale", num(0.0))])])
+    let top = s.add(top)
+    for x in [-1.0f64, 1.0] { let part = flat_thing(k, "Part", x, 0.0, [("BoxCollider2D", [("offset", two(0.0, 0.5)), ("density", num(3.0))])]); part.place.scale = math.DVec3 { x: -0.5, y: 2.0, z: 1.0 }; part.place.set_euler(vec3(0.0, 0.0, 90.0)); let _ = s.add(part, top) }
+    let g = flat_game(k, s)
+    let b = (g.flat.bodies.get_cloned(top) ?? g.flat.bodies.values_view().to_vec()[0]).body
+    // Two boxes of 2 x 0.5 meters, and their middle is 1 to the left because they are turned.
+    assert close(g.flat.world.bodies[b].mass, 6.0, 1.0e-9)
+    assert close(g.flat.world.bodies[b].middle.x, -1.0, 1.0e-9) && close(g.flat.world.bodies[b].middle.y, 0.0, 1.0e-9)
+    // A ray from below meets the left one at its lower side.
+    let .Some(hit) = g.raycast_2d(p3(-2.0, 0.0), p3(0.0, 1.0)) else { assert false; return }
+    assert close(hit.point.y, 4.75, 1.0e-3) && hit.normal.y < -0.99 && g.scene.name(hit.object.id) == "Part"
+    assert g.overlap_point(p3(-2.9, 5.1)).len() == 1 && g.overlap_point(p3(-3.1, 5.1)).is_empty()
+    // Turning the top turns all of it.
+    g.set_euler_angles(p3(0.0, 0.0).add(vec3(0.0, 0.0, 180.0)), GameObject { id: top })
+    g.pass(0.1)
+    assert g.overlap_point(p3(2.9, 4.9)).len() == 1
+    assert g.overlap_circle(p3(1.0, 5.0), 3.0).len() == 2 && g.check_box_2d(p3(0.0, 5.0), p3(0.1, 0.1)) && !g.check_circle(p3(0.0, 9.0), 0.5)
+}
+
+test "2D meetings are told once each, and made again bodies are no news" {
+    let k = flat_kinds()
+    let s = scene.Scene {}
+    let ground = s.add(floor(k))
+    let zone = s.add(flat_thing(k, "Zone", 0.0, 1.5, [("BoxCollider2D", [("is_trigger", .On(true))])]))
+    let ball = s.add(flat_thing(k, "Ball", 0.0, 2.6, [("Rigidbody2D", []), ("CircleCollider2D", [("radius", num(0.25))])]))
+    let g = flat_game(k, s)
+    let told: Vec<str> = []
+    for i in 0..100 {
+        let before = g.steps
+        g.pass(0.02)
+        // A frame without a step brings nothing new.
+        if g.steps == before { continue }
+        // Something changes that needs another body.
+        if i == 90 { g.scene.change(ball, { mut o => k.set(mut o.parts[1], "radius", .Number(0.26)) }) }
+        for m in g.meetings { if m.what != .Stays { told.push("${if m.what == .Starts { "+" } else { "-" }}${if m.one == ball { m.two } else { m.one }}") }; assert m.flat }
+    }
+    assert told == ["+$zone", "-$zone", "+$ground"]
+    let (me, other) = (GameObject { id: ball }, GameObject { id: ground })
+    assert g.is_touching(other, me) && g.is_touching_layers(1, me) && !g.is_touching(GameObject { id: zone }, me) && !g.is_touching_layers(2, me)
+    assert close(g.closest_point(p3(0.0, 9.0), me).y, 0.52, 0.02)
+}
+
+test "2D pushes, speeds and joints from components" {
+    let k = flat_kinds()
+    let s = scene.Scene {}
+    let none = [("gravity_scale", num(0.0)), ("mass", num(2.0)), ("angular_damping", num(0.0))]
+    let a = s.add(flat_thing(k, "A", 0.0, 0.0, [("Rigidbody2D", none.to_vec()), ("CircleCollider2D", [])]))
+    let b = s.add(flat_thing(k, "B", 5.0, 0.0, [("Rigidbody2D", none.to_vec()), ("CircleCollider2D", []), ("ConstantForce2D", [("force", two(0.0, 4.0))])]))
+    // A wheel on a motor: above zero it turns clockwise, as people know it from Unity.
+    let c = s.add(flat_thing(k, "C", 10.0, 0.0, [("Rigidbody2D", []), ("CircleCollider2D", []), ("HingeJoint2D", [("use_motor", .On(true)), ("motor_speed", num(90.0))])]))
+    // A drawer that is pushed along its line until it stops.
+    let d = s.add(flat_thing(k, "D", 15.0, 0.0, [("Rigidbody2D", []), ("SliderJoint2D", [("angle", num(90.0)), ("use_motor", .On(true)), ("motor_speed", num(2.0)), ("use_limits", .On(true)), ("upper_translation", num(1.5))])]))
+    // A weak joint that breaks.
+    let e = s.add(flat_thing(k, "E", 20.0, 0.0, [("Rigidbody2D", []), ("FixedJoint2D", [("break_force", num(5.0))])]))
+    // Two that keep their distance, and one that goes to a target.
+    let x = s.add(flat_thing(k, "X", 25.0, 0.0, [("Rigidbody2D", [("body_type", pick(k, "Rigidbody2D", "body_type", "Kinematic"))])]))
+    let y = s.add(flat_thing(k, "Y", 26.0, 0.0, [("Rigidbody2D", []), ("DistanceJoint2D", [("connected_body", .Object(x))])]))
+    let z = s.add(flat_thing(k, "Z", 30.0, 0.0, [("Rigidbody2D", []), ("TargetJoint2D", [("auto_configure_target", .On(false)), ("target", two(31.0, 2.0))])]))
+    let g = flat_game(k, s)
+    g.add_force(p3(4.0, 0.0), .Impulse, GameObject { id: a })
+    g.add_torque(vec3(0.0, 0.0, 1.0), .VelocityChange, GameObject { id: a })
+    assert g.linear_velocity(GameObject { id: a }).x == 2.0 && g.mass(GameObject { id: a }) == 2.0
+    g.set_linear_velocity(p3(0.0, 1.0), GameObject { id: x })
+    g.pass(1.0)
+    assert close(g.scene.position(a).x, 2.0, 1.0e-6) && close(g.scene.place(a).euler.z, 57.3, 0.2)
+    assert close(g.linear_velocity(GameObject { id: b }).y, 2.0, 1.0e-6)
+    assert close(g.scene.place(c).euler.z, -90.0, 2.0)
+    assert close(g.scene.position(d).y, 1.5, 0.01) && close(g.scene.position(d).x, 15.0, 0.001)
+    assert g.scene.position(e).y < -4.0 && !g.scene.copy_of(e).parts.any({ p => k.of(p).name == "FixedJoint2D" })
+    assert close(g.scene.position(x).y, 1.0, 1.0e-6)
+    assert close(g.scene.position(y).distance(g.scene.position(x)), 1.0, 0.01)
+    assert close(g.scene.position(z).distance(p3(31.0, 2.0)), 0.0, 0.05)
+}
+
+test "a motor that changes does not make its body anew" {
+    let k = flat_kinds()
+    let s = scene.Scene {}
+    let c = s.add(flat_thing(k, "C", 0.0, 0.0, [("Rigidbody2D", []), ("CircleCollider2D", []), ("HingeJoint2D", [("use_motor", .On(true)), ("motor_speed", num(-90.0))])]))
+    let g = flat_game(k, s)
+    g.pass(0.5)
+    g.flat.world.bodies[0].spread = 77.0
+    g.scene.change(c, { mut o => k.set(mut o.parts[2], "motor_speed", .Number(-180.0)) })
+    g.pass(0.5)
+    assert close(g.flat.world.bodies[0].spin, 3.1416, 0.01) && g.flat.world.bodies[0].spread == 77.0 && g.flat.world.joints.len() == 1
+}
+
+test "effectors work on what they are asked to" {
+    let k = flat_kinds()
+    let s = scene.Scene {}
+    let zone = [("is_trigger", scene.Value.On(true)), ("used_by_effector", .On(true)), ("size", two(4.0, 20.0))]
+    let wind = flat_thing(k, "Wind", 0.0, 0.0, [("BoxCollider2D", zone.to_vec()), ("AreaEffector2D", [("force_magnitude", num(3.0)), ("collider_mask", .Bits(1))])])
+    // The wind blows along the object's own arrow.
+    wind.place.set_euler(vec3(0.0, 0.0, 180.0))
+    let _ = s.add(wind)
+    let calm = [("gravity_scale", num(0.0))]
+    let a = s.add(flat_thing(k, "A", 1.0, 0.0, [("Rigidbody2D", calm.to_vec()), ("CircleCollider2D", [])]))
+    let other = flat_thing(k, "B", 1.0, 5.0, [("Rigidbody2D", calm.to_vec()), ("CircleCollider2D", [])])
+    other.layer = 5
+    let b = s.add(other)
+    // A platform that somebody jumps through, and then falls through after it was turned.
+    let plank = s.add(flat_thing(k, "Plank", 20.0, 2.0, [("BoxCollider2D", [("size", two(4.0, 0.25)), ("used_by_effector", .On(true))]), ("PlatformEffector2D", [])]))
+    let c = s.add(flat_thing(k, "C", 20.0, 0.0, [("Rigidbody2D", []), ("BoxCollider2D", [])]))
+    let g = flat_game(k, s)
+    g.set_linear_velocity(p3(0.0, 9.0), GameObject { id: c })
+    g.pass(0.5)
+    assert g.linear_velocity(GameObject { id: a }).x < -1.0 && g.linear_velocity(GameObject { id: b }).x == 0.0
+    g.pass(2.5)
+    assert close(g.scene.position(c).y, 2.625, 0.02)
+    g.scene.change(plank, { mut o => k.set(mut o.parts[1], "rotational_offset", .Number(180.0)) })
+    g.pass(1.0)
+    assert g.scene.position(c).y < 1.0
+}
+
+test "tiles are ground to walk on" {
+    let k = flat_kinds()
+    let s = scene.Scene {}
+    // A row of ten cells with a step at its end, and one tile that is a slope.
+    let (tile, slope) = (k.make("Tile"), k.make("Tile"))
+    k.set(mut tile, "collider_type", pick(k, "Tile", "collider_type", "Grid"))
+    k.set(mut slope, "sprite", .Asset("Assets/Slope.png"))
+    let map = flat_thing(k, "Ground", 0.0, 0.0, [("Grid", []), ("Tilemap", [("tiles", .List([.Asset("Assets/A.tile"), .Asset("Assets/S.tile")])), ("cells", .List([.Text("0 0: 1*10"), .Text("1 8: 2 1")]))]), ("TilemapCollider2D", [])])
+    let ground = s.add(map)
+    let smooth = ("freeze_rotation", scene.Value.Bits(4))
+    let a = s.add(flat_thing(k, "A", 1.5, 1.5, [("Rigidbody2D", [smooth]), ("BoxCollider2D", [("material", .Asset("Assets/Ice.physics2d"))])]))
+    let g = Game.new(k, Rules {})
+    g.flat.surfaces.insert("Assets/Ice.physics2d", physics2d.Rough { rub: 0.0 })
+    g.flat.tiles.insert("Assets/A.tile", tile)
+    g.flat.tiles.insert("Assets/S.tile", slope)
+    g.flat.outlines.insert("Assets/Slope.png", [math.DVec2 { x: -0.5, y: -0.5 }, math.DVec2 { x: 0.5, y: -0.5 }, math.DVec2 { x: 0.48, y: 0.5 }])
+    g.begin(s)
+    // One outline: the floor, the slope and the step.
+    assert g.flat.world.shapes.len() == 2
+    g.set_linear_velocity(p3(5.0, 0.0), GameObject { id: a })
+    g.pass(1.0)
+    assert close(g.scene.position(a).x, 6.5, 0.02) && close(g.scene.position(a).y, 1.5, 0.01)
+    g.pass(0.5)
+    // It went up the slope.
+    assert g.scene.position(a).y > 2.0
+    // A tile that is taken away leaves a hole.
+    g.scene.change(ground, { mut o => k.set(mut o.parts[1], "cells", .List([.Text("0 0: 1 . 1")])) })
+    g.pass(0.04)
+    assert g.raycast_2d(p3(1.5, 5.0), p3(0.0, -1.0)) is .None && g.raycast_2d(p3(0.5, 5.0), p3(0.0, -1.0)).is_some()
+}

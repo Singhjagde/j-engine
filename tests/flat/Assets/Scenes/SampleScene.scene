@@ -1,0 +1,66 @@
+{
+  "engine": "0.5.0",
+  "lighting": {"tonemapping": "None", "bloom": 0, "vignette": 0},
+  "objects": [
+    {
+      "id": 1,
+      "name": "Main Camera",
+      "tag": "MainCamera",
+      "position": [0, 0, -10],
+      "components": [
+        {"component": "Camera", "projection": "Orthographic", "background_type": "Solid Color"},
+        {"component": "AudioListener"}
+      ]
+    },
+    {
+      "id": 3,
+      "name": "Global Light 2D",
+      "components": [
+        {"component": "Light2D", "light_type": "Global"}
+      ]
+    },
+    {
+      "id": 4,
+      "name": "Grid",
+      "components": [
+        {"component": "Grid"}
+      ],
+      "children": [
+        {
+          "id": 5,
+          "name": "Tilemap",
+          "components": [
+            {"component": "Tilemap", "tiles": ["Assets/Ground.ruletile"], "cells": ["-5 -9: 1*18", "-4 -9: 1*18", "-3 -9: 1*18", "-1 3: 1*3"]},
+            {"component": "TilemapRenderer"},
+            {"component": "TilemapCollider2D"},
+            {"component": "Digger", "block": "Assets/Ground.ruletile"}
+          ]
+        }
+      ]
+    },
+    {
+      "id": 6,
+      "name": "Hero",
+      "position": [-4, -1, 0],
+      "components": [
+        {"component": "SpriteRenderer", "sprite": "Assets/Hero.png#Hero_1"},
+        {"component": "Rigidbody2D", "freeze_rotation": ["Z"]},
+        {"component": "CapsuleCollider2D", "size": [0.7, 1]},
+        {"component": "Animation", "animation": "Assets/Idle.anim", "animations": ["Assets/Run.anim", "Assets/Jump.anim"]},
+        {"component": "Runner"},
+        {"component": "Watch"}
+      ]
+    },
+    {
+      "id": 7,
+      "name": "Coin",
+      "position": [0, -1.5, 0],
+      "scale": [0.4, 0.4, 1],
+      "components": [
+        {"component": "SpriteRenderer", "sprite": "Circle", "color": "#ffd24a"},
+        {"component": "CircleCollider2D", "is_trigger": true},
+        {"component": "Coin"}
+      ]
+    }
+  ]
+}

@@ -1,0 +1,366 @@
+/// Shapes on a plane: points with a round skin around them, cut so that every piece is convex.
+///
+/// One point is a circle, two are a rod, and more are a polygon whose corners go around counterclockwise.
+/// Pieces of a larger shape know how its outline goes on. Nothing gets caught where two pieces meet then.
+namespace physics2d
+
+/// The direction to the left of another one.
+fn left_of(d: math.DVec2) -> math.DVec2 { v(-d.y, d.x) }
+
+fn v(x: f64, y: f64) -> math.DVec2 { math.DVec2 { x, y } }
+fn cross(a: math.DVec2, b: math.DVec2) -> f64 { a.x * b.y - a.y * b.x }
+/// How fast a point moves that is `from` away from the middle of something that turns.
+fn around(spin: f64, from: math.DVec2) -> math.DVec2 { v(-spin * from.y, spin * from.x) }
+/// The direction to the right of another one.
+fn right_of(d: math.DVec2) -> math.DVec2 { v(d.y, -d.x) }
+
+/// An angle as its cosine and sine.
+@derive(Copy, Eq, Show) pub struct Turn { c: f64 = 1.0, s: f64 = 0.0 }
+
+/// The turn by an angle in radians, to the left above zero. It asks for no function that differs between computers.
+pub fn Turn.of(angle: f64) -> Turn {
+    let n = std.f64.round(angle / 1.570_796_326_794_896_6)
+    let x = angle - n * 1.570_796_326_794_896_6 - n * 6.123_233_995_736_766e-17
+    let q = x * x
+    let s = x * (1.0 + q * (-1.0 / 6.0 + q * (1.0 / 120.0 + q * (-1.0 / 5040.0 + q * (1.0 / 362_880.0 + q * (-1.0 / 39_916_800.0 + q * (1.0 / 6_227_020_800.0 + q * (-1.0 / 1_307_674_368_000.0))))))))
+    let c = 1.0 + q * (-0.5 + q * (1.0 / 24.0 + q * (-1.0 / 720.0 + q * (1.0 / 40_320.0 + q * (-1.0 / 3_628_800.0 + q * (1.0 / 479_001_600.0 + q * (-1.0 / 87_178_291_200.0)))))))
+    match ((n - std.f64.floor(n / 4.0) * 4.0).to_u64()) { 0 => Turn { c, s }, 1 => Turn { c: -s, s: c }, 2 => Turn { c: -c, s: -s }, _ => Turn { c: s, s: -c } }
+}
+pub fn Turn.mul(t: Turn, p: math.DVec2) -> math.DVec2 { v(t.c * p.x - t.s * p.y, t.s * p.x + t.c * p.y) }
+/// Turns back.
+pub fn Turn.back(t: Turn, p: math.DVec2) -> math.DVec2 { v(t.c * p.x + t.s * p.y, t.c * p.y - t.s * p.x) }
+
+/// The angle whose sine and cosine are `y` and `x`, made from plain sums like `Turn.of`.
+pub fn angle_of(y: f64, x: f64) -> f64 {
+    let (a, b) = (std.f64.abs(y), std.f64.abs(x))
+    if a + b == 0.0 { return 0.0 }
+    let t = if a > b { b / a } else { a / b }
+    let more: f64 = 0.0
+    if t > 0.414_213_562_373_095 { t = (t - 1.0) / (t + 1.0); more = 0.785_398_163_397_448_3 }
+    let s = t * t
+    let sum: f64 = 0.0
+    for k in 0u64..12u64 { let n = 23.0 - 2.0 * k.to_f64(); sum = 1.0 / n - s * sum }
+    let angle = more + t * sum
+    if a > b { angle = 1.570_796_326_794_896_6 - angle }
+    if x < 0.0 { angle = 3.141_592_653_589_793 - angle }
+    if y < 0.0 { -angle } else { angle }
+}
+
+/// How the outline of the whole shape goes on at a corner: the ways that its sides before and after it
+/// point to. Nothing can touch a hollow corner, and a free one can be touched from everywhere.
+@derive(Copy, Eq) struct Corner { free: bool = true, hollow: bool = false, before: math.DVec2 = math.DVec2.ZERO, after: math.DVec2 = math.DVec2.ZERO }
+
+@derive(Eq)
+pub struct Core {
+    points: Vec<math.DVec2> = []
+    /// The way that each side points to, from a point to the next one.
+    normals: Vec<math.DVec2> = []
+    /// Whether a side belongs to the outline. The others only part two pieces.
+    open: Vec<bool> = []
+    corners: Vec<Corner> = []
+    /// It is a shape by itself, and no piece of a larger one.
+    whole: bool = true
+    radius: f64 = 0.0
+}
+
+pub fn Core.circle(middle: math.DVec2, radius: f64) -> Core { Core { points: [middle], radius } }
+
+pub fn Core.rod(a: math.DVec2, b: math.DVec2, radius: f64) -> Core {
+    if a.distance_sq(b) < 1.0e-18 { return Core.circle(a, radius) }
+    let n = right_of(b.sub(a).normalize_or_zero())
+    Core { points: [a, b], normals: [n, n.neg()], open: [true, true], radius }
+}
+
+/// A convex shape by itself. Its points go around counterclockwise.
+pub fn Core.polygon(points: Vec<math.DVec2>, radius: f64) -> Core {
+    if points.len() == 1 { return Core.circle(points[0], radius) }
+    if points.len() == 2 { return Core.rod(points[0], points[1], radius) }
+    let n = points.len()
+    Core { points: points.clone(), normals: [right_of(points[(i + 1) % n].sub(points[i]).normalize_or_zero()) for i in 0..n], open: [true for _ in 0..n], radius }
+}
+
+pub fn Core.box(middle: math.DVec2, size: math.DVec2, angle: f64, radius: f64) -> Core {
+    let (t, x, y) = (Turn.of(angle), std.f64.abs(size.x) * 0.5, std.f64.abs(size.y) * 0.5)
+    Core.polygon([middle.add(t.mul(p)) for p in [v(-x, -y), v(x, -y), v(x, y), v(-x, y)]], radius)
+}
+
+/// Moves a shape to where its body stands. `now` keeps its room in memory.
+fn Core.place(c: Core, mut now: Core, turn: Turn, at: math.DVec2) {
+    now.radius = c.radius
+    now.whole = c.whole
+    if now.points.len() != c.points.len() || now.corners.len() != c.corners.len() { now = c.clone() }
+    for i in 0..c.points.len() { now.points[i] = at.add(turn.mul(c.points[i])) }
+    for i in 0..c.normals.len() { now.normals[i] = turn.mul(c.normals[i]) }
+    for i in 0..c.corners.len() { let k = c.corners[i]; now.corners[i] = Corner { before: turn.mul(k.before), after: turn.mul(k.after), ..k } }
+}
+
+fn Core.bounds(c: Core) -> Bounds {
+    let b = Bounds.nothing()
+    for p in c.points { b = b.with(p) }
+    b.grown(c.radius)
+}
+
+/// The point that reaches furthest along a direction.
+fn Core.support(c: Core, way: math.DVec2) -> u64 {
+    let (best, far) = (0u64, -1.0e300f64)
+    for i in 0..c.points.len() { let d = c.points[i].dot(way); if d > far { far = d; best = i } }
+    best
+}
+
+/// Whether something may touch the outline at a corner from this direction.
+fn Core.admits(c: Core, corner: u64, way: math.DVec2) -> bool {
+    if c.whole { return true }
+    let k = c.corners[corner]
+    if k.free || way.dot(k.before) > 0.999_9 || way.dot(k.after) > 0.999_9 { return true }
+    !k.hollow && cross(k.before, way) >= 0.0 && cross(way, k.after) >= 0.0
+}
+
+/// How large a shape is, where its middle is, and how hard it is to turn around it, for a mass of 1 for each square meter.
+@derive(Copy) struct Bulk { area: f64, middle: math.DVec2, turning: f64 }
+
+fn Core.bulk(c: Core) -> Bulk {
+    let r = c.radius
+    if c.points.len() == 1 { let area = 3.141_592_653_589_793 * r * r; return Bulk { area, middle: c.points[0], turning: area * r * r * 0.5 } }
+    if c.points.len() == 2 {
+        // A rectangle and a circle that is cut in two halves.
+        let long = c.points[0].distance(c.points[1])
+        let (box, disc) = (2.0 * r * long, 3.141_592_653_589_793 * r * r)
+        // Where the middle of a half circle is.
+        let (half, out) = (long * 0.5, 4.0 * r / (3.0 * 3.141_592_653_589_793))
+        let turning = box * (4.0 * r * r + long * long) / 12.0 + disc * (r * r * 0.5 + half * half + 2.0 * half * out)
+        return Bulk { area: box + disc, middle: c.points[0].add(c.points[1]).scale(0.5), turning }
+    }
+    // With a round skin, a polygon counts as the one whose sides lie on the skin.
+    let n = c.points.len()
+    let p = if r <= 0.0 { c.points.clone() } else { [{ let (a, b) = (c.normals[(i + n - 1) % n], c.normals[i]); c.points[i].add(a.add(b).scale(r / std.f64.max(1.0 + a.dot(b), 0.1))) } for i in 0..n] }
+    let from = p[0]
+    let (area, middle, turning) = (0.0f64, math.DVec2.ZERO, 0.0f64)
+    for i in 1..n - 1 {
+        let (a, b) = (p[i].sub(from), p[i + 1].sub(from))
+        let d = cross(a, b)
+        area += d * 0.5
+        middle = middle.add(a.add(b).scale(d / 6.0))
+        turning += d * (a.dot(a) + a.dot(b) + b.dot(b)) / 12.0
+    }
+    if area <= 1.0e-12 { return Bulk { area: 0.0, middle: from, turning: 0.0 } }
+    let m = middle.scale(1.0 / area)
+    Bulk { area, middle: from.add(m), turning: turning - area * m.dot(m) }
+}
+
+/// One corner of an outline while it is cut up.
+@derive(Copy) priv struct Knot { at: math.DVec2, corner: Corner, open: bool }
+
+/// Above zero when the outline goes around counterclockwise.
+pub fn area_of(p: Vec<math.DVec2>) -> f64 { let sum: f64 = 0.0; for i in 0..p.len() { sum += cross(p[i], p[(i + 1) % p.len()]) }; sum * 0.5 }
+
+/// Leaves out points that lie on each other or on a straight line.
+priv fn tidied(points: Vec<math.DVec2>) -> Vec<math.DVec2> {
+    let p: Vec<math.DVec2> = []
+    for q in points { if p.is_empty() || p[p.len() - 1].distance_sq(q) > 1.0e-12 { p.push(q) } }
+    while p.len() > 1 && p[0].distance_sq(p[p.len() - 1]) <= 1.0e-12 { p.truncate(p.len() - 1) }
+    let i: u64 = 0
+    while p.len() > 2 && i < p.len() {
+        let n = p.len()
+        let (a, b) = (p[i].sub(p[(i + n - 1) % n]), p[(i + 1) % n].sub(p[i]))
+        if std.f64.abs(cross(a, b)) <= 1.0e-9 * (a.length() * b.length() + 1.0e-12) { let _ = p.try_remove(i); if i > 0 { i -= 1 } } else { i += 1 }
+    }
+    p
+}
+
+/// What the outline does at every corner.
+priv fn knots_of(p: Vec<math.DVec2>) -> Vec<Knot> {
+    let n = p.len()
+    [{
+        let (before, after) = (right_of(p[i].sub(p[(i + n - 1) % n]).normalize_or_zero()), right_of(p[(i + 1) % n].sub(p[i]).normalize_or_zero()))
+        Knot { at: p[i], corner: Corner { free: false, hollow: cross(before, after) < 0.0, before, after }, open: true }
+    } for i in 0..n]
+}
+
+priv fn holds(p: Vec<math.DVec2>, q: math.DVec2) -> bool {
+    let inside = false
+    for i in 0..p.len() { let (a, b) = (p[i], p[(i + 1) % p.len()]); if a.y > q.y != b.y > q.y && q.x < a.x + (q.y - a.y) / (b.y - a.y) * (b.x - a.x) { inside = !inside } }
+    inside
+}
+
+/// Cuts outlines into convex pieces. Those that go around clockwise are holes in the others. One outline
+/// alone may go around either way.
+pub fn solids_of(outlines: Vec<Vec<math.DVec2>>, radius: f64) -> Vec<Core> {
+    let (outer, holes): (Vec<Vec<math.DVec2>>, Vec<Vec<math.DVec2>>) = ([], [])
+    for o in outlines {
+        let p = tidied(o)
+        if p.len() < 3 { continue }
+        if area_of(p) > 0.0 { outer.push(p) } else if outlines.len() == 1 { p.reverse(); outer.push(p) } else { holes.push(p) }
+    }
+    let out: Vec<Core> = []
+    let taken: Vec<bool> = [false for _ in 0..holes.len()]
+    // The smallest outline around a hole is the one that has it.
+    let order = [i for i in 0..outer.len()]
+    order.sort_by({ a, b => area_of(outer[a]).cmp(area_of(outer[b])) })
+    for i in order {
+        let knots = knots_of(outer[i])
+        let mine: Vec<u64> = []
+        for h in 0..holes.len() { if !taken[h] && holds(outer[i], holes[h][0]) { mine.push(h); taken[h] = true } }
+        // A hole hangs on the outline by a cut that nobody sees. The one furthest to the right goes first.
+        mine.sort_by({ a, b => right_end(holes[b]).cmp(right_end(holes[a])) })
+        for h in mine { bridge(mut knots, knots_of(holes[h])) }
+        cut(knots, radius, mut out)
+    }
+    out
+}
+priv fn right_end(p: Vec<math.DVec2>) -> f64 { let x = -1.0e300; for q in p { x = std.f64.max(x, q.x) }; x }
+
+/// Hangs a hole on an outline.
+priv fn bridge(mut knots: Vec<Knot>, hole: Vec<Knot>) {
+    let from: u64 = 0
+    for i in 0..hole.len() { if hole[i].at.x > hole[from].at.x { from = i } }
+    let q = hole[from].at
+    // The nearest corner that can be seen from there.
+    let (best, near) = (0u64, 1.0e300f64)
+    for i in 0..knots.len() {
+        let p = knots[i].at
+        let d = p.distance_sq(q)
+        if d >= near || p.x < q.x { continue }
+        let n = knots.len()
+        let (a, b) = (knots[(i + n - 1) % n].at, knots[(i + 1) % n].at)
+        // The cut has to start inside of the corner.
+        let inside = if cross(p.sub(a), b.sub(p)) >= 0.0 { cross(p.sub(a), q.sub(p)) >= 0.0 && cross(b.sub(p), q.sub(p)) >= 0.0 } else { cross(p.sub(a), q.sub(p)) > 0.0 || cross(b.sub(p), q.sub(p)) > 0.0 }
+        if !inside { continue }
+        let free = for k in 0..n { let (c, d) = (knots[k].at, knots[(k + 1) % n].at); if c != p && d != p && crosses(p, q, c, d) { break false } } else { true }
+        if free { near = d; best = i }
+    }
+    let out: Vec<Knot> = []
+    for i in 0..best + 1 { out.push(knots[i]) }
+    out[best] = Knot { open: false, ..knots[best] }
+    for i in 0..hole.len() + 1 { out.push(hole[(from + i) % hole.len()]) }
+    let last = out.len() - 1
+    out[last] = Knot { open: false, ..out[last] }
+    for i in best..knots.len() { out.push(knots[i]) }
+    knots = out
+}
+priv fn crosses(a: math.DVec2, b: math.DVec2, c: math.DVec2, d: math.DVec2) -> bool {
+    let (s, t) = (cross(b.sub(a), c.sub(a)), cross(b.sub(a), d.sub(a)))
+    let (x, y) = (cross(d.sub(c), a.sub(c)), cross(d.sub(c), b.sub(c)))
+    (s > 0.0) != (t > 0.0) && (x > 0.0) != (y > 0.0)
+}
+
+/// How many corners a piece may have.
+priv const MOST: u64 = 12
+
+/// Cuts one outline into triangles, and joins them to larger pieces as long as these stay convex.
+priv fn cut(knots: Vec<Knot>, radius: f64, mut out: Vec<Core>) {
+    let n = knots.len()
+    let after = [(i + 1) % n for i in 0..n]
+    let before = [(i + n - 1) % n for i in 0..n]
+    let here = [true for _ in 0..n]
+    let pieces: Vec<Vec<u64>> = []
+    let (left, at, tries) = (n, 0u64, 0u64)
+    while left > 3 {
+        let (a, c) = (before[at], after[at])
+        // After a round without any ear the outline is broken, and every corner does.
+        if tries > left || is_ear(knots, here, a, at, c) {
+            pieces.push([a, at, c])
+            here[at] = false
+            after[a] = c
+            before[c] = a
+            left -= 1
+            tries = 0
+            at = a
+        } else { at = c; tries += 1 }
+    }
+    pieces.push([before[at], at, after[at]])
+    pieces.retain({ p => cross(knots[p[1]].at.sub(knots[p[0]].at), knots[p[2]].at.sub(knots[p[1]].at)) > 1.0e-12 })
+    join_pieces(mut pieces, knots)
+    for p in pieces {
+        let m = p.len()
+        // A side is open when it goes along the outline.
+        out.push(Core {
+            points: [knots[i].at for i in p], normals: [right_of(knots[p[(i + 1) % m]].at.sub(knots[p[i]].at).normalize_or_zero()) for i in 0..m]
+            open: [knots[p[i]].open && (p[i] + 1) % n == p[(i + 1) % m] for i in 0..m], corners: [knots[i].corner for i in p], whole: m == n, radius
+        })
+    }
+}
+
+priv fn is_ear(knots: Vec<Knot>, here: Vec<bool>, a: u64, b: u64, c: u64) -> bool {
+    let (p, q, r) = (knots[a].at, knots[b].at, knots[c].at)
+    if cross(q.sub(p), r.sub(q)) <= 0.0 { return false }
+    for i in 0..knots.len() {
+        // Only corners that turn inward can lie in the way.
+        if !here[i] || i == a || i == b || i == c || !knots[i].corner.hollow && knots[i].open && knots[(i + knots.len() - 1) % knots.len()].open { continue }
+        let x = knots[i].at
+        if x == p || x == q || x == r { continue }
+        if cross(q.sub(p), x.sub(p)) >= 0.0 && cross(r.sub(q), x.sub(q)) >= 0.0 && cross(p.sub(r), x.sub(r)) >= 0.0 { return false }
+    }
+    true
+}
+
+/// Joins pieces across the cuts between them. Every cut is looked at once.
+priv fn join_pieces(mut pieces: Vec<Vec<u64>>, knots: Vec<Knot>) {
+    let sides: Map<(u64, u64), u64> = Map.new()
+    for i in 0..pieces.len() { for k in 0..pieces[i].len() { sides.insert((pieces[i][k], pieces[i][(k + 1) % pieces[i].len()]), i) } }
+    let i: u64 = 0
+    while i < pieces.len() {
+        let k: u64 = 0
+        while k < pieces[i].len() {
+            let (a, b) = (pieces[i][k], pieces[i][(k + 1) % pieces[i].len()])
+            let other = sides.get_cloned((b, a)) ?? i
+            if other == i || pieces[other].len() + pieces[i].len() - 2 > MOST { k += 1; continue }
+            let joined = joined_at(pieces[i], k, pieces[other], b)
+            if !is_convex(joined, knots) { k += 1; continue }
+            for n in 0..joined.len() { sides.insert((joined[n], joined[(n + 1) % joined.len()]), i) }
+            let _ = sides.shift_remove((a, b))
+            let _ = sides.shift_remove((b, a))
+            pieces[i] = joined
+            pieces[other] = []
+            k = 0
+        }
+        i += 1
+    }
+    pieces.retain({ p => p.len() > 2 })
+}
+/// The corners of two pieces that share the side from `one[k]` to `b`.
+priv fn joined_at(one: Vec<u64>, k: u64, two: Vec<u64>, b: u64) -> Vec<u64> {
+    let out: Vec<u64> = []
+    for i in 0..one.len() { out.push(one[(k + 1 + i) % one.len()]) }
+    let from = two.find_index({ x => x == b }) ?? 0
+    // `two` goes from `b` to `one[k]`; what follows there lies between the two.
+    for i in 2..two.len() { out.push(two[(from + i) % two.len()]) }
+    out
+}
+priv fn is_convex(p: Vec<u64>, knots: Vec<Knot>) -> bool {
+    let n = p.len()
+    for i in 0..n {
+        let (a, b) = (knots[p[(i + 1) % n]].at.sub(knots[p[i]].at), knots[p[(i + 2) % n]].at.sub(knots[p[(i + 1) % n]].at))
+        if cross(a, b) < 1.0e-12 { return false }
+    }
+    true
+}
+
+/// A line that others bump into from both sides. `closed` joins its end to its start.
+pub fn line_of(points: Vec<math.DVec2>, closed: bool, radius: f64) -> Vec<Core> {
+    let p: Vec<math.DVec2> = []
+    for q in points { if p.is_empty() || p[p.len() - 1].distance_sq(q) > 1.0e-12 { p.push(q) } }
+    let n = p.len()
+    if n < 2 { return [Core.circle(q, radius) for q in p] }
+    let sides = if closed && n > 2 { n } else { n - 1 }
+    let out: Vec<Core> = []
+    for i in 0..sides {
+        let c = Core.rod(p[i], p[(i + 1) % n], radius)
+        if c.points.len() < 2 { continue }
+        let way = p[(i + 1) % n].sub(p[i])
+        let start = if i > 0 { bend(p[i].sub(p[i - 1]), way) } else if sides == n { bend(p[0].sub(p[n - 1]), way) } else { Corner {} }
+        let end = if i + 1 < sides || sides == n { bend(way, p[(i + 2) % n].sub(p[(i + 1) % n])) } else { Corner {} }
+        out.push(Core { corners: [start, end], whole: false, ..c })
+    }
+    out
+}
+/// Where a line bends, only the outer side of the bend can be touched.
+priv fn bend(a: math.DVec2, b: math.DVec2) -> Corner {
+    let (x, y) = (right_of(a.normalize_or_zero()), right_of(b.normalize_or_zero()))
+    if cross(x, y) >= 0.0 { Corner { free: false, before: x, after: y } } else { Corner { free: false, before: y.neg(), after: x.neg() } }
+}
+
+/// The pieces of a shape that may be as thin as a line.
+pub fn solids_or_line(points: Vec<math.DVec2>, radius: f64) -> Vec<Core> {
+    if points.len() > 2 && std.f64.abs(area_of(points)) > 1.0e-9 { return solids_of([points.clone()], radius) }
+    line_of(points, true, radius)
+}

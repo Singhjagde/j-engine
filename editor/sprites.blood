@@ -1,0 +1,156 @@
+/// Sprites in the editor's own windows, and the settings that say how a picture is used.
+namespace editor
+
+/// A picture that the windows show parts of.
+@derive(Copy) struct Sheet { texture: gfx.Texture, w: u32, h: u32 }
+
+/// Where a sprite is in its picture, and whether its pixels stay sharp.
+@derive(Copy) struct Face { sheet: Sheet, piece: scene.Piece, sharp: bool }
+
+/// Finds a sprite for drawing it. What is not here yet arrives after this frame.
+fn App.face(mut a: App, path: str) -> Option<Face> {
+    let shape = !path.contains("/")
+    let file = if shape { if path.is_empty() { "Square" } else { path.clone() } } else { scene.file_of(path) }
+    let sheet = a.sheets.get_cloned_str(file)
+    if sheet.is_none() && !a.wanted_sheets.contains(file) { a.wanted_sheets.push(file.clone()) }
+    if shape { return if sheet is .Some(s) { .Some(Face { sheet: s, piece: scene.Piece { w: s.w, h: s.h }, sharp: false }) } else { .None } }
+    let .Some(import) = a.stage.import_of(file) else { a.ui.wake = 0.0; return .None }
+    let .Some(s) = sheet else { return .None }
+    if s.w == 0 { return .None }
+    let name = scene.sprite_name(path)
+    let piece = a.kinds.whole_piece(import.part, s.w, s.h)
+    if !name.is_empty() || a.kinds.is_sheet(import.part) {
+        let all = a.kinds.sprites(import.part)
+        let i = if name.is_empty() { 0 } else { all.find_index({ x => x.name == name }) ?? all.len() }
+        if i < all.len() { piece = all[i].piece } else if !name.is_empty() { return .None }
+    }
+    .Some(Face { sheet: s, piece, sharp: a.kinds.picked(import.part, "filter_mode").starts_with("Point") })
+}
+fn Face.part(f: Face) -> gui.Rect { let (w, h) = (f.sheet.w.to_f32(), f.sheet.h.to_f32()); gui.Rect { x: f.piece.x.to_f32() / w, y: f.piece.y.to_f32() / h, w: f.piece.w.to_f32() / w, h: f.piece.h.to_f32() / h } }
+
+/// Draws a sprite into a place of the open box, as large as it fits. Returns false while it is not here.
+fn App.draw_face(mut a: App, path: str, place: gui.Rect, turn: u32 = 0, color: gfx.Color = gui.WHITE) -> bool {
+    let .Some(f) = a.face(path) else { return false }
+    let (w, h) = if turn & 1 == 1 { (f.piece.h.to_f32(), f.piece.w.to_f32()) } else { (f.piece.w.to_f32(), f.piece.h.to_f32()) }
+    let size = std.f32.min(place.w / std.f32.max(w, 1.0), place.h / std.f32.max(h, 1.0))
+    a.ui.draw_picture(gui.Rect { x: place.x + (place.w - w * size) * 0.5, y: place.y + (place.h - h * size) * 0.5, w: w * size, h: h * size }, f.sheet.texture, 0.0, gui.PictureLook { part: f.part(), sharp: f.sharp || size > 3.0, turn, color })
+    true
+}
+
+/// A box with a sprite in it.
+fn App.sprite_picture(mut a: App, path: str, side: f32) {
+    a.ui.group(w: .Px(side), h: .Px(side))
+    if !a.draw_face(path, gui.Rect { w: side, h: side }) { a.ui.draw_icon("c-sprite", side * 0.2, side * 0.2, side * 0.6, gui.fade(gui.WHITE, 0.5)) }
+    a.ui.close()
+}
+
+/// The sprite that stands for a tile, or nothing while its file is not read.
+fn App.tile_face(mut a: App, path: str) -> str {
+    a.want_asset(path)
+    if a.stage.assets.get_view(path) is .Some(x) { if a.kinds.tile_look(x.part) is .Some(l) { if !l.start.is_empty() { return l.start.clone() }; for s in l.sprites { if !s.is_empty() { return s.clone() } } } }
+    ""
+}
+
+/// Brings the wanted pictures to the card.
+fn App.load_sheets(mut a: App, mut g: gfx.Gpu) needs { Desk } {
+    if a.old_sheets { a.old_sheets = false; a.drop_sheets(mut g) }
+    for file in std.mem.take(mut a.wanted_sheets) {
+        let p = if file.contains("/") { show.read_picture(Desk.read(join(a.work.path, file)) ?? []) ?? (0u32, 0u32, []) } else { show.shape_picture(file) }
+        a.sheets.insert(file.clone(), make_sheet(mut g, p))
+        a.ui.wake = 0.0
+    }
+}
+/// The toolkit wants colors that are already multiplied by their opacity.
+fn make_sheet(mut g: gfx.Gpu, p: (u32, u32, Vec<u8>)) -> Sheet {
+    if p.0 == 0 || p.1 == 0 { return Sheet { texture: gfx.Texture {}, w: 0, h: 0 } }
+    let pixels = p.2.clone()
+    let i: u64 = 0
+    while i + 3 < pixels.len() { let alpha = pixels[i + 3].to_u32(); if alpha < 255 { for k in 0u64..3u64 { pixels[i + k] = ((pixels[i + k].to_u32() * alpha + 127) / 255).to_u8() } }; i += 4 }
+    let texture = g.texture(gfx.TextureInfo { width: p.0, height: p.1, format: .Rgba8 })
+    g.paint(texture, 0, 0, p.0, p.1, pixels)
+    Sheet { texture, w: p.0, h: p.1 }
+}
+/// Lets go of the pictures, because their files may have changed.
+fn App.drop_sheets(mut a: App, mut g: gfx.Gpu) {
+    for s in a.sheets.values_view().to_vec() { if s.w > 0 { a.ui.paint.forget(mut g, s.texture); g.free_texture(s.texture) } }
+    a.sheets.clear()
+}
+
+// How a picture is used.
+
+/// The settings of a picture as they are on the disk, once they were read.
+fn App.import_of(mut a: App, path: str) -> Option<scene.Part> {
+    if a.stage.import_of(path) is .Some(x) { .Some(x.part) } else { a.ui.wake = 0.0; .None }
+}
+
+/// Writes the settings of a picture, and lets everybody look again.
+fn App.save_import(mut a: App, path: str, part: scene.Part) -> bool needs { Desk } {
+    if (try write_text(join(a.work.path, "$path${scene.SETTINGS_ENDING}"), write_asset(a.kinds, part))) is .Err(e) { a.say(.Error, "The settings of ${base_name(path)} could not be saved: ${e.why}"); return false }
+    a.import_edits.shift_remove(path)
+    a.stage.forget_import(path)
+    a.work.files.next_look = 0.0
+    a.ui.again = true
+    true
+}
+
+/// The Inspector for a picture: what it is used for. Changes count after Apply, as they can take a moment.
+fn App.show_import(mut a: App, path: str) needs { Desk } {
+    let .Some(saved) = a.import_of(path) else { return }
+    let now = a.import_edits.get_cloned_str(path) ?? saved.clone()
+    let around = Around { skip: "sprites", ..a.around(a.playing()) }
+    a.ui.open(a.ui.key("fields of $path"), dir: .Column, w: gui.GROW, gap: 2.0, pad: gui.Edges { l: 18.0, t: 4.0, r: 6.0, b: 4.0 })
+    let did = show_fields(mut a.ui, a.kinds, mut now, [], a.doc.scene, around)
+    a.ui.group(w: gui.GROW, pad: gui.Edges { t: 4.0 })
+    a.ui.fill()
+    if a.ui.button("Open Sprite Editor", off: a.kinds.picked(now, "texture_type") != "Sprite (2D and UI)", tip: "Cut sprites out of a sheet, and set their pivots and borders") {
+        if now != saved { let _ = a.save_import(path, now) }
+        a.edit_sprites(path)
+    }
+    a.ui.close()
+    a.ui.close()
+    if did.any({ d => d.did == .Changed }) { a.import_edits.insert(path.clone(), now.clone()); a.ui.again = true }
+    let changed = now != saved
+    a.ui.group(w: gui.GROW, gap: 5.0, pad: gui.Edges { l: 18.0, t: 2.0, r: 6.0, b: 6.0 })
+    a.ui.fill()
+    if a.ui.button("Revert", off: !changed, tip: "Back to what the file says") { a.import_edits.shift_remove(path); a.ui.again = true }
+    if a.ui.button("Apply", off: !changed, tip: "Save these settings and use them") { let _ = a.save_import(path, now) }
+    a.ui.close()
+}
+
+/// The Inspector for one sprite of a sheet.
+fn App.show_sprite_facts(mut a: App, path: str) needs { Desk } {
+    let t = a.ui.theme
+    let file = scene.file_of(path)
+    let area = a.ui.area("file", gui.Style { pad: gui.Edges { b: 12.0 } })
+    a.ui.group(w: gui.GROW, gap: 8.0, y: .Middle, pad: gui.sides(8.0, 7.0), fill: t.heading)
+    a.sprite_picture(path, 32.0 * a.text_part())
+    a.ui.group(dir: .Column, w: gui.GROW, gap: 3.0)
+    a.ui.text("${asset_name(path)} (Sprite)", font: .Strong, color: .Some(t.text_strong), w: gui.GROW)
+    a.ui.group(w: gui.GROW, gap: 5.0)
+    a.ui.fill()
+    if a.ui.button("Open Sprite Editor") { a.edit_sprites(file); a.sprites.pick(asset_name(path)) }
+    a.ui.close()
+    a.ui.close()
+    a.ui.close()
+    a.ui.group(w: gui.GROW, h: .Px(1.0), fill: t.heading_line)
+    a.ui.close()
+    let place = a.ui.key("preview")
+    let r = a.ui.rect(place)
+    let side = std.f32.clamp(r.w - 16.0, 32.0, 240.0)
+    a.ui.group(w: gui.GROW, pad: gui.edges(8.0))
+    a.ui.open(place, w: gui.GROW, h: .Px(side + 12.0), radius: gui.corners(t.radius), clip: true)
+    a.ui.draw_checker(gui.Rect { w: r.w, h: side + 12.0 }, t.radius)
+    let _ = a.draw_face(path, gui.Rect { x: (r.w - side) * 0.5, y: 6.0, w: side, h: side })
+    a.ui.close()
+    a.ui.close()
+    a.ui.group(dir: .Column, w: gui.GROW, pad: gui.Edges { l: 18.0, t: 6.0, r: 6.0 }, gap: 2.0)
+    a.fact("Path", path)
+    if a.face(path) is .Some(f) {
+        a.fact("Position", "${f.piece.x}, ${f.piece.y}")
+        a.fact("Pixels", "${f.piece.w} x ${f.piece.h}")
+        a.fact("Pivot", "${scene.number_text(f.piece.pivot_x)}, ${scene.number_text(f.piece.pivot_y)}")
+        if f.piece.border != [0, 0, 0, 0] { a.fact("Border", "${f.piece.border[0]}, ${f.piece.border[1]}, ${f.piece.border[2]}, ${f.piece.border[3]}") }
+    }
+    a.ui.close()
+    a.ui.end_area(area)
+}

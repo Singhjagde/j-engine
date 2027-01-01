@@ -1,0 +1,20 @@
+# A 2D scene: sprites, a mask, tiles, and lights with shadows.
+click "New project"
+click "2D"
+click "Create project"
+wait 0.3
+set "Global Light 2D.Light2D.intensity"=0.3
+add square name=Wall scale=[16, 9, 1] SpriteRenderer.color="#8ea4c8" SpriteRenderer.order_in_layer=-10
+add 9sliced name=Panel position=[-5, -1, 0] SpriteRenderer.size=[3, 2] SpriteRenderer.color="#f2b632"
+add spritemask name=Hole position=[-5, 2, 0] scale=[2, 2, 1] SpriteMask.sprite="Hexagon Flat-Top"
+add square name=Inside position=[-5, 2, 0] scale=[4, 1, 1] SpriteRenderer.color="#ff7755" SpriteRenderer.mask_interaction="Visible Inside Mask"
+add triangle name=Outside position=[-5, 2, 0] scale=[3, 3, 1] SpriteRenderer.color="#55ddaa" SpriteRenderer.mask_interaction="Visible Outside Mask" SpriteRenderer.order_in_layer=-1
+add square name=Pillar position=[1, 0, 0] scale=[0.5, 2, 1] rotation=[0, 0, 20] SpriteRenderer.color="#d0d0d0" ShadowCaster2D
+add spotlight2d name=Lamp position=[-1.5, 2, 0] rotation=[0, 0, 230] Light2D.color="#ffd9a0" Light2D.intensity=1.5 Light2D.outer_radius=8 Light2D.shadows=true
+add freeformlight2d name=Glow position=[5, 2, 0] Light2D.color="#66aaff" Light2D.falloff=1
+add isometrictilemap
+set Tilemap.Tilemap.color="#ffffffc0"
+paint Tilemap "Isometric Diamond" 4,-8 to 7,-5
+paint Tilemap none 5,-7
+click "Pillar"
+wait 1

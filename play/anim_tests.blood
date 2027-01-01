@@ -1,0 +1,96 @@
+/// Tests for animation, sprites and tiles in a game that runs.
+namespace play
+
+priv const RUN: str = "{ \"samples\": 10, \"sprites\": [\"A#0\", \"A#1\", \"A#2\"] }"
+priv const HIT: str = "{ \"samples\": 10, \"loop_time\": false, \"sprites\": [\"B#0\", \"B#1\"] }"
+
+priv struct Stage2 { g: Game, id: u64 }
+priv fn runner(fields: Vec<(str, scene.Value)>) -> Stage2 {
+    let k = scene.Kinds.standard() ?? (scene.Kinds { list: [], at: Map.new() })
+    let s = scene.Scene {}
+    let all: Vec<(str, scene.Value)> = [("animation", .Asset("Assets/Run.anim")), ("animations", .List([.Asset("Assets/Fight/Hit.anim")]))]
+    for f in fields { all.push((f.0.clone(), f.1.clone())) }
+    let id = s.add(flat_thing(k, "Runner", 0.0, 0.0, [("SpriteRenderer", []), ("Animation", all)]))
+    let g = Game.new(k, Rules {})
+    g.take_data("Assets/Run.anim", RUN)
+    g.take_data("Assets/Fight/Hit.anim", HIT)
+    g.begin(s)
+    Stage2 { g, id }
+}
+/// The pictures that show in the next frames, a tenth of a second apart.
+priv fn Stage2.pictures(mut s: Stage2, frames: u64) -> str {
+    let out = ""
+    for _ in 0..frames { s.g.frame(0.1) { _, _ => () }; out.push("${s.g.sprite(GameObject { id: s.id }).path} ") }
+    out.trim().clone()
+}
+
+test "a clip plays from the start, in a circle or once" {
+    let s = runner([])
+    let me = GameObject { id: s.id }
+    assert s.pictures(5) == "A#0 A#1 A#2 A#0 A#1"
+    assert s.g.is_animation_playing("", me) && s.g.is_animation_playing("Run", me) && !s.g.is_animation_playing("Hit", me)
+    // Another clip begins at once. Asked again, it just goes on.
+    s.g.play_animation("Hit", me)
+    assert s.pictures(1) == "B#0"
+    s.g.play_animation("Hit", me)
+    assert s.pictures(3) == "B#1 B#1 B#1"
+    assert !s.g.is_animation_playing("", me)
+    // Once it is over, it can be played again.
+    s.g.play_animation("Hit", me)
+    assert s.pictures(1) == "B#0"
+    s.g.stop_animation(me)
+    assert s.pictures(2) == "B#0 B#0"
+    // A name that is not there is explained.
+    s.g.play_animation("Jump", me)
+    assert s.g.notes.any({ n => n.text.contains("no clip \"Jump\"") && n.text.contains("Run, Hit") })
+}
+
+test "a clip runs backward, faster, and sleeps with its object" {
+    let s = runner([("speed", .Number(-1.0))])
+    let me = GameObject { id: s.id }
+    assert s.pictures(4) == "A#2 A#1 A#0 A#2"
+    s.g.set_animation_speed(2.0, me)
+    s.g.play_animation("Hit", me)
+    assert s.pictures(2) == "B#0 B#1"
+    s.g.play_animation("Run", me)
+    assert s.pictures(3) == "A#0 A#2 A#1"
+    s.g.set_active(false, me)
+    assert s.pictures(1) == "A#1"
+    s.g.set_active(true, me)
+    assert s.pictures(2) == "A#0 A#2"
+    // Without the tick it waits to be asked.
+    let calm = runner([("play_automatically", .On(false))])
+    assert calm.pictures(2) == " ".trim() || calm.pictures(1).is_empty()
+    calm.g.play_animation("", GameObject { id: calm.id })
+    assert calm.pictures(2) == "A#0 A#1"
+}
+
+test "a clip that changes while the game runs shows at once" {
+    let s = runner([])
+    assert s.pictures(2) == "A#0 A#1"
+    s.g.take_data("Assets/Run.anim", "{ \"samples\": 10, \"sprites\": [\"C#0\", \"C#1\", \"C#2\"] }")
+    assert s.pictures(1) == "C#2"
+}
+
+test "scripts read and change the tiles of a tilemap" {
+    let k = scene.Kinds.standard()?
+    let s = scene.Scene {}
+    let grid = flat_thing(k, "Grid", 1.0, 0.0, [("Grid", [("cell_size", .Vector(scene.Four { x: 2.0, y: 1.0 }))]), ("Tilemap", []), ("TilemapRenderer", []), ("TilemapCollider2D", [])])
+    let id = s.add(grid)
+    let ball = s.add(flat_thing(k, "Ball", 2.0, 4.0, [("Rigidbody2D", []), ("CircleCollider2D", [])]))
+    let g = Game.new(k, Rules {})
+    let tile = k.make("Tile")
+    k.set(mut tile, "collider_type", .Pick(2))
+    g.flat.tiles.insert("Assets/Stone.tile", tile)
+    g.begin(s)
+    let map = GameObject { id }
+    assert g.world_to_cell(math.DVec3 { x: 2.0, y: 4.0, z: 0.0 }, map) == Cell { x: 0, y: 4 }
+    assert g.cell_to_world(Cell { x: -1, y: 0 }, map) == math.DVec3 { x: 0.0, y: 0.5, z: 0.0 }
+    for x in -2i64..3 { g.set_tile(Cell { x, y: 0 }, Tile { path: "Assets/Stone.tile" }, map) }
+    g.set_tile(Cell { x: 2, y: 0 }, Tile {}, map)
+    assert g.has_tile(Cell { x: 1, y: 0 }, map) && !g.has_tile(Cell { x: 2, y: 0 }, map) && g.get_tile(Cell { x: 0, y: 0 }, map).path == "Assets/Stone.tile"
+    for _ in 0..150 { g.frame(0.02) { _, _ => () } }
+    assert k.texts(g.scene.copy_of(id).parts[1], "cells") == ["0 -2: 1*4"]
+    // The ball lies on the new ground.
+    assert std.f64.abs(g.scene.position(ball).y - 1.5) < 0.01
+}

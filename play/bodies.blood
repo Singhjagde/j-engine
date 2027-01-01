@@ -65,7 +65,7 @@ fn Game.take_in(mut g: Game, ids: Vec<u64>) {
         let deep = if old is .Some(o) { o.on != now.on || o.parent != now.parent || o.scale != now.scale || o.owner != now.owner || o.parts.any({ p => p.kind == g.ids.rigid }) != now.parts.any({ p => p.kind == g.ids.rigid }) } else { false }
         let list: Vec<u64> = if deep { g.scene.family(id) } else { [id] }
         for k in list {
-            if g.seen.get_cloned(k) is .Some(o) { again.insert(o.owner, true) }
+            if g.seen.get_view(k) is .Some(o) { again.insert(o.owner, true) }
             let new = g.seen_now(k)
             again.insert(new.owner, true)
             g.seen.insert(k, new)
@@ -197,6 +197,8 @@ pub fn Game.sync(mut g: Game, every: f64 = 0.0) {
     if g.due.is_empty() && g.due_moved.is_empty() { return }
     let (touched, moved) = (std.mem.take(mut g.due), std.mem.take(mut g.due_moved))
     g.take_in(touched)
+    g.take_in_flat(touched)
+    g.sync_flat(moved, every)
     let done: Map<u64, bool> = Map.new()
     let again: Vec<u64> = []
     for id in moved {
@@ -288,7 +290,7 @@ fn Game.restore(mut g: Game) {
 }
 
 /// The object that hears about what the shape touches: the one with the body.
-priv fn Game.owner_of_shape(g: Game, shape: u64) -> u64 { let id = g.world.shapes[shape].id >> 8; if g.seen.get_cloned(id) is .Some(s) { s.owner } else { id } }
+priv fn Game.owner_of_shape(g: Game, shape: u64) -> u64 { let id = g.world.shapes[shape].id >> 8; if g.seen.get_view(id) is .Some(s) { s.owner } else { id } }
 
 priv fn Game.meeting_of(g: Game, e: physics.Event) -> Meeting {
     let m = Meeting { what: e.what, one: g.owner_of_shape(e.one), two: g.owner_of_shape(e.two), trigger: e.trigger, one_part: g.world.shapes[e.one].id >> 8, two_part: g.world.shapes[e.two].id >> 8 }

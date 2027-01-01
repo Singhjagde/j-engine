@@ -1,0 +1,180 @@
+/// Where two shapes touch, or how far apart they are.
+namespace physics2d
+
+/// A place where two shapes touch, in the middle between their surfaces. `gap` is below zero when they
+/// are inside each other.
+@derive(Copy, Eq) pub struct Place { at: math.DVec2 = math.DVec2.ZERO, gap: f64 = 0.0 }
+
+/// Up to two places where two shapes touch. `normal` points from the first to the second.
+@derive(Copy, Eq) pub struct Touching { normal: math.DVec2, count: u64, places: [Place; 2] }
+
+fn Touching.flipped(t: Touching) -> Touching { Touching { normal: t.normal.neg(), ..t } }
+priv fn single(normal: math.DVec2, on_a: math.DVec2, on_b: math.DVec2, gap: f64) -> Touching { Touching { normal, count: 1, places: [Place { at: on_a.add(on_b).scale(0.5), gap }, Place {}] } }
+
+/// Finds where two shapes touch, or soon will when they are less than `margin` apart.
+pub fn touch(a: Core, b: Core, margin: f64) -> Option<Touching> {
+    if a.points.len() == 0 || b.points.len() == 0 { return .None }
+    if b.points.len() == 1 { return if a.points.len() == 1 { circles(a, b, margin) } else { around_point(a, b.points[0], b.radius, margin) } }
+    if a.points.len() == 1 { return if around_point(b, a.points[0], a.radius, margin) is .Some(t) { .Some(t.flipped()) } else { .None } }
+    sides(a, b, margin)
+}
+
+priv fn circles(a: Core, b: Core, margin: f64) -> Option<Touching> {
+    let way = b.points[0].sub(a.points[0])
+    let far = way.length()
+    let gap = far - a.radius - b.radius
+    if gap > margin { return .None }
+    let n = if far > 1.0e-12 { way.scale(1.0 / far) } else { v(0.0, 1.0) }
+    .Some(single(n, a.points[0].add(n.scale(a.radius)), b.points[0].sub(n.scale(b.radius)), gap))
+}
+
+/// The nearest point of a line between two points, and how far along it is from 0 to 1.
+fn nearest(p: math.DVec2, a: math.DVec2, b: math.DVec2) -> (math.DVec2, f64) {
+    let d = b.sub(a)
+    let all = d.length_sq()
+    let t = if all > 1.0e-18 { std.f64.clamp(p.sub(a).dot(d) / all, 0.0, 1.0) } else { 0.0 }
+    (a.add(d.scale(t)), t)
+}
+
+/// A rod or a polygon against a circle.
+priv fn around_point(a: Core, p: math.DVec2, radius: f64, margin: f64) -> Option<Touching> {
+    let n = a.points.len()
+    let deepest = -1.0e300
+    for i in 0..n { deepest = std.f64.max(deepest, a.normals[i].dot(p.sub(a.points[i]))) }
+    if deepest > a.radius + radius + margin { return .None }
+    if deepest <= 1.0e-9 && n > 2 {
+        // Its middle is inside: out through the nearest side that is there.
+        let (best, far) = (n, -1.0e300f64)
+        for i in 0..n { if !a.open[i] { continue }; let d = a.normals[i].dot(p.sub(a.points[i])); if d > far { far = d; best = i } }
+        if best == n { return .None }
+        let way = a.normals[best]
+        return .Some(single(way, p.sub(way.scale(far - a.radius)), p.sub(way.scale(radius)), far - a.radius - radius))
+    }
+    let (best, near, at, along) = (0u64, 1.0e300f64, math.DVec2.ZERO, 0.0f64)
+    for i in 0..(if n == 2 { 1u64 } else { n }) { let (q, t) = nearest(p, a.points[i], a.points[(i + 1) % n]); let d = q.distance_sq(p); if d < near { near = d; best = i; at = q; along = t } }
+    let far = std.f64.sqrt(near)
+    let gap = far - a.radius - radius
+    if gap > margin { return .None }
+    let way = if far > 1.0e-9 { p.sub(at).scale(1.0 / far) } else { a.normals[best] }
+    if !a.whole { if along > 0.0 && along < 1.0 { if !a.open[best] { return .None } } else if !a.admits(if along == 0.0 { best } else { (best + 1) % n }, way) { return .None } }
+    .Some(single(way, at.add(way.scale(a.radius)), p.sub(way.scale(radius)), gap))
+}
+
+/// The side of `a` that is furthest away from `b`, and how far. `None` when they are more than `most` apart.
+priv fn best_side(a: Core, b: Core, most: f64) -> Option<(u64, f64)> {
+    let (best, far) = (a.points.len(), -1.0e300f64)
+    for i in 0..a.points.len() {
+        let n = a.normals[i]
+        let k = b.support(n.neg())
+        let d = n.dot(b.points[k].sub(a.points[i]))
+        if d > most { return .None }
+        if d > far && a.open[i] && b.admits(k, n.neg()) { far = d; best = i }
+    }
+    .Some((best, far))
+}
+
+/// Two rods or polygons.
+priv fn sides(a: Core, b: Core, margin: f64) -> Option<Touching> {
+    let skin = a.radius + b.radius
+    let .Some(x) = best_side(a, b, margin + skin) else { return .None }
+    let .Some(y) = best_side(b, a, margin + skin) else { return .None }
+    if x.0 == a.points.len() && y.0 == b.points.len() { return .None }
+    // The first one wins when both are about the same, so that it does not change back and forth.
+    if y.1 > x.1 + 0.000_5 || x.0 == a.points.len() { if against(b, y.0, y.1, a, margin) is .Some(t) { .Some(t.flipped()) } else { .None } } else { against(a, x.0, x.1, b, margin) }
+}
+
+/// Puts the side of `b` that looks at side `i` of `a` between the ends of that side.
+priv fn against(a: Core, i: u64, far: f64, b: Core, margin: f64) -> Option<Touching> {
+    let n = a.normals[i]
+    let (p, q) = (a.points[i], a.points[(i + 1) % a.points.len()])
+    let (other, least) = (0u64, 1.0e300f64)
+    for k in 0..b.normals.len() { let d = b.normals[k].dot(n); if d < least { least = d; other = k } }
+    let (r, s) = (b.points[other], b.points[(other + 1) % b.points.len()])
+    let skin = a.radius + b.radius
+    if far > 0.000_5 {
+        // Apart, two corners may be what is nearest.
+        let (on_a, on_b, t, u) = nearest_sides(p, q, r, s)
+        if (t == 0.0 || t == 1.0) && (u == 0.0 || u == 1.0) {
+            let way = on_b.sub(on_a)
+            let long = way.length()
+            if long - skin > margin { return .None }
+            let m = if long > 1.0e-9 { way.scale(1.0 / long) } else { n }
+            if !a.admits(if t == 0.0 { i } else { (i + 1) % a.points.len() }, m) || !b.admits(if u == 0.0 { other } else { (other + 1) % b.points.len() }, m.neg()) { return .None }
+            return .Some(single(m, on_a.add(m.scale(a.radius)), on_b.sub(m.scale(b.radius)), long - skin))
+        }
+    }
+    // Cut the other side to what lies over this one.
+    let along = q.sub(p)
+    let long = along.length()
+    let way = along.scale(1.0 / std.f64.max(long, 1.0e-12))
+    let (from, to) = (r, s)
+    let (c, d) = (way.dot(r.sub(p)), way.dot(s.sub(p)))
+    if std.f64.max(c, d) < 0.0 || std.f64.min(c, d) > long { return .None }
+    if std.f64.abs(d - c) > 1.0e-12 {
+        if c < 0.0 || c > long { from = between(r, s, (std.f64.clamp(c, 0.0, long) - c) / (d - c)) }
+        if d < 0.0 || d > long { to = between(r, s, (std.f64.clamp(d, 0.0, long) - c) / (d - c)) }
+    }
+    let out = Touching { normal: n, count: 0, places: [Place {}, Place {}] }
+    for x in [from, to] {
+        let deep = n.dot(x.sub(p))
+        let gap = deep - skin
+        if gap > margin || out.count == 1 && from == to { continue }
+        out.places[out.count] = Place { at: x.sub(n.scale(deep * 0.5 + (b.radius - a.radius) * 0.5)), gap }
+        out.count += 1
+    }
+    if out.count == 0 { .None } else { .Some(out) }
+}
+
+priv fn between(a: math.DVec2, b: math.DVec2, t: f64) -> math.DVec2 { a.add(b.sub(a).scale(std.f64.clamp(t, 0.0, 1.0))) }
+
+/// The nearest points of two lines, and how far along they are.
+priv fn nearest_sides(p: math.DVec2, q: math.DVec2, r: math.DVec2, s: math.DVec2) -> (math.DVec2, math.DVec2, f64, f64) {
+    let (best, out) = (1.0e300f64, (p, r, 0.0f64, 0.0f64))
+    let (x, t) = nearest(r, p, q)
+    let d = x.distance_sq(r)
+    if d < best { best = d; out = (x, r, t, 0.0) }
+    let (y, u) = nearest(s, p, q)
+    d = y.distance_sq(s)
+    if d < best { best = d; out = (y, s, u, 1.0) }
+    let (z, w) = nearest(p, r, s)
+    d = z.distance_sq(p)
+    if d < best { best = d; out = (p, z, 0.0, w) }
+    let (k, m) = nearest(q, r, s)
+    d = k.distance_sq(q)
+    if d < best { out = (q, k, 1.0, m) }
+    out
+}
+
+/// How far apart two shapes are, the way from the first to the second, and the nearest point of the
+/// first. Below zero they are inside each other. It knows nothing of the rest of an outline.
+pub fn apart(a: Core, b: Core) -> (f64, math.DVec2, math.DVec2) {
+    let skin = a.radius + b.radius
+    let (far, way) = (-1.0e300f64, v(0.0, 1.0))
+    for i in 0..a.normals.len() { let n = a.normals[i]; let d = n.dot(b.points[b.support(n.neg())].sub(a.points[i])); if d > far { far = d; way = n } }
+    for i in 0..b.normals.len() { let n = b.normals[i]; let d = n.dot(a.points[a.support(n.neg())].sub(b.points[i])); if d > far { far = d; way = n.neg() } }
+    if far <= 0.0 && a.normals.len() + b.normals.len() > 0 { return (far - skin, way, a.points[a.support(way)].add(way.scale(a.radius))) }
+    let (best, on_a, on_b) = (1.0e300f64, a.points[0], b.points[0])
+    for p in b.points { for i in 0..a.points.len() { let (q, _) = nearest(p, a.points[i], a.points[(i + 1) % a.points.len()]); let d = q.distance_sq(p); if d < best { best = d; on_a = q; on_b = p } } }
+    for p in a.points { for i in 0..b.points.len() { let (q, _) = nearest(p, b.points[i], b.points[(i + 1) % b.points.len()]); let d = q.distance_sq(p); if d < best { best = d; on_a = p; on_b = q } } }
+    let long = std.f64.sqrt(best)
+    if long > 1.0e-12 { way = on_b.sub(on_a).scale(1.0 / long) }
+    (long - skin, way, on_a.add(way.scale(a.radius)))
+}
+
+/// Moves `b` along `way`, whose length is 1, until it touches `a`. Returns how far it gets, and the
+/// way that the surface of `a` points to there. What touches from the start counts only when it goes deeper.
+pub fn sweep(a: Core, b: Core, way: math.DVec2, far: f64) -> Option<(f64, math.DVec2, math.DVec2)> {
+    let (at, moved) = (0.0f64, b.clone())
+    for _ in 0..40 {
+        let (gap, n, p) = apart(a, moved)
+        let nearer = -way.dot(n)
+        if gap <= 0.000_01 { return if nearer > 0.0 || gap < -0.01 { .Some((at, n, p)) } else { .None } }
+        if nearer <= 1.0e-9 { return .None }
+        // Nothing is nearer than the gap, whatever the two look like.
+        let step = gap / nearer
+        at += step
+        if at > far { return .None }
+        for i in 0..b.points.len() { moved.points[i] = b.points[i].add(way.scale(at)) }
+    }
+    .None
+}

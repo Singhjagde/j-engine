@@ -1,0 +1,340 @@
+/// 2D lights, their shadows, and the masks of sprites.
+///
+/// Before the scene, all lights of a sorting layer are drawn as the camera sees them into a picture,
+/// and every sprite of that layer takes its light from there. For shadows each light has a row that
+/// tells in 2048 directions how far its light gets. It is worked out here, from the walls in the scene.
+namespace render
+
+/// `Global` shines everywhere the same, `Spot` from a point, `Free` from a shape and `Sprite` like a picture.
+@derive(Copy, Eq, Show) pub enum Beam { Global, Spot, Free, Sprite }
+
+@derive(Copy, Eq)
+pub struct FlatLight {
+    beam: Beam = .Spot
+    /// Where it stands and how it is turned. It shines along y. A sprite is as large as this makes a square of one meter.
+    matrix: math.Mat4 = math.Mat4.IDENTITY
+    color: gfx.Color = gfx.Color { r: 1.0, g: 1.0, b: 1.0, a: 1.0 }
+    strength: f32 = 1.0
+    /// For a spot: the light is full inside of the inner radius and angle, and ends at the outer ones. Angles are in degrees.
+    inner: f32 = 0.0
+    outer: f32 = 1.0
+    inner_angle: f32 = 360.0
+    outer_angle: f32 = 360.0
+    /// How quickly it gets weaker, from 0 to 1.
+    falloff: f32 = 0.5
+    /// The sorting layers that it shines on, one bit for each.
+    layers: u32 = 0xffffffff
+    /// Lights with a higher number come later. With `over`, they cover what was there instead of adding to it.
+    order: i32 = 0
+    over: bool = false
+    /// The mesh of a shape, with the strength in the first number of `uvs`.
+    shape: u64 = 0
+    /// The picture of a sprite, and the part of it that shows.
+    picture: u64 = 0
+    cut: math.Vec4 = WHOLE
+    /// How dark its shadows are, and how soft their edges get, both from 0 to 1.
+    dark: f32 = 0.0
+    soft: f32 = 0.0
+    id: u64 = 0
+}
+
+/// One side of something that throws shadows in the light of 2D lights. Its inside is on the left on the way from `a` to `b`.
+@derive(Copy, Eq) pub struct Wall {
+    a: math.Vec2
+    b: math.Vec2
+    /// The sorting layers on which its shadow falls.
+    layers: u32 = 0xffffffff
+    /// Its shadow falls on itself too.
+    on_itself: bool = false
+    id: u64 = 0
+}
+
+/// Where sprites that look for masks show: a part of a picture on a square of one meter. What is more
+/// see-through than `from` does not count.
+@derive(Copy, Eq) pub struct Stencil { matrix: math.Mat4, picture: u64 = 0, cut: math.Vec4 = WHOLE, from: f32 = 0.2, id: u64 = 0 }
+
+/// The lights that one picture of light is made of, each with its row or -1.
+@derive(Eq) struct Set { lights: Vec<(u64, i32)> = [] }
+
+/// Which sorting layer reads which picture of light, and how far every light gets in each direction.
+@derive(Eq)
+pub struct Plan {
+    sets: Vec<Set> = []
+    /// For each of 32 sorting layers the number of its picture, from 1. 0 stands for no lights at all.
+    of_layer: Vec<u32> = []
+    bytes: Vec<u8> = []
+    rows: u32 = 0
+    /// A new number with every change.
+    stamp: u64 = 0
+}
+impl std.Default for Plan { fn default() -> Plan { Plan {} } }
+
+/// How many directions a row has, how many rows there are at most, and how many pictures of light.
+pub const AROUND: u32 = 2048
+priv const MOST_ROWS: u32 = 128
+const MOST_SETS: u64 = 8
+
+/// Works out what shines on each of the first `layers` sorting layers.
+pub fn plan_flats(lights: Vec<FlatLight>, walls: Vec<Wall>, layers: u32, stamp: u64) -> Plan {
+    let p = Plan { stamp }
+    if !lights.any({ l => l.strength > 0.0 || l.beam == .Global }) { return p }
+    // The directions are the same for every light.
+    let ways: Vec<math.Vec2> = []
+    if walls.len() > 0 && lights.any({ l => l.dark > 0.0 }) { for i in 0..AROUND { let (s, c) = std.f32.sin_cos(((i.to_f32() + 0.5) / AROUND.to_f32() - 0.5) * std.f32.TAU); ways.push(math.Vec2 { x: c, y: s }) } }
+    let in_order = [i for i in 0..lights.len()]
+    in_order.sort_by_key({ i => lights[i].order })
+    // What was worked out already: the lights and walls of a layer, and the walls of a row.
+    let known: Vec<(Vec<u64>, Vec<u64>)> = []
+    let known_rows: Vec<(u64, Vec<u64>, i32)> = []
+    for layer in 0..32u32 {
+        if layer >= layers { p.of_layer.push(p.of_layer[0]); continue }
+        let bit = 1u32 << layer
+        let shine = [i for i in in_order if lights[i].layers & bit != 0 && lights[i].strength > 0.0]
+        let near = [i for i in 0..walls.len() if walls[i].layers & bit != 0]
+        if known.find_index({ x => x.0 == shine && x.1 == near }) is .Some(i) { p.of_layer.push(i.to_u32() + 1); continue }
+        if p.sets.len() >= MOST_SETS { p.of_layer.push(MOST_SETS.to_u32()); continue }
+        let set = Set {}
+        for i in shine {
+            let l = lights[i]
+            let row: i32 = -1
+            if l.dark > 0.0 && (l.beam == .Spot || l.beam == .Free) && near.len() > 0 {
+                let middle = math.Vec2 { x: l.matrix.w_axis.x, y: l.matrix.w_axis.y }
+                let close = [n for n in near if walls[n].reaches(middle, l.outer)]
+                if close.len() > 0 {
+                    if known_rows.find({ x => x.0 == i && x.1 == close }) is .Some(x) { row = x.2 } else if p.rows < MOST_ROWS {
+                        row = p.rows.to_i32()
+                        p.rows += 1
+                        cast(mut p.bytes, ways, middle, l.outer, walls, close)
+                        known_rows.push((i, close, row))
+                    }
+                }
+            }
+            set.lights.push((i, row))
+        }
+        p.sets.push(set)
+        known.push((shine, near))
+        p.of_layer.push(p.sets.len().to_u32())
+    }
+    p
+}
+
+priv fn Wall.reaches(w: Wall, p: math.Vec2, far: f32) -> bool {
+    let (u, m) = (w.b.sub(w.a), p.sub(w.a))
+    let t = std.f32.clamp(m.dot(u) / std.f32.max(u.length_sq(), 0.000000001), 0.0, 1.0)
+    m.sub(u.scale(t)).length_sq() < far * far
+}
+
+/// Adds the row of one light: how far it gets in each direction, in 24 bits.
+priv fn cast(mut out: Vec<u8>, ways: Vec<math.Vec2>, middle: math.Vec2, far: f32, walls: Vec<Wall>, close: Vec<u64>) {
+    let row: Vec<f32> = [1.0f32 for _ in 0..ways.len()]
+    let n = ways.len().to_f32()
+    for i in close {
+        let w = walls[i]
+        let (a, b) = (w.a.sub(middle), w.b.sub(middle))
+        let e = b.sub(a)
+        let side = a.x * b.y - a.y * b.x
+        // The far sides of a shape throw its shadow, so that it stays bright itself.
+        if side == 0.0 || side < 0.0 && !w.on_itself { continue }
+        let (from, to) = (std.f32.atan2(a.y, a.x), std.f32.atan2(b.y, b.x))
+        let wide = to - from
+        if wide > std.f32.PI { wide -= std.f32.TAU } else if wide < -std.f32.PI { wide += std.f32.TAU }
+        let start = if wide < 0.0 { to } else { from }
+        let first = std.f32.ceil((start / std.f32.TAU + 0.5) * n - 0.5).to_i64()
+        let last = std.f32.floor(((start + std.f32.abs(wide)) / std.f32.TAU + 0.5) * n - 0.5).to_i64()
+        for k in first..last + 1 {
+            let at = ((k % AROUND.to_i64() + AROUND.to_i64()) % AROUND.to_i64()).to_u64()
+            let d = ways[at]
+            let under = d.x * e.y - d.y * e.x
+            if std.f32.abs(under) < 0.000000001 { continue }
+            let t = side / under / far
+            if t > 0.0 && t < row[at] { row[at] = t }
+        }
+    }
+    for x in row { let v = (x * 16_777_215.0).to_u32(); out.push((v >> 16).to_u8()); out.push(((v >> 8) & 255).to_u8()); out.push((v & 255).to_u8()); out.push(255) }
+}
+
+/// The mesh of a shape that shines: full inside, and weaker and weaker to the edge `falloff` meters
+/// further out. The points go around it in either direction.
+pub fn light_shape(points: Vec<math.Vec2>, falloff: f32) -> Shape {
+    let s = Shape {}
+    let around = points.clone()
+    if area_of(around) < 0.0 { around.reverse() }
+    let n = around.len()
+    if n < 3 { return s }
+    for p in around { let _ = s.add_light(p, 1.0) }
+    for c in triangles_of(around) { s.corners.push(c) }
+    if falloff > 0.0 {
+        for i in 0..n {
+            let (a, b) = (around[i], around[(i + 1) % n])
+            let way = b.sub(a).normalize_or_zero()
+            let out = math.Vec2 { x: way.y, y: -way.x }.scale(falloff)
+            // A strip along the side, and a part of a disc around its corner.
+            let (p, q) = (s.add_light(a.add(out), 0.0), s.add_light(b.add(out), 0.0))
+            for c in [i.to_u32(), q, p, i.to_u32(), ((i + 1) % n).to_u32(), q] { s.corners.push(c) }
+            let next = around[(i + 2) % n].sub(b).normalize_or_zero()
+            if way.x * next.y - way.y * next.x <= 0.0 { continue }
+            let (from, to) = (std.f32.atan2(out.y, out.x), std.f32.atan2(-next.x, next.y))
+            let turn = if to < from { to - from + std.f32.TAU } else { to - from }
+            let steps = std.num.max((turn / 0.3).to_u32(), 1)
+            let last = q
+            for k in 1..steps + 1 {
+                let (y, x) = std.f32.sin_cos(from + turn * k.to_f32() / steps.to_f32())
+                let here = s.add_light(b.add(math.Vec2 { x, y }.scale(falloff)), 0.0)
+                for c in [((i + 1) % n).to_u32(), here, last] { s.corners.push(c) }
+                last = here
+            }
+        }
+    }
+    s.finish()
+    s
+}
+
+priv fn Shape.add_light(mut s: Shape, p: math.Vec2, strength: f32) -> u32 { s.add_point(math.Vec3 { x: p.x, y: p.y, z: 0.0 }, math.Vec3 { x: 0.0, y: 0.0, z: -1.0 }, strength, 0.0) }
+
+/// Twice the size of what is inside the points, below zero when they go around clockwise.
+pub fn area_of(p: Vec<math.Vec2>) -> f32 { let sum: f32 = 0.0; for i in 0..p.len() { let (a, b) = (p[i], p[(i + 1) % p.len()]); sum += a.x * b.y - a.y * b.x }; sum }
+
+/// Above zero when the way from `a` to `b` and on to `c` turns to the left.
+priv fn cross(a: math.Vec2, b: math.Vec2, c: math.Vec2) -> f32 { (b.x - a.x) * (c.y - a.y) - (b.y - a.y) * (c.x - a.x) }
+
+/// Cuts a shape without holes into triangles. Its points go around counterclockwise.
+pub fn triangles_of(p: Vec<math.Vec2>) -> Vec<u32> {
+    let out: Vec<u32> = []
+    let left = [i for i in 0..p.len()]
+    while left.len() > 2 {
+        let n = left.len()
+        // An ear: a corner that turns outward, with no other point inside. A broken shape has none at the end, and any corner does.
+        let best = for i in 0..n {
+            let (a, b, c) = (p[left[(i + n - 1) % n]], p[left[i]], p[left[(i + 1) % n]])
+            if cross(a, b, c) <= 0.0 { continue }
+            let free = for k in left { let q = p[k]; if q == a || q == b || q == c { continue }; if cross(a, b, q) >= 0.0 && cross(b, c, q) >= 0.0 && cross(c, a, q) >= 0.0 { break false } } else { true }
+            if free { break i }
+        } else { 0 }
+        // Clockwise, as the front of a mesh that is seen from behind z.
+        for k in [left[(best + n - 1) % n], left[(best + 1) % n], left[best]] { out.push(k.to_u32()) }
+        let _ = left.try_remove(best)
+    }
+    out
+}
+
+/// The pictures of light and masks that one view reads.
+@derive(std.Default)
+struct Glimmer {
+    texture: gfx.Texture = gfx.Texture {}
+    width: u32 = 0
+    height: u32 = 0
+    layers: u32 = 0
+    view: gfx.Buffer = gfx.Buffer {}
+    rows: gfx.Texture = gfx.Texture {}
+    rows_high: u32 = 0
+    stamp: u64 = 0
+    ones: Room = Room {}
+    /// One for every picture that a light or a mask has.
+    groups: Map<u64, gfx.Group> = Map.new()
+    /// How often the renderer had freed pictures when they were made.
+    trims: u64 = 0
+}
+fn Glimmer.free(mut s: Glimmer, mut g: gfx.Gpu) {
+    for t in [s.texture, s.rows] { if t.id != 0 { g.free_texture(t) } }
+    for b in [s.view, s.ones.buffer] { if b.id != 0 { g.free_buffer(b) } }
+    for x in s.groups.values_view() { g.free_group(x) }
+}
+
+/// Makes the picture as large as the view when the scene has lights or masks for sprites. Returns
+/// whether they are new.
+fn Glimmer.fit(mut s: Glimmer, mut g: gfx.Gpu, width: u32, height: u32, w: World) -> bool {
+    let used = w.masks.len() > 0 || w.plan.sets.len() > 0
+    let (wide, high, layers) = if used { (width, height, std.num.max(w.plan.sets.len().to_u32() + 1, 2)) } else { (1u32, 1u32, 2u32) }
+    if s.texture.id != 0 && s.width == wide && s.height == high && s.layers >= layers { return false }
+    // A view that was lit keeps its pictures, so that they are not made again and again.
+    if s.texture.id != 0 && !used { return false }
+    if s.texture.id != 0 { g.free_texture(s.texture) }
+    s.width = wide
+    s.height = high
+    s.layers = layers
+    s.texture = g.texture(gfx.TextureInfo { width: wide, height: high, layers, format: .Rgba16Float, target: true })
+    true
+}
+
+priv const FLAT: u32 = 0xb00
+
+fn Renderer.flat_pipeline(r: Renderer, what: u32) -> gfx.PipelineInfo {
+    gfx.PipelineInfo { shader: r.flat_shader, fragment: if what == 2 { "fs_mask" } else { "fs" }, layouts: [r.flat_layout], buffers: mesh_buffers(), cull: .None, color: .Rgba16Float, blend: if what == 0 { .Add } else if what == 1 { .Over } else { .Opaque } }
+}
+
+/// Draws the light of every sorting layer, and the masks.
+fn Renderer.draw_flats(mut r: Renderer, mut g: gfx.Gpu, mut s: Glimmer, see: math.Mat4, w: World) {
+    if w.masks.is_empty() && w.plan.sets.is_empty() { return }
+    if s.view.id == 0 { s.view = g.buffer(.Uniform, 64) }
+    let at = g.start()
+    put_matrix(mut g, see)
+    g.write_since(s.view, 0, at)
+    let high = std.num.max(w.plan.rows, 1)
+    if s.trims != r.trims || s.rows_high < high {
+        for x in s.groups.values_view() { g.free_group(x) }
+        s.groups.clear()
+        s.trims = r.trims
+    }
+    if s.rows_high < high {
+        if s.rows.id != 0 { g.free_texture(s.rows) }
+        s.rows_high = std.num.max(high, std.num.min(s.rows_high * 2, MOST_ROWS))
+        s.rows = g.texture(gfx.TextureInfo { width: AROUND, height: s.rows_high, format: .Rgba8 })
+        s.stamp = 0
+    }
+    if w.plan.rows > 0 && s.stamp != w.plan.stamp { g.paint(s.rows, 0, 0, AROUND, w.plan.rows, w.plan.bytes); s.stamp = w.plan.stamp }
+
+    // First the masks, then the lights of each set.
+    let from = g.start()
+    let n: u32 = 0
+    let none: [f32; 4] = [0.0, 0.0, 0.0, 0.0]
+    for m in w.masks { put_one(mut g, m.matrix, math.Vec3.ONE, 3.0, [m.from, 0.0, 0.0, 0.0], m.cut); n += 1 }
+    for set in w.plan.sets { for (i, row) in set.lights {
+        let l = w.flats[i]
+        let c = light_of(l.color).scale(l.strength)
+        let shade = math.Vec4 { x: row.to_f32(), y: l.dark, z: l.soft, w: l.outer }
+        match l.beam {
+            .Global => put_one(mut g, l.matrix, c, 0.0, none)
+            .Spot => put_one(mut g, l.matrix.mul(math.Mat4.from_scale(math.Vec3 { x: l.outer * 2.0, y: l.outer * 2.0, z: 1.0 })), c, 0.0, [std.f32.min(l.inner / std.f32.max(l.outer, 0.0001), 1.0), std.f32.min(l.inner_angle, l.outer_angle) * 0.008_726_646, l.outer_angle * 0.008_726_646, l.falloff], shade)
+            .Free => put_one(mut g, l.matrix, c, 1.0, [0.0, 0.0, 0.0, l.falloff], shade)
+            .Sprite => put_one(mut g, l.matrix, c, 2.0, none, l.cut)
+        }
+        n += 1
+    } }
+    s.ones.fit(mut g, n * ONE_BYTES)
+    if n > 0 { g.write_since(s.ones.buffer, 0, from) }
+
+    let quad = r.quad_shape
+    let now: u32 = 0
+    for k in 0..w.plan.sets.len() + 1 {
+        let back = gfx.Color { r: 0.0, g: 0.0, b: 0.0, a: 0.0 }
+        if k > 0 { for (i, _) in w.plan.sets[k - 1].lights { let l = w.flats[i]; if l.beam == .Global { let c = light_of(l.color).scale(l.strength); back = gfx.Color { r: back.r + c.x, g: back.g + c.y, b: back.b + c.z, a: 1.0 } } } }
+        g.begin(gfx.Pass { color: .Some(gfx.Target { texture: s.texture, layer: k.to_u32(), clear: .Some(back) }) })
+        if k == 0 {
+            for m in w.masks { r.draw_flat(mut g, mut s, 2, quad, m.picture, now); now += 1 }
+        } else {
+            for (i, _) in w.plan.sets[k - 1].lights {
+                let l = w.flats[i]
+                if l.beam != .Global { r.draw_flat(mut g, mut s, if l.over { 1 } else { 0 }, if l.beam == .Free { l.shape } else { quad }, if l.beam == .Sprite { l.picture } else { 0 }, now) }
+                now += 1
+            }
+        }
+        g.end()
+    }
+}
+
+priv fn Renderer.draw_flat(mut r: Renderer, mut g: gfx.Gpu, mut s: Glimmer, what: u32, shape: u64, picture: u64, one: u32) {
+    let h = r.shapes[shape]
+    if h.shape.corners.is_empty() { return }
+    let group = match s.groups.get_cloned(picture) {
+        .Some(x) => x
+        .None => { let x = g.group(r.flat_layout, [.Buffer { buffer: s.view, at: 0, size: 64 }, .Texture(r.pictures[picture].texture), .Sampler(r.clamps), .Texture(s.rows)]); s.groups.insert(picture, x); x }
+    }
+    let p = r.pipeline(mut g, FLAT | what)
+    g.use_pipeline(p)
+    g.use_group(0, group)
+    g.use_vertices(0, r.shapes[shape].points, 0)
+    g.use_vertices(1, s.ones.buffer, one * ONE_BYTES)
+    g.use_indices(r.shapes[shape].corners, 0)
+    g.draw_indexed(r.shapes[shape].shape.corners.len().to_u32(), 1, 0, 0, 0)
+    r.drawn.calls += 1
+}

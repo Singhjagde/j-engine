@@ -70,7 +70,7 @@ pub fn Doc.reveal(mut d: Doc, id: u64) { let at = d.scene.parent(id); while at !
 /// Forgets what was chosen and is gone.
 fn Doc.mend(mut d: Doc) { d.chosen = [id for id in d.chosen if d.scene.has(id)] }
 
-fn blank(k: scene.Kinds) -> Doc { Doc { scene: scene.Scene.start(k) } }
+fn blank(k: scene.Kinds, flat: bool = false) -> Doc { Doc { scene: first_scene(k, if flat { .Scene2D } else { .Scene3D }) } }
 
 /// Chooses objects of the scene. Files that were chosen are let go, because the Inspector shows one kind
 /// of thing at a time.
@@ -219,7 +219,7 @@ fn App.go_on(mut a: App, then: Then) needs { Desk } {
     a.then = .Nothing
     match then {
         .Nothing => {}
-        .NewScene => { a.set_doc(blank(a.kinds)); a.log.add(.Message, "New scene") }
+        .NewScene => { a.set_doc(blank(a.kinds, is_flat(a.work.project))); a.log.add(.Message, "New scene") }
         .OpenScene(path) => a.load_scene(path)
         .CloseProject => a.close_project()
         .NewProject => { a.close_project(); a.start_new_project() }

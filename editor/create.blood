@@ -2,13 +2,32 @@
 namespace editor
 
 @derive(Copy, Eq, Show)
-pub enum New { Empty, EmptyChild, Cube, Sphere, Capsule, Cylinder, Plane, Quad, Sprite, LineShape, Sun, Point, Spot, Camera }
+pub enum New {
+    Empty, EmptyChild, Cube, Sphere, Capsule, Cylinder, Plane, Quad, Sprite, LineShape, Sun, Point, Spot, Camera
+    Circle, Rod, Triangle, FlatHexagon, TallHexagon, Diamond, Sliced, StandingSprite, FallingSprite
+    Tiles, HexTiles, DiamondTiles, Mask, RetroCamera, GlobalLight, SpotLight, ShapeLight, SpriteLight
+}
+
+/// The groups of 2D objects, as the menu shows them. The ones without a name stand directly in it.
+pub fn flat_objects() -> Vec<(str, Vec<New>)> {
+    [
+        ("Sprites", [.Sprite, .Circle, .Rod, .Diamond, .FlatHexagon, .TallHexagon, .Triangle, .Sliced]), ("Physics", [.StandingSprite, .FallingSprite]), ("Tilemap", [.Tiles, .HexTiles, .DiamondTiles])
+        ("", [.Mask, .RetroCamera])
+    ]
+}
 
 pub fn New.title(n: New) -> str {
-    match n { .Empty => "Create Empty", .EmptyChild => "Create Empty Child", .Sun => "Directional Light", .Point => "Point Light", .Spot => "Spotlight", .Cube => "Cube", .Sphere => "Sphere", .Capsule => "Capsule", .Cylinder => "Cylinder", .Plane => "Plane", .Quad => "Quad", .Sprite => "Square", .LineShape => "Line", .Camera => "Camera" }
+    match n { .Empty => "Create Empty", .EmptyChild => "Create Empty Child", .Sun => "Directional Light", .Point => "Point Light", .Spot => "Spotlight", .Cube => "Cube", .Sphere => "Sphere", .Capsule => "Capsule", .Cylinder => "Cylinder", .Plane => "Plane", .Quad => "Quad", .Sprite => "Square", .LineShape => "Line", .Camera => "Camera"
+        .Circle => "Circle", .Rod => "Capsule Sprite", .Triangle => "Triangle", .FlatHexagon => "Hexagon Flat-Top", .TallHexagon => "Hexagon Pointed-Top", .Diamond => "Isometric Diamond", .Sliced => "9-Sliced"
+        .StandingSprite => "Static Sprite", .FallingSprite => "Dynamic Sprite", .Tiles => "Rectangular", .HexTiles => "Hexagonal Pointed-Top", .DiamondTiles => "Isometric", .Mask => "Sprite Mask", .RetroCamera => "Pixel Perfect Camera"
+        .GlobalLight => "Global Light 2D", .SpotLight => "Spot Light 2D", .ShapeLight => "Freeform Light 2D", .SpriteLight => "Sprite Light 2D"
+    }
 }
 pub fn New.icon(n: New) -> str {
-    match n { .Empty | .EmptyChild => "object", .Sun => "c-sun", .Point => "c-light", .Spot => "c-spot", .Camera => "c-camera", .Sprite => "c-sprite", .LineShape => "c-line", _ => "c-mesh" }
+    match n { .Empty | .EmptyChild => "object", .Sun => "c-sun", .Point => "c-light", .Spot => "c-spot", .Camera => "c-camera", .Sprite | .Circle | .Rod | .Triangle | .FlatHexagon | .TallHexagon | .Diamond | .Sliced => "c-sprite", .LineShape => "c-line"
+        .StandingSprite => "c-box-2d", .FallingSprite => "c-rigidbody-2d", .Tiles | .HexTiles | .DiamondTiles => "c-tilemap", .Mask => "c-sprite-mask", .RetroCamera => "c-pixel-camera"
+        .GlobalLight | .SpotLight | .ShapeLight | .SpriteLight => "c-light-2d", _ => "c-mesh"
+    }
 }
 
 /// An object as the menu makes it.
@@ -33,21 +52,66 @@ pub fn new_object(k: scene.Kinds, n: New) -> scene.Object {
             o
         }
         .Camera => scene.Object { name: "Camera", parts: [k.make("Camera"), k.make("AudioListener")] }
-        .Sprite => scene.Object { name: "Square", parts: [k.make("SpriteRenderer")] }
         .LineShape => scene.Object { name: "Line", parts: [k.make("LineRenderer")] }
+        .Sprite | .Circle | .Rod | .Triangle | .FlatHexagon | .TallHexagon | .Diamond | .Sliced | .StandingSprite | .FallingSprite => {
+            let shape = match n { .Circle | .FallingSprite => "Circle", .Rod => "Capsule", .Sprite | .StandingSprite => "Square", _ => n.title() }
+            let look = k.make("SpriteRenderer")
+            k.set(mut look, "sprite", .Asset(shape.clone()))
+            if n == .Sliced { k.set(mut look, "draw_mode", .Pick(1)) }
+            let o = scene.Object { name: if n == .StandingSprite || n == .FallingSprite { n.title() } else { shape }, parts: [look] }
+            if n == .StandingSprite { o.parts.push(k.make("BoxCollider2D")) }
+            if n == .FallingSprite { o.parts.push(k.make("CircleCollider2D")); o.parts.push(k.make("Rigidbody2D")) }
+            o
+        }
+        .Tiles | .HexTiles | .DiamondTiles => scene.Object { name: "Tilemap", parts: [k.make("Tilemap"), k.make("TilemapRenderer")] }
+        .Mask => { let mask = k.make("SpriteMask"); k.set(mut mask, "sprite", .Asset("Circle")); scene.Object { name: "Sprite Mask", parts: [mask] } }
+        .RetroCamera => { let eye = k.make("Camera"); k.set(mut eye, "projection", .Pick(1)); k.set(mut eye, "background_type", .Pick(1)); scene.Object { name: "Pixel Perfect Camera", parts: [eye, k.make("AudioListener"), k.make("PixelPerfectCamera")] } }
+        .GlobalLight | .SpotLight | .ShapeLight | .SpriteLight => {
+            let light = k.make("Light2D")
+            k.set(mut light, "light_type", .Pick(match n { .GlobalLight => 0, .SpotLight => 1, .ShapeLight => 2, _ => 3 }))
+            if n == .SpriteLight { k.set(mut light, "sprite", .Asset("Circle")) }
+            scene.Object { name: n.title(), parts: [light] }
+        }
         _ => scene.Object {}
     }
+}
+
+/// Belongs to the plane of 2D games.
+fn New.is_flat(n: New) -> bool { match n { .Empty | .EmptyChild | .Cube | .Sphere | .Capsule | .Cylinder | .Plane | .Quad | .LineShape | .Sun | .Point | .Spot | .Camera => false, _ => true } }
+/// Everything that the menu can make.
+pub fn all_new() -> Vec<New> {
+    let out: Vec<New> = [.Empty, .EmptyChild, .Cube, .Sphere, .Capsule, .Cylinder, .Plane, .Quad]
+    for g in flat_objects() { for n in g.1 { out.push(n) } }
+    for n in [New.LineShape, .Sun, .Point, .Spot, .GlobalLight, .SpotLight, .ShapeLight, .SpriteLight, .Camera] { out.push(n) }
+    out
+}
+
+/// Adds a new object with everything that it needs around it, and returns its number.
+fn App.add_new(mut a: App, n: New, parent: u64, place: bool) -> u64 {
+    let up = parent
+    let o = new_object(a.kinds, n)
+    if up == 0 && place { o.place.position = a.place_for_new(); if n.is_flat() { o.place.position.z = if n == .RetroCamera { -10.0 } else { 0.0 } } }
+    // Tiles lie on a grid. Another tilemap goes on the grid that is there.
+    if n == .Tiles || n == .HexTiles || n == .DiamondTiles {
+        let kind = a.kinds.find("Grid") ?? 0
+        if up == 0 || a.doc.scene.copy_of(up).part(kind).is_none() {
+            let grid = a.kinds.make("Grid")
+            if n == .HexTiles { a.kinds.set(mut grid, "cell_layout", .Pick(1)); a.kinds.set(mut grid, "cell_size", .Vector(scene.Four { x: 0.866, y: 1.0, z: 0.0, w: 0.0 })) }
+            if n == .DiamondTiles { a.kinds.set(mut grid, "cell_layout", .Pick(2)); a.kinds.set(mut grid, "cell_size", .Vector(scene.Four { x: 1.0, y: 0.5, z: 0.0, w: 0.0 })) }
+            up = a.doc.scene.add(scene.Object { name: a.doc.scene.free_name("Grid", up), parts: [grid] }, up)
+            a.doc.open.insert(up, true)
+        }
+        o.place.position = math.DVec3 { x: 0.0, y: 0.0, z: 0.0 }
+    }
+    o.name = a.doc.scene.free_name(o.name, up)
+    a.doc.scene.add(o, up)
 }
 
 /// Puts a new object into the scene: inside `parent`, or where the Scene view looks.
 fn App.make(mut a: App, n: New, parent: u64) {
     let up = if n == .EmptyChild && parent == 0 { a.doc.active() } else { parent }
-    let o = new_object(a.kinds, n)
-    o.name = a.doc.scene.free_name(o.name, up)
-    if up == 0 { o.place.position = a.place_for_new() }
-    let name = o.name.clone()
-    let id = a.doc.scene.add(o, up)
-    a.acting("Create $name")
+    let id = a.add_new(n, up, true)
+    a.acting("Create ${a.doc.scene.name(id)}")
     a.choose([id])
     a.rename_object(id)
 }
@@ -99,7 +163,7 @@ fn App.to_end(mut a: App, first: bool) {
 }
 
 /// Adds a component to objects, with those that it needs. `kind` is its place in the table.
-fn App.add_part(mut a: App, objects: Vec<u64>, kind: u64) {
+fn App.add_part(mut a: App, objects: Vec<u64>, kind: u64) needs { Desk } {
     let k = a.kinds.list[kind]
     let (name, label) = (k.name.clone(), k.label.clone())
     for id in objects {
@@ -119,7 +183,8 @@ fn App.add_part(mut a: App, objects: Vec<u64>, kind: u64) {
 }
 
 /// A new collider takes the size of the shape that its object shows.
-fn App.fit_part(mut a: App, id: u64, mut p: scene.Part, name: str) {
+fn App.fit_part(mut a: App, id: u64, mut p: scene.Part, name: str) needs { Desk } {
+    if name.ends_with("Collider2D") && name != "TilemapCollider2D" { let o = a.doc.scene.copy_of(id); a.fit_flat(o, mut p, name); return }
     if !name.ends_with("Collider") && name != "CharacterController" { return }
     let filter = a.kinds.find("MeshFilter") ?? 0
     let o = a.doc.scene.copy_of(id)

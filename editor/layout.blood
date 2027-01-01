@@ -4,25 +4,25 @@ namespace editor
 
 /// A window inside the editor.
 @derive(Copy, Eq, Show, std.Json)
-pub enum Win { Hierarchy, Scene, Game, Inspector, Project, Console, ProjectSettings, Preferences, Shortcuts, History, Lighting, Statistics, Profiler }
+pub enum Win { Hierarchy, Scene, Game, Inspector, Project, Console, ProjectSettings, Preferences, Shortcuts, History, Lighting, Statistics, Profiler, SpriteEditor, TilePalette, Animation }
 
-pub fn all_wins() -> Vec<Win> { [.Hierarchy, .Scene, .Game, .Inspector, .Project, .Console, .ProjectSettings, .Preferences, .Shortcuts, .History, .Lighting, .Statistics, .Profiler] }
+pub fn all_wins() -> Vec<Win> { [.Hierarchy, .Scene, .Game, .Inspector, .Project, .Console, .ProjectSettings, .Preferences, .Shortcuts, .History, .Lighting, .Statistics, .Profiler, .SpriteEditor, .TilePalette, .Animation] }
 
 pub fn Win.title(w: Win) -> str {
     match w {
         .Hierarchy => "Hierarchy", .Scene => "Scene", .Game => "Game", .Inspector => "Inspector", .Project => "Project", .Console => "Console"
-        .ProjectSettings => "Project Settings", .Preferences => "Preferences", .Shortcuts => "Shortcuts", .History => "Undo History", .Lighting => "Lighting", .Statistics => "Statistics", .Profiler => "Profiler"
+        .ProjectSettings => "Project Settings", .Preferences => "Preferences", .Shortcuts => "Shortcuts", .History => "Undo History", .Lighting => "Lighting", .Statistics => "Statistics", .Profiler => "Profiler", .SpriteEditor => "Sprite Editor", .TilePalette => "Tile Palette", .Animation => "Animation"
     }
 }
 pub fn Win.icon(w: Win) -> str {
     match w {
         .Hierarchy => "hierarchy", .Scene => "scene-view", .Game => "game", .Inspector => "inspector", .Project => "folder", .Console => "console"
-        .ProjectSettings | .Preferences => "settings", .Shortcuts => "keyboard", .History => "history", .Lighting => "lighting", .Statistics | .Profiler => "profiler"
+        .ProjectSettings | .Preferences => "settings", .Shortcuts => "keyboard", .History => "history", .Lighting => "lighting", .Statistics | .Profiler => "profiler", .SpriteEditor => "c-sprite", .TilePalette => "c-palette", .Animation => "c-animation"
     }
 }
 /// Windows that first open by themselves in front of the others, and how large.
 priv fn Win.float_size(w: Win) -> Option<(f32, f32)> {
-    match w { .ProjectSettings | .Preferences => .Some((820.0, 560.0)), .Shortcuts => .Some((860.0, 560.0)), .History => .Some((300.0, 420.0)), .Lighting => .Some((420.0, 560.0)), .Statistics => .Some((420.0, 340.0)), .Profiler => .Some((760.0, 460.0)), _ => .None }
+    match w { .ProjectSettings | .Preferences => .Some((820.0, 560.0)), .Shortcuts => .Some((860.0, 560.0)), .History => .Some((300.0, 420.0)), .Lighting => .Some((420.0, 560.0)), .Statistics => .Some((420.0, 340.0)), .Profiler => .Some((760.0, 460.0)), .SpriteEditor => .Some((860.0, 560.0)), .TilePalette => .Some((340.0, 520.0)), .Animation => .Some((780.0, 230.0)), _ => .None }
 }
 
 /// A tab. There can be several scene views, which `n` tells apart.
@@ -137,7 +137,9 @@ pub fn Layout.open(mut l: Layout, w: Win, room: (f32, f32)) {
         let (width, height) = (std.f32.min(size.0, room.0 - 8.0), std.f32.min(size.1, room.1 - 8.0))
         let step = (l.floats.len() % 6).to_f32() * 22.0
         let node = l.put(Node { tabs: [Tab { win: w }] })
-        l.floats.push(Floating { node, x: std.f32.round(std.f32.max((room.0 - width) * 0.5, 0.0) + step), y: std.f32.round(std.f32.max((room.1 - height) * 0.4, 0.0) + step), w: width, h: height })
+        // Tiles are painted in the middle, so their window stands at the side.
+        let left = if w == .TilePalette { 1.0 } else { 0.5 }
+        l.floats.push(Floating { node, x: std.f32.round(std.f32.max((room.0 - width) * left - if w == .TilePalette { 8.0 + step * 2.0 } else { 0.0 }, 0.0) + step), y: std.f32.round(std.f32.max((room.1 - height) * if w == .Animation { 0.5 } else { 0.4 }, 0.0) + step), w: width, h: height })
         return
     }
     // Beside a window that people use together with it.

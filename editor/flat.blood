@@ -1,0 +1,82 @@
+/// What 2D physics reads from files, and how new 2D colliders get their size.
+namespace editor
+
+/// A picture that was read, with its settings.
+struct ReadSheet { path: str = "", picture: Option<(u32, u32, Vec<u8>)> = .None, settings: Option<str> = .None }
+
+/// Reads the picture of a sprite, unless it is the same as before.
+fn App.read_sheet(a: App, sprite: str, mut last: ReadSheet) needs { Desk } {
+    let path = scene.file_of(sprite)
+    if last.path == path { return }
+    let full = join(a.work.path, path)
+    last = ReadSheet { path, picture: show.read_picture((try Desk.read(full)).ok() ?? []), settings: (try read_text("$full${scene.SETTINGS_ENDING}")).ok() }
+}
+/// Finds the outline of a sprite at once, if it is not known yet.
+priv fn App.trace_sprite(mut a: App, sprite: str, mut last: ReadSheet) needs { Desk } {
+    if a.stage.has_outline(sprite) { return }
+    a.read_sheet(sprite, mut last)
+    if last.picture is .Some(p) { a.stage.find_outline(a.kinds, sprite, last.settings, p) }
+}
+
+priv fn flat_mix_of(name: str) -> physics2d.Mix { match name { "Average" => .Average, "Multiply" => .Product, "Minimum" => .Smallest, "Maximum" => .Largest, _ => .Mean } }
+fn flat_rough_of(k: scene.Kinds, p: scene.Part) -> physics2d.Rough {
+    physics2d.Rough { rub: k.number(p, "friction"), bounce: k.number(p, "bounciness"), rub_by: flat_mix_of(k.picked(p, "friction_combine")), bounce_by: flat_mix_of(k.picked(p, "bounce_combine")) }
+}
+
+/// Gives a game what it reads from files besides scripts: animations, the materials of 2D physics, the
+/// tiles, and the outlines of the pictures on them.
+fn App.hand_flat_files(mut a: App) needs { Desk } {
+    // Many sprites lie on one sheet, which is read only once.
+    let last = ReadSheet {}
+    for path in a.work.files.all.clone() {
+        let kind = asset_kind(path)
+        if kind != "physics 2d" && kind != "tile" && kind != "rule tile" && kind != "animated tile" && kind != "animation" { continue }
+        let .Some(part) = a.part_now(path, kind) else { continue }
+        if kind == "animation" { a.run.take_data(path, write_asset(a.kinds, part)); continue }
+        if kind == "physics 2d" { a.run.flat.surfaces.insert(path.clone(), flat_rough_of(a.kinds, part)); continue }
+        let .Some(look) = a.kinds.tile_look(part) else { continue }
+        a.run.flat.tiles.insert(path.clone(), part)
+        if look.collider != 1 && !look.ruled { continue }
+        let all = look.sprites.clone()
+        all.push(look.start.clone())
+        for sprite in all {
+            if sprite.is_empty() || a.run.flat.outlines.contains_str(sprite) { continue }
+            a.trace_sprite(sprite, mut last)
+            if a.stage.outline(sprite) is .Some(points) { a.run.flat.outlines.insert(sprite.clone(), points) }
+        }
+    }
+}
+/// The settings in a file as they are now, even when they were not written yet.
+fn App.part_now(mut a: App, path: str, kind: str) -> Option<scene.Part> needs { Desk } {
+    if a.stage.assets.get_view(path) is .Some(x) { return .Some(x.part.clone()) }
+    let problems: Vec<str> = []
+    match try { let text = read_text(join(a.work.path, path))?; a.kinds.load_part(scene.settings_kind(kind), text, mut problems) catch { e => fail Trouble { why: e.why } } } { .Ok(p) => .Some(p), .Err(e) => { a.log.add(.Warning, "$path: ${e.why}"); .None } }
+}
+
+/// A new 2D collider takes the size of the sprite that its object shows, or its outline.
+fn App.fit_flat(mut a: App, o: scene.Object, mut p: scene.Part, name: str) needs { Desk } {
+    let .Some(at) = o.part(a.kinds.find("SpriteRenderer") ?? 0) else { return }
+    let sprite = a.kinds.text(o.parts[at], "sprite")
+    // Without a picture, it shows a white square.
+    if sprite.is_empty() { sprite = "Square" }
+    let last = ReadSheet {}
+    if name == "PolygonCollider2D" {
+        a.trace_sprite(sprite, mut last)
+        if a.stage.outline(sprite) is .Some(points) { if points.len() > 2 { a.kinds.set(mut p, "points", .List([.Vector(scene.Four { x: scene.tidy(q.x), y: scene.tidy(q.y) }) for q in points])) } }
+        return
+    }
+    let found: Option<(math.DVec2, math.DVec2)> = .None
+    if sprite.contains("/") {
+        a.read_sheet(sprite, mut last)
+        if last.picture is .Some(x) { found = show.sprite_box(a.kinds, last.settings, sprite, x.0, x.1) }
+    } else { found = show.plain_box(sprite) }
+    let .Some((low, high)) = found else { return }
+    let (size, middle) = (high.sub(low), high.add(low).scale(0.5))
+    // A sprite that is drawn in tiles has its own size.
+    if a.kinds.picked(o.parts[at], "draw_mode") != "Simple" { let s = a.kinds.vector(o.parts[at], "size"); let by = math.DVec2 { x: s.x / std.f64.max(size.x, 0.000001), y: s.y / std.f64.max(size.y, 0.000001) }; size = math.DVec2 { x: s.x, y: s.y }; middle = math.DVec2 { x: middle.x * by.x, y: middle.y * by.y } }
+    if name == "EdgeCollider2D" { a.kinds.set(mut p, "points", .List([.Vector(scene.Four { x: scene.tidy(middle.x - size.x * 0.5), y: scene.tidy(middle.y) }), .Vector(scene.Four { x: scene.tidy(middle.x + size.x * 0.5), y: scene.tidy(middle.y) })])); return }
+    a.kinds.set(mut p, "offset", .Vector(scene.Four { x: scene.tidy(middle.x), y: scene.tidy(middle.y) }))
+    if name == "CircleCollider2D" { a.kinds.set(mut p, "radius", .Number(scene.tidy(std.f64.max(size.x, size.y) * 0.5))); return }
+    a.kinds.set(mut p, "size", .Vector(scene.Four { x: scene.tidy(size.x), y: scene.tidy(size.y) }))
+    if name == "CapsuleCollider2D" && size.x > size.y { a.kinds.set(mut p, "direction", .Pick(1)) }
+}

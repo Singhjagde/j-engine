@@ -43,16 +43,21 @@ struct Frame {
     parts: vec4f,
     grain: vec4f,
     sun_see: array<mat4x4f, 4>,
-    // The number of lamps.
+    // The number of lamps, and how many pixels of a retro game make one meter, or 0.
     counts: vec4f,
     lamps: array<Lamp, 32>,
     lamp_see: array<mat4x4f, 12>,
+    // For each of 32 sorting layers, the picture in `flat_light` with the light that falls on it, or 0.
+    flat_sets: array<vec4f, 8>,
 }
 
 @group(0) @binding(0) var<uniform> frame: Frame;
 @group(0) @binding(1) var sun_shadow: texture_depth_2d_array;
 @group(0) @binding(2) var lamp_shadow: texture_depth_2d_array;
 @group(0) @binding(3) var closer: sampler_comparison;
+// The light of 2D lights as the camera sees it. The first picture shows where sprite masks are.
+@group(0) @binding(4) var flat_light: texture_2d_array<f32>;
+@group(0) @binding(5) var flat_smooth: sampler;
 
 struct Surface {
     color: vec4f,
@@ -61,6 +66,7 @@ struct Surface {
     // How often the picture repeats, and where it starts.
     place: vec4f,
     // Smoothness, where holes begin, how deep the bumps are, and 0 for lit, 1 for simple, 2 for unlit.
+    // Sprites have a program of their own.
     more: vec4f,
     // 1 for bumps, shadows, holes and see-through.
     has: vec4f,
@@ -79,9 +85,12 @@ struct Corner {
     @location(3) x: vec4f,
     @location(4) y: vec4f,
     @location(5) z: vec4f,
-    // A color, and 1 when shadows fall on it.
+    // A color, and 1 when shadows fall on it. For sprites, that is the number of the sorting layer whose
+    // light falls on it, from 1, and w is 1 when it shows only inside of masks, or 2 outside.
     @location(6) tint: vec4f,
     @location(7) more: vec4f,
+    // The part of the picture that it shows: its left, top, right and lower edge.
+    @location(8) cut: vec4f,
 }
 
 struct Point {
@@ -91,11 +100,17 @@ struct Point {
     @location(2) uv: vec2f,
     @location(3) tint: vec4f,
     @location(4) more: vec4f,
+    @location(5) @interpolate(flat) cut: vec4f,
 }
 
 @vertex fn vs(c: Corner) -> Point {
     let p = vec4f(c.at, 1.0);
-    let at = vec3f(dot(c.x, p), dot(c.y, p), dot(c.z, p));
+    var at = vec3f(dot(c.x, p), dot(c.y, p), dot(c.z, p));
+    if (frame.counts.y > 0.0 && c.more.x > 0.5) {
+        // The lower left corner of a sprite goes to the nearest whole pixel, and the rest with it.
+        let low = vec2f(c.x.w - (c.x.x + c.x.y) * 0.5, c.y.w - (c.y.x + c.y.y) * 0.5);
+        at += vec3f(round(low * frame.counts.y) / frame.counts.y - low, 0.0);
+    }
     // A normal stays square to its surface, however the thing is stretched or mirrored.
     let a = vec3f(c.x.x, c.y.x, c.z.x);
     let b = vec3f(c.x.y, c.y.y, c.z.y);
@@ -106,9 +121,10 @@ struct Point {
     out.screen = frame.see * vec4f(at, 1.0);
     out.at = at;
     out.normal = normal;
-    out.uv = c.uv * surface.place.xy + surface.place.zw;
+    out.uv = mix(c.cut.xy, c.cut.zw, c.uv) * surface.place.xy + surface.place.zw;
     out.tint = c.tint;
     out.more = c.more;
+    out.cut = c.cut;
     return out;
 }
 
@@ -277,6 +293,48 @@ fn lit(look: Look, to: vec3f, light: vec3f) -> vec3f {
     }
     out = fogged(out, away);
     return vec4f(out * alpha, alpha);
+}
+
+// The color of a sprite. Nothing of its neighbors in the same picture gets in, however small it is drawn.
+fn cut_out(p: Point) -> vec4f {
+    let size = vec2f(textureDimensions(base_map));
+    let dx = dpdx(p.uv);
+    let dy = dpdy(p.uv);
+    let wide = abs(p.cut.zw - p.cut.xy) * size;
+    let asked = 0.5 * log2(max(max(dot(dx * size, dx * size), dot(dy * size, dy * size)), 0.000001));
+    // Copies of the picture that are so small that the sprite is less than a pixel are of no use.
+    let level = clamp(asked, 0.0, max(log2(max(min(wide.x, wide.y), 1.0)), 0.0));
+    let less = exp2(level - asked);
+    let edge = 0.5 * exp2(ceil(level)) / size;
+    let low = min(p.cut.xy, p.cut.zw);
+    let high = max(p.cut.xy, p.cut.zw);
+    let middle = (low + high) * 0.5;
+    let at = clamp(p.uv, min(low + edge, middle), max(high - edge, middle));
+    return textureSampleGrad(base_map, repeats, at, dx * less, dy * less);
+}
+
+// Pictures that stand in the scene by themselves, in the light of 2D lights when there are any.
+@fragment fn fs_sprite(p: Point) -> @location(0) vec4f {
+    let color = cut_out(p) * surface.color * p.tint;
+    let here = p.screen.xy / vec2f(frame.right.w, frame.up.w);
+    var alpha = color.a;
+    if (p.more.w > 0.5) {
+        let inside = clamp(textureSampleLevel(flat_light, flat_smooth, here, 0, 0.0).r, 0.0, 1.0);
+        alpha *= select(1.0 - inside, inside, p.more.w < 1.5);
+    }
+    var out = color.rgb;
+    let layer = i32(p.more.x + 0.5) - 1;
+    if (layer >= 0) {
+        let lit_by = i32(frame.flat_sets[layer / 4][layer % 4] + 0.5);
+        if (lit_by > 0) { out *= textureSampleLevel(flat_light, flat_smooth, here, lit_by, 0.0).rgb; }
+    }
+    out = fogged(out, length(p.at - frame.eye.xyz));
+    return vec4f(out * alpha, alpha);
+}
+
+@fragment fn fs_sprite_mask(p: Point) -> @location(0) vec4f {
+    if (cut_out(p).a * surface.color.a * p.tint.a < 0.05) { discard; }
+    return vec4f(p.more.y, p.more.z, 0.0, 1.0);
 }
 
 // Only which things are chosen: red for the chosen ones, green for what is inside them.

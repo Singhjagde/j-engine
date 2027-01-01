@@ -1,0 +1,13 @@
+namespace game
+
+/// Tells the Console which animation plays.
+pub struct Watch {
+    // hidden
+    now: str = ""
+}
+
+pub fn Watch.late_update(mut me: Watch, mut g: play.Game) {
+    for name in ["Idle", "Run", "Jump"] {
+        if me.now != name && g.is_animation_playing(name) { me.now = name.clone(); g.log(name) }
+    }
+}

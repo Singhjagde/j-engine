@@ -15,6 +15,9 @@ pub const ME: GameObject = GameObject { id: 0xffff_ffff_ffff_ffff }
 @derive(Copy, Eq, Show) pub struct Color { r: f64 = 1.0, g: f64 = 1.0, b: f64 = 1.0, a: f64 = 1.0 }
 @derive(Eq, Show) pub struct Prefab { path: str = "" }
 @derive(Eq, Show) pub struct Texture { path: str = "" }
+@derive(Eq, Show) pub struct Sprite { path: str = "" }
+@derive(Eq, Show) pub struct AnimationClip { path: str = "" }
+@derive(Eq, Show) pub struct Tile { path: str = "" }
 @derive(Eq, Show) pub struct AudioClip { path: str = "" }
 @derive(Eq, Show) pub struct Material { path: str = "" }
 @derive(Eq, Show) pub struct Mesh { path: str = "" }
@@ -26,6 +29,7 @@ pub const ME: GameObject = GameObject { id: 0xffff_ffff_ffff_ffff }
     Make, Take, Show, Invoke
     Awake, OnEnable, Start, FixedUpdate, Update, LateUpdate, OnDisable, OnDestroy
     OnCollisionEnter, OnCollisionStay, OnCollisionExit, OnTriggerEnter, OnTriggerStay, OnTriggerExit, OnJointBreak
+    OnCollisionEnter2D, OnCollisionStay2D, OnCollisionExit2D, OnTriggerEnter2D, OnTriggerStay2D, OnTriggerExit2D, OnJointBreak2D
     OnMouseDown, OnMouseUp, OnMouseEnter, OnMouseExit, OnMouseOver
     /// No call at all: physics begins with `slot` 0 and ends with 1. `Game.took` notes when.
     Clock
@@ -39,6 +43,8 @@ fn call_list() -> Vec<(str, str, What)> {
         ("on_collision_exit", "OnCollisionExit", .OnCollisionExit), ("on_trigger_enter", "OnTriggerEnter", .OnTriggerEnter), ("on_trigger_stay", "OnTriggerStay", .OnTriggerStay), ("on_trigger_exit", "OnTriggerExit", .OnTriggerExit)
         ("on_joint_break", "OnJointBreak", .OnJointBreak), ("on_mouse_down", "OnMouseDown", .OnMouseDown), ("on_mouse_up", "OnMouseUp", .OnMouseUp), ("on_mouse_enter", "OnMouseEnter", .OnMouseEnter)
         ("on_mouse_exit", "OnMouseExit", .OnMouseExit), ("on_mouse_over", "OnMouseOver", .OnMouseOver)
+        ("on_collision_enter_2d", "OnCollisionEnter2D", .OnCollisionEnter2D), ("on_collision_stay_2d", "OnCollisionStay2D", .OnCollisionStay2D), ("on_collision_exit_2d", "OnCollisionExit2D", .OnCollisionExit2D)
+        ("on_trigger_enter_2d", "OnTriggerEnter2D", .OnTriggerEnter2D), ("on_trigger_stay_2d", "OnTriggerStay2D", .OnTriggerStay2D), ("on_trigger_exit_2d", "OnTriggerExit2D", .OnTriggerExit2D), ("on_joint_break_2d", "OnJointBreak2D", .OnJointBreak2D)
     ]
 }
 /// One bit for each of them, in the same order.
@@ -47,6 +53,7 @@ fn What.bit(w: What) -> u32 {
         .Make | .Take | .Show | .Invoke | .Clock => 0, .Awake => 1, .OnEnable => 2, .Start => 4, .FixedUpdate => 8, .Update => 16, .LateUpdate => 32, .OnDisable => 64, .OnDestroy => 128
         .OnCollisionEnter => 256, .OnCollisionStay => 512, .OnCollisionExit => 1024, .OnTriggerEnter => 2048, .OnTriggerStay => 4096, .OnTriggerExit => 8192, .OnJointBreak => 16384
         .OnMouseDown => 32768, .OnMouseUp => 65536, .OnMouseEnter => 131072, .OnMouseExit => 262144, .OnMouseOver => 524288
+        .OnCollisionEnter2D => 1048576, .OnCollisionStay2D => 2097152, .OnCollisionExit2D => 4194304, .OnTriggerEnter2D => 8388608, .OnTriggerStay2D => 16777216, .OnTriggerExit2D => 33554432, .OnJointBreak2D => 67108864
     }
 }
 
@@ -234,7 +241,9 @@ priv fn names_any(v: scene.Value, paths: Vec<str>) -> bool { match v { .Asset(p)
 /// Takes over what a file of data says. Scripts that use it get the new values in the next frame.
 pub fn Game.take_data(mut g: Game, path: str, text: str) {
     let problems: Vec<str> = []
-    let .Ok(part) = try g.kinds.load_part(scene.data_type(text), text, mut problems) else { return }
+    let clip = path.ends_with(".anim")
+    let .Ok(part) = try g.kinds.load_part(if clip { "AnimationClip" } else { scene.data_type(text) }, text, mut problems) else { return }
+    if clip { g.clips.insert(path.clone(), g.kinds.clip(part)) }
     g.data.insert(path.clone(), part)
     // Files that name this one have changed as well.
     let news: Vec<str> = [path.clone()]
@@ -309,9 +318,9 @@ fn Game.tell_meetings(mut g: Game, f: (mut Game, Call) -> ()) {
     if g.types.is_empty() { return }
     for m in std.mem.replace(mut g.meetings, []) {
         let what: What = match m.what {
-            .Starts => if m.trigger { .OnTriggerEnter } else { .OnCollisionEnter }
-            .Stays => if m.trigger { .OnTriggerStay } else { .OnCollisionStay }
-            .Ends => if m.trigger { .OnTriggerExit } else { .OnCollisionExit }
+            .Starts => if m.trigger { if m.flat { .OnTriggerEnter2D } else { .OnTriggerEnter } } else if m.flat { .OnCollisionEnter2D } else { .OnCollisionEnter }
+            .Stays => if m.trigger { if m.flat { .OnTriggerStay2D } else { .OnTriggerStay } } else if m.flat { .OnCollisionStay2D } else { .OnCollisionStay }
+            .Ends => if m.trigger { if m.flat { .OnTriggerExit2D } else { .OnTriggerExit } } else if m.flat { .OnCollisionExit2D } else { .OnCollisionExit }
         }
         g.met = m
         g.ask_on(f, m.one, what, m.two)
@@ -321,7 +330,7 @@ fn Game.tell_meetings(mut g: Game, f: (mut Game, Call) -> ()) {
         if m.trigger && m.one_part != m.one { g.ask_on(f, m.one_part, what, m.two) }
         if m.trigger && m.two_part != m.two { g.ask_on(f, m.two_part, what, m.one) }
     }
-    for id in std.mem.replace(mut g.broken, []) { g.ask_on(f, id, .OnJointBreak, 0) }
+    for (id, flat) in std.mem.replace(mut g.broken, []) { g.ask_on(f, id, if flat { .OnJointBreak2D } else { .OnJointBreak }, 0) }
 }
 
 /// Runs the timers that are due.
@@ -379,7 +388,11 @@ fn Game.point(mut g: Game, f: (mut Game, Call) -> ()) {
     if !g.types.any({ t => t.calls & wanted != 0 }) { return }
     let now = 0u64
     if !g.input.locked && g.input.inside {
-        if g.screen_point_to_ray(g.mouse_position()) is .Some(ray) { if g.raycast(ray.origin, ray.direction, 1.0e6) is .Some(h) { now = h.object.id } }
+        if g.screen_point_to_ray(g.mouse_position()) is .Some(ray) {
+            let far = 1.0e6f64
+            if g.raycast(ray.origin, ray.direction, far) is .Some(h) { now = h.object.id; far = h.distance }
+            if g.flat_under(ray) is .Some(h) { if h.1 <= far { now = h.0 } }
+        }
     }
     let before = g.under
     g.under = now

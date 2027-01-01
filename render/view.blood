@@ -22,6 +22,8 @@ pub struct Eye {
     shadows: bool = true
     /// Surfaces show without light.
     unlit: bool = false
+    /// So many steps make a meter for sprites, which then only stand on whole steps. 0 lets them stand anywhere.
+    snap: f32 = 0.0
 }
 
 pub fn Eye.right(e: Eye) -> math.Vec3 { e.turn.mul_vec3(math.Vec3.X) }
@@ -121,6 +123,8 @@ pub struct Air {
     contrast: f32 = 0.0
     saturation: f32 = 0.0
     vignette: f32 = 0.2
+    /// What lets light through is sorted by how far it is along this way, instead of from the camera.
+    sort_by: Option<math.Vec3> = .None
 }
 
 /// A color for the screen as amounts of light.

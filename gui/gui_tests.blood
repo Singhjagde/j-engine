@@ -491,3 +491,36 @@ test "every theme keeps its text readable" {
         }
     }
 }
+
+/// A small window with a field that has a list.
+priv fn show_form(mut w: Window, events: [gui.Event], mut at: u64) {
+    if w.ui.again { w.ui.again = false; show_form(mut w, [], mut at) }
+    w.begin(events)
+    if w.ui.popup(9, gui.Style { dir: .Column, w: .Px(200.0) }) { let _ = w.ui.choice("form", ["Rectangle", "Hexagon"], mut at); w.ui.text("Below"); w.ui.close() }
+    w.end()
+}
+
+test "a field in a pop-up opens its list, and choosing keeps the pop-up" {
+    provide { std.sys.Host } {
+        let w = window()?
+        w.ui.listen = true
+        w.ui.show_popup(9, 0.0, 0.0)
+        let at = 0u64
+        show_form(mut w, [], mut at)
+        for events in [[to(w, "Rectangle")], [DOWN], [UP]] { show_form(mut w, events, mut at) }
+        assert w.ui.popups.len() == 2 && w.ui.shows("Hexagon")
+        for events in [[to(w, "Hexagon")], [DOWN], [UP]] { show_form(mut w, events, mut at) }
+        show_form(mut w, [], mut at)
+        assert at == 1 && w.ui.popups.len() == 1 && w.ui.shows("Below")
+        // A press on the field again, and one beside the list, close the list alone.
+        let field = to(w, "Hexagon")
+        for events in [[field], [DOWN], [UP], [DOWN], [UP]] { show_form(mut w, events, mut at) }
+        show_form(mut w, [], mut at)
+        assert w.ui.popups.len() == 1
+        for events in [[DOWN], [UP]] { show_form(mut w, events, mut at) }
+        assert w.ui.popups.len() == 2
+        show_form(mut w, [key(gui.ESCAPE)], mut at)
+        show_form(mut w, [], mut at)
+        assert w.ui.popups.len() == 1
+    }
+}

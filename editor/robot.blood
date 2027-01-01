@@ -26,6 +26,12 @@ add WHAT WORDS     add Cube in House name=Box position=[0, 1, 0] Rigidbody.mass=
                    add Rigidbody to Player mass=3     add Assets/Tree.prefab position=[4, 0, 2]
 remove NAME        remove an object, or a component: Player.Rigidbody
 prefab NAME FOLDER make a prefab of an object, which becomes its first copy: prefab Tree Assets/Prefabs
+slice FILE WORDS   cut a picture into sprites: slice Assets/Hero.png size=16x16 pixels_per_unit=16 pivot=Bottom
+                   count=4x1 says how many there are; without both, they are found by what shows
+clip FILE PICTURES make an animation: clip Assets/Run.anim Assets/Hero.png#0-3 samples=10
+paint MAP TILE CELLS  paint a tilemap: paint Tilemap Assets/Grass.tile 0,0 to 9,0 3,1. A sprite or a shape such as Square works too
+                   the tile can be a sprite, such as Assets/Ground.png#Ground_2, or none to empty cells
+tiles MAP          print a tilemap as letters
 save               save the open scene or prefab
 check              print what is wrong in scripts, scenes, prefabs, materials and data
 play               start the game, once its scripts are compiled

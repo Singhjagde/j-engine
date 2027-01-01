@@ -345,13 +345,30 @@ priv fn find_prefabs(c: std.json.Cursor, mut out: Vec<str>) {
     }
 }
 
+/// The file of something that lies in one, such as `Assets/Hero.png` of its sprite `Assets/Hero.png#Hero_3`.
+pub fn file_of(path: str) -> str {
+    for i in 0..path.len() { if path.byte(i) == '#' { let file = path[0..i].clone(); if ending_kind(file) == "texture" { return file } } }
+    path.clone()
+}
+
+/// Whether a field for assets of this kind can hold this one.
+pub fn fits_kind(kind: str, path: str) -> bool {
+    let own = file_kind(path)
+    match kind { "sprite" => own == "sprite" || own == "texture", "tile" => own == "tile" || own == "rule tile" || own == "animated tile", "packable" => own == "texture" || path.starts_with("Assets/") && is_folder(path), _ => own == kind }
+}
+
+/// Folders have no ending.
+priv fn is_folder(path: str) -> bool { let at = path.len(); while at > 0 && path.byte(at - 1) != '/' { at -= 1 }; !path[at..path.len()].contains(".") }
+
 /// What a file of a project is, by its ending.
-pub fn file_kind(name: str) -> str {
+pub fn file_kind(name: str) -> str { if file_of(name).len() < name.len() { "sprite" } else { ending_kind(name) } }
+priv fn ending_kind(name: str) -> str {
     let at = name.len()
     while at > 0 && name.byte(at - 1) != '.' && name.byte(at - 1) != '/' { at -= 1 }
     if at < 2 || name.byte(at - 1) != '.' { return "other" }
     match std.text.ascii_lower_str(name[at..name.len()].clone()) {
         "scene" => "scene", "prefab" => "prefab", "mat" => "material", "physics" => "physics", "blood" => "script", "wgsl" => "shader", "anim" => "animation", "asset" => "data"
+        "physics2d" => "physics 2d", "tile" => "tile", "ruletile" => "rule tile", "animatedtile" => "animated tile", "palette" => "palette", "spriteatlas" => "atlas", "meta" => "import"
         "png" | "jpg" | "jpeg" | "webp" | "gif" | "bmp" | "svg" => "texture"
         "wav" | "ogg" | "mp3" | "flac" => "sound"
         "glb" | "gltf" | "obj" | "fbx" => "mesh"
@@ -361,7 +378,13 @@ pub fn file_kind(name: str) -> str {
     }
 }
 /// The table's name for a kind of file that holds settings, or nothing.
-pub fn settings_kind(kind: str) -> str { match kind { "material" => "Material", "physics" => "PhysicsMaterial", _ => "" } }
+pub fn settings_kind(kind: str) -> str {
+    match kind {
+        "material" => "Material", "physics" => "PhysicsMaterial", "physics 2d" => "PhysicsMaterial2D", "animation" => "AnimationClip"
+        "tile" => "Tile", "rule tile" => "RuleTile", "animated tile" => "AnimatedTile", "palette" => "TilePalette", "atlas" => "SpriteAtlas", "import" => "TextureImporter"
+        _ => ""
+    }
+}
 
 /// A file with the settings of one thing, such as a material.
 pub fn Kinds.save_part(k: Kinds, p: Part, engine: str) -> str {

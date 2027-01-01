@@ -1,0 +1,174 @@
+/// Steps for 2D games: cutting pictures into sprites, making clips out of them, and painting tiles.
+namespace editor
+
+/// Reads `16x16`.
+priv fn pair(word: str) -> (u32, u32) fails { Trouble } {
+    let p = word.split("x")
+    if p.len() == 2 { if (std.num.parse_u64(p[0]) ?? 99999) < 16385 && (std.num.parse_u64(p[1]) ?? 99999) < 16385 { return ((std.num.parse_u64(p[0]) ?? 0).to_u32(), (std.num.parse_u64(p[1]) ?? 0).to_u32()) } }
+    fail no("write two whole numbers such as 16x16 instead of \"$word\"")
+}
+/// Reads `-3,2`.
+priv fn cell_at(word: str) -> (i32, i32) fails { Trouble } {
+    let p = word.split(",")
+    if p.len() == 2 {
+        let (x, y) = (std.num.parse_i64(p[0]) ?? 1 << 40, std.num.parse_i64(p[1]) ?? 1 << 40)
+        if std.num.max(x, -x) <= 100_000 && std.num.max(y, -y) <= 100_000 { return (x.to_i32(), y.to_i32()) }
+    }
+    fail no("write a cell as its column and its row, such as -3,2, instead of \"$word\"")
+}
+/// Cuts `KEY=VALUE` at its sign.
+priv fn key_of(word: str) -> (str, str) fails { Trouble } { let .Ok(at) = try word.find("=") else { fail no("\"$word\" needs a value: KEY=VALUE") }; (word[0..at].clone(), word[at + 1..word.len()].clone()) }
+
+priv fn App.file_there(mut a: App, path: str, kinds: Vec<str>, what: str) -> str needs { Desk } fails { Trouble } {
+    let p = clean_path(path)
+    // A file that came a moment ago counts too.
+    if !a.work.files.all.contains(p) { let root = a.work.path.clone(); a.work.files.look(a.kinds, root) }
+    let list = [x.clone() for x in a.work.files.all if kinds.contains(asset_kind(x))]
+    if !list.contains(p) { fail no("there is no $what $p${scene.near(p, list)}. There are: ${if list.is_empty() { "none" } else { std.text.join(list, ", ") }}") }
+    p
+}
+
+/// `slice FILE size=16x16 pivot=Bottom pixels_per_unit=16`: cuts a picture into sprites as the Sprite Editor
+/// does. The other words are settings of the picture.
+fn App.order_slice(mut a: App, words: Vec<str>) -> str needs { Desk } fails { Trouble } {
+    if words.is_empty() { fail no("say which picture to cut, such as slice $ASSETS/Hero.png size=16x16") }
+    let path = a.file_there(words[0], ["texture"], "picture")?
+    a.load_sprite_edit(path)
+    if a.sprites.w == 0 { fail no("$path could not be read as a picture") }
+    let kind = a.kinds.find("TextureImporter") ?? 0
+    let part = a.sprites.part.clone()
+    // What the last cut asked for does not count here.
+    a.sprites = SpriteEdit { way: 0, pivot: 0, keep_empty: false, offset_x: 0.0, offset_y: 0.0, gap_x: 0.0, gap_y: 0.0, ..a.sprites.clone() }
+    let mode = a.field_named(kind, "sprite_mode")?
+    part.values[mode] = a.value_from(a.kinds.list[kind].fields[mode].type, "Multiple")?
+    for w in words.slice(1, words.len()) {
+        let (key, text) = key_of(w)?
+        match key {
+            "size" => { let (x, y) = pair(text)?; if x == 0 || y == 0 { fail no("a sprite is at least one pixel large") }; a.sprites.way = 1; a.sprites.size_x = x.to_f64(); a.sprites.size_y = y.to_f64() }
+            "count" => { let (x, y) = pair(text)?; if x == 0 || y == 0 { fail no("there is at least one sprite beside and below the other") }; a.sprites.way = 2; a.sprites.count_x = x.to_f64(); a.sprites.count_y = y.to_f64() }
+            "offset" => { let (x, y) = pair(text)?; a.sprites.offset_x = x.to_f64(); a.sprites.offset_y = y.to_f64() }
+            "padding" => { let (x, y) = pair(text)?; a.sprites.gap_x = x.to_f64(); a.sprites.gap_y = y.to_f64() }
+            "pivot" => a.sprites.pivot = scene.PIVOTS.find_index({ p => p.0 == text }) ?? { fail no("there is no pivot \"$text\". There are: ${std.text.join([p.0.clone() for p in scene.PIVOTS], ", ")}") }
+            "keep_empty" => a.sprites.keep_empty = text == "true"
+            _ => { let f = a.field_named(kind, key)?; let v = a.value_from(a.kinds.list[kind].fields[f].type, text) catch { e => fail no("$key: ${e.why}") }; part.values[f] = v.clone() }
+        }
+    }
+    a.sprites.single = a.kinds.picked(part, "sprite_mode") != "Multiple"
+    a.sprites.part = part
+    if !a.sprites.single { a.slice_sprites() }
+    if a.sprites.list.is_empty() { fail no("no sprites were found in $path. Say how large one is: size=16x16") }
+    a.apply_sprites()
+    if a.sprites.changed { fail no("the settings of $path could not be saved") }
+    let root = a.work.path.clone()
+    a.work.files.look(a.kinds, root)
+    if a.sprites.single { return "$path is one sprite" }
+    "Cut $path into ${a.sprites.list.len()} ${if a.sprites.list.len() == 1 { "sprite" } else { "sprites" }}: ${std.text.join([s.name.clone() for s in a.sprites.list], ", ")}"
+}
+
+/// The sprites that a word means: a whole sheet, one sprite by its name, or some by their places, such as
+/// `Assets/Hero.png#0-3`.
+priv fn App.sprites_meant(mut a: App, word: str) -> Vec<str> needs { Desk } fails { Trouble } {
+    let file = a.file_there(scene.file_of(word), ["texture"], "picture")?
+    let name = scene.sprite_name(word)
+    let all = a.work.files.sprites_of(file)
+    if name.is_empty() { return if all.is_empty() { [file] } else { all } }
+    if all.contains("$file#$name") { return ["$file#$name"] }
+    let p = name.split("-")
+    let from = std.num.parse_u64(p[0]) ?? all.len()
+    let to = if p.len() == 2 { std.num.parse_u64(p[1]) ?? all.len() } else { from }
+    if p.len() <= 2 && from < all.len() && to < all.len() { return if from <= to { [all[i].clone() for i in from..to + 1] } else { [all[from - i].clone() for i in 0..from - to + 1] } }
+    fail no("$file has no sprite \"$name\"${if all.is_empty() { ". Cut it first: slice $file size=16x16" } else { ". There are: ${std.text.join([scene.sprite_name(x) for x in all], ", ")}" }}")
+}
+
+/// `clip Assets/Run.anim Assets/Hero.png#0-3 samples=10`: makes an animation clip, or gives a clip other pictures.
+fn App.order_clip(mut a: App, words: Vec<str>) -> str needs { Desk } fails { Trouble } {
+    if words.len() < 2 || !words[0].ends_with(".anim") { fail no("write clip FILE PICTURES, such as clip $ASSETS/Run.anim $ASSETS/Hero.png#0-3 samples=10") }
+    let path = clean_path(words[0])
+    if !path.starts_with("$ASSETS/") || !Desk.exists(join(a.work.path, parent(path))) { fail no("there is no folder ${parent(path)} in this project") }
+    let kind = a.kinds.find("AnimationClip") ?? 0
+    let p = a.kinds.make("AnimationClip")
+    if Desk.exists(join(a.work.path, path)) { if a.part_now(path, "animation") is .Some(old) { p = old } }
+    let sprites: Vec<str> = []
+    for w in words.slice(1, words.len()) {
+        if !w.contains("=") { sprites.append_cloned(a.sprites_meant(w)?); continue }
+        let (key, text) = key_of(w)?
+        let f = a.field_named(kind, key)?
+        let v = a.value_from(a.kinds.list[kind].fields[f].type, text) catch { e => fail no("$key: ${e.why}") }
+        p.values[f] = v.clone()
+    }
+    if !sprites.is_empty() { a.kinds.set(mut p, "sprites", .List([scene.Value.Asset(s.clone()) for s in sprites])) }
+    write_text(join(a.work.path, path), write_asset(a.kinds, p))?
+    let root = a.work.path.clone()
+    a.work.files.look(a.kinds, root)
+    let _ = a.stage.assets.shift_remove(path)
+    let c = a.kinds.clip(p)
+    "$path: ${c.sprites.len()} ${if c.sprites.len() == 1 { "picture" } else { "pictures" }}, ${scene.number_text(std.f64.round(c.length() * 1000.0) / 1000.0)} s"
+}
+
+priv fn App.map_named(a: App, name: str) -> (u64, u64) fails { Trouble } {
+    let (id, more) = a.meant(name)?
+    if !more.is_empty() { fail no("there is no object \"$name\" in this scene") }
+    let kind = a.kinds.find("Tilemap") ?? 0
+    if a.doc.scene.copy_of(id).part(kind) is .Some(at) { return (id, at) }
+    let maps = [a.doc.scene.path(x) for x in a.tilemaps()]
+    fail no("$name has no Tilemap. ${if maps.is_empty() { "Make one with: add tilemap" } else { "These have one: ${std.text.join(maps, ", ")}" }}")
+}
+
+/// `paint Ground Assets/Grass.tile 0,0 to 9,0 3,1`: puts a tile into cells of a tilemap. A sprite or a
+/// shape such as Square becomes a tile by itself, and `none` empties the cells.
+fn App.order_paint(mut a: App, words: Vec<str>) -> str needs { Desk } fails { Trouble } {
+    if words.len() < 3 { fail no("write paint TILEMAP TILE CELLS, such as paint Tilemap $ASSETS/Grass.tile 0,0 to 9,0. Instead of the tile, none empties cells") }
+    let (id, at) = a.map_named(words[0])?
+    let tile = ""
+    if words[1] != "none" {
+        if scene.SHAPES.any({ s => s == words[1] }) {
+            // One of the shapes that come with the engine, for levels that have no pictures yet.
+            tile = a.tile_for(words[1], "$ASSETS/Tiles") ?? { fail no(a.last_words()) }
+            let root = a.work.path.clone()
+            a.work.files.look(a.kinds, root)
+        } else if scene.file_of(words[1]) != words[1] || asset_kind(words[1]) == "texture" {
+            let all = a.sprites_meant(words[1])?
+            if all.len() != 1 { fail no("${words[1]} holds ${all.len()} sprites. Name one of them, such as ${all[0]}") }
+            let file = scene.file_of(all[0])
+            tile = a.tile_for(all[0], if file == all[0] { parent(file) } else { join(parent(file), "${stem(base_name(file))} Tiles") }) ?? { fail no(a.last_words()) }
+            let root = a.work.path.clone()
+            a.work.files.look(a.kinds, root)
+        } else { tile = a.file_there(words[1], ["tile", "rule tile", "animated tile"], "tile")? }
+    }
+    let p = a.doc.scene.copy_of(id).parts[at].clone()
+    let b = a.kinds.board(p)
+    let (i, cells) = (2u64, 0u64)
+    while i < words.len() {
+        let from = cell_at(words[i])?
+        let to = from
+        if i + 2 < words.len() && words[i + 1] == "to" { to = cell_at(words[i + 2])?; i += 2 }
+        i += 1
+        let box = scene.patch_of(from, to)
+        cells += box.w.to_u64() * box.h.to_u64()
+        if cells > 1_000_000 { fail no("these are more than a million cells") }
+        if tile.is_empty() { b.clear(box) } else { b.fill_box(scene.brush_of(tile), box) }
+    }
+    b.write(a.kinds, mut p)
+    a.doc.scene.change(id) { mut o => o.parts[at] = p.clone() }
+    a.acting(if tile.is_empty() { "Erase Tiles" } else { "Paint Tiles" })
+    "${a.doc.scene.name(id)}: $cells ${if cells == 1 { "cell" } else { "cells" }} ${if tile.is_empty() { "emptied" } else { "painted with $tile" }}"
+}
+
+/// Shows a tilemap as letters, one for each tile, with its highest row first.
+fn App.order_tiles(a: App, name: str) -> str fails { Trouble } {
+    let (id, at) = a.map_named(name)?
+    let b = a.kinds.board(a.doc.scene.copy_of(id).parts[at])
+    let .Some((x0, y0, x1, y1)) = b.cells.bounds() else { return "${a.doc.scene.name(id)} has no tiles yet.\n" }
+    let marks = "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789"
+    let out = "${a.doc.scene.name(id)}: columns $x0 to ${x1 - 1}, rows ${y1 - 1} to $y0\n"
+    let wide = std.num.min(x1 - x0, 400)
+    for r in 0..std.num.min(y1 - y0, 400) {
+        let y = y1 - 1 - r
+        out.push("${pad_left("$y", 6)}  ")
+        for x in x0..x0 + wide { let t = b.cells.at(x, y).tile.to_u64(); out.push(if t == 0 { "." } else if t <= marks.len() { marks[t - 1..t] } else { "?" }) }
+        out.push("\n")
+    }
+    for i in 0..std.num.min(b.tiles.len(), marks.len()) { out.push("${marks[i..i + 1]} = ${b.tiles[i]}\n") }
+    out
+}
+priv fn pad_left(s: str, n: u64) -> str { let out = ""; for _ in s.len()..std.num.max(n, s.len()) { out.push(" ") }; out.push(s); out }

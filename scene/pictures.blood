@@ -1,0 +1,151 @@
+/// Sprites: whole pictures, or parts that were cut out of them, and how the settings beside a picture
+/// write them.
+namespace scene
+
+/// The ending of the file beside a picture that holds its settings.
+pub const SETTINGS_ENDING: str = ".meta"
+
+/// A part of a picture that is a sprite. Places are in pixels from the top left corner.
+@derive(Copy, Eq, Show)
+pub struct Piece {
+    x: u32 = 0
+    y: u32 = 0
+    w: u32 = 0
+    h: u32 = 0
+    /// The point that stands where the object is, from 0 to 1: from left to right, and from the bottom to the top.
+    pivot_x: f64 = 0.5
+    pivot_y: f64 = 0.5
+    /// How many pixels belong to the border that stays as it is: left, bottom, right and top.
+    border: [u32; 4] = [0, 0, 0, 0]
+}
+
+/// One sprite of a sheet with its name.
+@derive(Eq, Show) pub struct Sprite { name: str, piece: Piece }
+
+pub fn Sprite.write(s: Sprite) -> str {
+    let p = s.piece
+    "${p.x} ${p.y} ${p.w} ${p.h}  ${number_text(p.pivot_x)} ${number_text(p.pivot_y)}  ${p.border[0]} ${p.border[1]} ${p.border[2]} ${p.border[3]}  ${s.name}"
+}
+pub fn read_sprite(text: str) -> Option<Sprite> {
+    let n: Vec<f64> = []
+    let rest = text.trim().clone()
+    while n.len() < 10 {
+        let end = (try rest.find(" ")).ok() ?? return .None
+        n.push(std.num.parse_f64(rest[0..end]) ?? return .None)
+        rest = rest[end..rest.len()].trim().clone()
+    }
+    if rest.is_empty() || pixels(n[2]) == 0 || pixels(n[3]) == 0 { return .None }
+    .Some(Sprite { name: rest, piece: Piece { x: pixels(n[0]), y: pixels(n[1]), w: pixels(n[2]), h: pixels(n[3]), pivot_x: n[4], pivot_y: n[5], border: [pixels(n[6]), pixels(n[7]), pixels(n[8]), pixels(n[9])] } })
+}
+
+priv fn pixels(x: f64) -> u32 { std.f64.clamp(x, 0.0, 65536.0).to_u32() }
+
+/// The sprites of a sheet. Lines that nobody can read are left out.
+pub fn Kinds.sprites(k: Kinds, import: Part) -> Vec<Sprite> {
+    let out: Vec<Sprite> = []
+    for x in k.texts(import, "sprites") { if read_sprite(x) is .Some(s) { out.push(s) } }
+    out
+}
+pub fn Kinds.is_sheet(k: Kinds, import: Part) -> bool { k.picked(import, "sprite_mode") == "Multiple" && k.picked(import, "texture_type") == "Sprite (2D and UI)" }
+
+pub const PIVOTS: [(str, f64, f64); 9] = [
+    ("Center", 0.5, 0.5), ("Top Left", 0.0, 1.0), ("Top", 0.5, 1.0), ("Top Right", 1.0, 1.0), ("Left", 0.0, 0.5), ("Right", 1.0, 0.5), ("Bottom Left", 0.0, 0.0), ("Bottom", 0.5, 0.0), ("Bottom Right", 1.0, 0.0)
+]
+
+/// The sprite that a whole picture is.
+pub fn Kinds.whole_piece(k: Kinds, import: Part, width: u32, height: u32) -> Piece {
+    let name = k.picked(import, "pivot")
+    let (x, y) = if name == "Custom" { let p = k.vector(import, "custom_pivot"); (p.x, p.y) } else { let i = PIVOTS.find_index({ p => p.0 == name }) ?? 0; (PIVOTS[i].1, PIVOTS[i].2) }
+    let b = k.vector(import, "border")
+    Piece { x: 0, y: 0, w: width, h: height, pivot_x: x, pivot_y: y, border: [pixels(b.x), pixels(b.y), pixels(b.z), pixels(b.w)] }
+}
+
+/// The name behind the # of a sprite, or nothing for a whole picture.
+pub fn sprite_name(path: str) -> str { let f = file_of(path); if f.len() < path.len() { path[f.len() + 1..path.len()].clone() } else { "" } }
+
+/// The sprites that come with the engine.
+pub const SHAPES: [str; 8] = ["Square", "Circle", "Capsule", "Triangle", "Hexagon Flat-Top", "Hexagon Pointed-Top", "Isometric Diamond", "9-Sliced"]
+
+// Cutting a sheet into sprites.
+
+/// Whether a part of a picture holds a pixel that shows.
+pub fn has_pixels(pixels: Vec<u8>, wide: u32, x: u32, y: u32, w: u32, h: u32) -> bool {
+    for py in y..y + h { for px in x..x + w { let at = ((py * wide + px) * 4 + 3).to_u64(); if at < pixels.len() && pixels[at] > 0 { return true } } }
+    false
+}
+
+/// Cells of one size, row after row from the top. Cells in which nothing shows are left out, unless `keep_empty`.
+pub fn cut_grid(pixels: Vec<u8>, wide: u32, high: u32, cell: (u32, u32), offset: (u32, u32), padding: (u32, u32), keep_empty: bool) -> Vec<Piece> {
+    let out: Vec<Piece> = []
+    if cell.0 == 0 || cell.1 == 0 { return out }
+    let y = offset.1
+    while y + cell.1 <= high {
+        let x = offset.0
+        while x + cell.0 <= wide && out.len() < 20_000 {
+            if keep_empty || has_pixels(pixels, wide, x, y, cell.0, cell.1) { out.push(Piece { x, y, w: cell.0, h: cell.1 }) }
+            x += cell.0 + padding.0
+        }
+        y += cell.1 + padding.1
+    }
+    out
+}
+
+/// Finds everything that stands alone with nothing around it. Specks that are smaller than `least` both ways are left out.
+pub fn cut_islands(pixels: Vec<u8>, wide: u32, high: u32, least: u32 = 4) -> Vec<Piece> {
+    let (w, h) = (wide.to_u64(), high.to_u64())
+    if pixels.len() < w * h * 4 { return [] }
+    let seen: Vec<bool> = Vec.filled(w * h, false)
+    let boxes: Vec<(u64, u64, u64, u64)> = []
+    for start in 0..w * h {
+        if seen[start] || pixels[start * 4 + 3] == 0 { continue }
+        seen[start] = true
+        let (x0, y0, x1, y1) = (start % w, start / w, start % w, start / w)
+        let open: Vec<u64> = [start]
+        while (try open.pop()).ok() is .Some(at) {
+            let (x, y) = (at % w, at / w)
+            x0 = std.num.min(x0, x)
+            x1 = std.num.max(x1, x)
+            y0 = std.num.min(y0, y)
+            y1 = std.num.max(y1, y)
+            for ny in (if y > 0 { y - 1 } else { 0 })..std.num.min(y + 2, h) { for nx in (if x > 0 { x - 1 } else { 0 })..std.num.min(x + 2, w) { let to = ny * w + nx; if !seen[to] && pixels[to * 4 + 3] > 0 { seen[to] = true; open.push(to) } } }
+        }
+        boxes.push((x0, y0, x1 + 1, y1 + 1))
+    }
+    // What lies over each other belongs together, such as a dot inside of a ring.
+    let i: u64 = 0
+    while i < boxes.len() {
+        let joined = false
+        let n = i + 1
+        while n < boxes.len() {
+            let (a, b) = (boxes[i], boxes[n])
+            if a.0 < b.2 && b.0 < a.2 && a.1 < b.3 && b.1 < a.3 {
+                boxes[i] = (std.num.min(a.0, b.0), std.num.min(a.1, b.1), std.num.max(a.2, b.2), std.num.max(a.3, b.3))
+                let _ = boxes.try_remove(n)
+                joined = true
+            } else { n += 1 }
+        }
+        if !joined { i += 1 }
+    }
+    boxes.retain({ b => b.2 - b.0 >= least.to_u64() || b.3 - b.1 >= least.to_u64() })
+    // In the order in which people read: what starts on the same line goes from left to right.
+    boxes.sort_by_key({ b => (b.1, b.0) })
+    let out: Vec<Piece> = []
+    while !boxes.is_empty() {
+        let line = boxes[0].1 + (boxes[0].3 - boxes[0].1) / 2
+        let row = [b for b in boxes if b.1 <= line]
+        row.sort_by_key({ b => b.0 })
+        for b in row { out.push(Piece { x: b.0.to_u32(), y: b.1.to_u32(), w: (b.2 - b.0).to_u32(), h: (b.3 - b.1).to_u32() }) }
+        boxes.retain({ b => b.1 > line })
+    }
+    out
+}
+
+/// Makes a part as small as what shows in it.
+pub fn trimmed(pixels: Vec<u8>, wide: u32, p: Piece) -> Piece {
+    let (x0, y0, x1, y1) = (p.x + p.w, p.y + p.h, p.x, p.y)
+    for y in p.y..p.y + p.h { for x in p.x..p.x + p.w { if has_pixels(pixels, wide, x, y, 1, 1) { x0 = std.num.min(x0, x); x1 = std.num.max(x1, x + 1); y0 = std.num.min(y0, y); y1 = std.num.max(y1, y + 1) } } }
+    if x1 <= x0 || y1 <= y0 { p } else { Piece { x: x0, y: y0, w: x1 - x0, h: y1 - y0, ..p } }
+}
+
+/// Names for new sprites: `Hero_0`, `Hero_1` and so on.
+pub fn named_pieces(name: str, pieces: Vec<Piece>) -> Vec<Sprite> { [Sprite { name: "${name}_$i", piece: pieces[i] } for i in 0..pieces.len()] }

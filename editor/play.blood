@@ -30,16 +30,18 @@ fn App.rules(a: App) -> play.Rules {
     let b = a.work.project
     play.Rules {
         meets: meets_of(b), order: order_of(b)
+        flat_pull: b.vector("Physics 2D", "gravity").vec3(), flat_bounce_from: b.number("Physics 2D", "bounce_threshold"), flat_calm_below: b.number("Physics 2D", "linear_sleep_tolerance"), flat_rounds: b.number("Physics 2D", "velocity_iterations").to_u64()
+        flat_surface: b.text("Physics 2D", "default_material"), flat_meets: meets_of(b, "Physics 2D"), flat_sees_triggers: b.on("Physics 2D", "queries_hit_triggers"), flat_sees_inside: b.on("Physics 2D", "queries_start_in_colliders")
         every: b.number("Time", "fixed_timestep"), most: b.number("Time", "maximum_allowed_timestep"), pace: b.number("Time", "time_scale"), pull: b.vector("Physics", "gravity").vec3()
         bounce_from: b.number("Physics", "bounce_threshold"), calm_below: b.number("Physics", "sleep_threshold"), rounds: b.number("Physics", "default_solver_iterations").to_u64(), surface: b.text("Physics", "default_material")
     }
 }
 
-/// For each layer, one bit for each layer that it bumps into.
-pub fn meets_of(b: Book) -> Vec<u32> {
+/// For each layer, one bit for each layer that it bumps into. 2D physics has a page of its own for that.
+pub fn meets_of(b: Book, page: str = "Physics") -> Vec<u32> {
     let out: Vec<u32> = [0xffff_ffff for _ in 0..32]
     let names = layers_of(b)
-    for pair in b.list("Physics", "layers_apart") {
+    for pair in b.list(page, "layers_apart") {
         let p = [x.trim().clone() for x in pair.split("/")]
         if p.len() != 2 { continue }
         // Numbers stay right when a layer gets another name. People may write names too.
@@ -71,6 +73,7 @@ fn App.begin_play(mut a: App) needs { Desk } {
         let problems: Vec<str> = []
         match try { let text = read_text(join(a.work.path, path))?; a.kinds.load_part("PhysicsMaterial", text, mut problems) catch { e => fail Trouble { why: e.why } } } { .Ok(p) => a.run.surfaces.insert(path.clone(), rough_of(a.kinds, p)), .Err(e) => a.log.add(.Warning, "$path: ${e.why}") }
     }
+    a.hand_flat_files()
     a.run.layers = layers_of(a.work.project)
     a.run.input.axes = [play.read_axis(x) for x in a.work.project.list("Input Manager", "axes")]
     // A guest tries the game, which always begins the same way then.

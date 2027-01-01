@@ -1,0 +1,8 @@
+/// 2D physics: bodies that fall, roll, stack and bump into each other on the plane of the screen. It
+/// knows nothing of scenes or files, asks for no time and no luck, and so gives the same numbers on
+/// every computer.
+Package {
+    name: "physics2d"
+    deps: [Dep { name: "math", source: .Blood, caps: [] }]
+    caps: []
+}

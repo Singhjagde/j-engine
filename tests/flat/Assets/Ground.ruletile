@@ -1,0 +1,40 @@
+{
+ "engine": "0.5.0",
+ "default_sprite": "Assets/Ground.png#Ground_15",
+ "rule_sprites": [
+  "Assets/Ground.png#Ground_0",
+  "Assets/Ground.png#Ground_1",
+  "Assets/Ground.png#Ground_2",
+  "Assets/Ground.png#Ground_3",
+  "Assets/Ground.png#Ground_4",
+  "Assets/Ground.png#Ground_5",
+  "Assets/Ground.png#Ground_6",
+  "Assets/Ground.png#Ground_7",
+  "Assets/Ground.png#Ground_8",
+  "Assets/Ground.png#Ground_9",
+  "Assets/Ground.png#Ground_10",
+  "Assets/Ground.png#Ground_11",
+  "Assets/Ground.png#Ground_12",
+  "Assets/Ground.png#Ground_13",
+  "Assets/Ground.png#Ground_14",
+  "Assets/Ground.png#Ground_15"
+ ],
+ "rules": [
+  ".#.##.#.",
+  ".x.##.#.",
+  ".#.#x.#.",
+  ".x.#x.#.",
+  ".#.##.x.",
+  ".x.##.x.",
+  ".#.#x.x.",
+  ".x.#x.x.",
+  ".#.x#.#.",
+  ".x.x#.#.",
+  ".#.xx.#.",
+  ".x.xx.#.",
+  ".#.x#.x.",
+  ".x.x#.x.",
+  ".#.xx.x.",
+  ".x.xx.x."
+ ]
+}

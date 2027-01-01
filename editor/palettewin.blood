@@ -1,0 +1,360 @@
+/// The window of the Tile Palette.
+namespace editor
+
+/// What the list of palettes does.
+@derive(Copy, Eq) priv enum PaletteLine { Show(u64), New, Reveal }
+
+fn App.show_palette(mut a: App) needs { Desk } {
+    let t = a.ui.theme
+    let z = a.text_part()
+    a.check_painter()
+    let palettes: Vec<str> = [p.clone() for p in a.work.files.all if asset_kind(p) == "palette"]
+    if !palettes.contains(a.painter.path) { let first = if palettes.is_empty() { "" } else { palettes[0].clone() }; a.open_palette(first) }
+    if !a.painter.path.is_empty() { let path = a.painter.path.clone(); a.want_asset(path) }
+
+    // The tools.
+    a.ui.group(w: gui.GROW, x: .Middle, pad: gui.Edges { t: 5.0, b: 3.0 }, gap: 1.0)
+    let now: Option<PaintTool> = if a.painter.map != 0 || a.painter.edit { a.painter.tool } else { .None }
+    for (tool, icon, name, tip) in paint_tools() {
+        let keys = a.keys_text(.Brush(tool_place(tool)))
+        if a.ui.button(name, face: .Tool, icon: icon, tight: true, on: now == .Some(tool), off: a.painter.map == 0 && !a.painter.edit, w: .Px(28.0), h: 22.0, tip: "$name${if keys.is_empty() { "" } else { " ($keys)" }}\n$tip") { a.start_painting(tool) }
+    }
+    a.ui.close()
+    a.ui.group(w: gui.GROW, x: .Middle, pad: gui.Edges { b: 4.0 }, gap: 1.0)
+    for (how, icon, name) in [(0u64, "turn-left", "Turn the Brush Left"), (1, "turn-right", "Turn the Brush Right"), (2, "flip-x", "Mirror the Brush Sideways"), (3, "flip-y", "Mirror the Brush Upside Down")] {
+        let keys = a.keys_text(.Brush(7 + how))
+        if a.ui.button(name, face: .Flat, icon: icon, tight: true, off: a.painter.brush.is_empty(), tip: "$name${if keys.is_empty() { "" } else { " ($keys)" }}") { a.turn_brush(how) }
+    }
+    a.ui.close()
+
+    // The tilemap that is painted.
+    let wide = a.ui.label_width
+    a.ui.label_width = 96.0 * z
+    a.ui.group(dir: .Column, w: gui.GROW, pad: gui.Edges { l: 6.0, r: 6.0, b: 5.0 }, gap: 4.0)
+    let maps = a.tilemaps()
+    if maps.is_empty() {
+        a.ui.group(w: gui.GROW, gap: 6.0, y: .Middle)
+        a.ui.text("There is no tilemap in this scene yet.", color: .Some(t.text_dim), w: gui.GROW, wrap: true)
+        if a.ui.button("Create Tilemap") { a.want(.Make(.Tiles)) }
+        a.ui.close()
+    } else {
+        let _ = a.ui.prop("Active Tilemap", tip: "The tools paint into this tilemap. Choosing another one in the Hierarchy changes it too.")
+        let at = maps.find_index({ id => id == a.painter.map }) ?? 0
+        if a.ui.choice("active tilemap", [a.doc.scene.name(id) for id in maps], mut at) { a.painter.map = maps[at]; a.painter.chosen = .None; a.painter.ghost_key = .None; a.ui.again = true }
+        a.ui.close()
+        a.hint_about_grid()
+    }
+    a.ui.close()
+    a.ui.label_width = wide
+
+    // The palette.
+    a.ui.bar(a.ui.key("palette bar"), 4.0, 2.0)
+    let (list, making) = (a.ui.key("palettes"), a.ui.key("new palette"))
+    let title = if palettes.is_empty() { "No Palette" } else { asset_name(a.painter.path) }
+    let button = a.ui.button_id(title)
+    if a.ui.button(title, face: .Bar, arrow: true, tip: "Choose another palette or make a new one") { a.below(list, button) }
+    let lines: Vec<gui.Item<PaletteLine>> = []
+    for i in 0..palettes.len() { lines.push(gui.Item { text: asset_name(palettes[i]), act: .Some(.Show(i)), on: .Some(palettes[i] == a.painter.path) }) }
+    if !palettes.is_empty() { lines.push(gui.Item { line: true }) }
+    lines.push(gui.Item { text: "Create New Palette…", icon: "plus", act: .Some(.New) })
+    if !palettes.is_empty() { lines.push(gui.Item { text: "Show in Project", act: .Some(.Reveal) }) }
+    if a.ui.menu(list, move lines) is .Some(x) {
+        match x {
+            .Show(i) => { let p = palettes[i].clone(); a.open_palette(p) }
+            .New => a.ask_palette(making, button)
+            .Reveal => { let p = a.painter.path.clone(); a.show_file(p) }
+        }
+    }
+    a.new_palette_window(making)
+    a.ui.fill()
+    if a.ui.button("Edit", face: .Bar, icon: "edit", on: a.painter.edit, off: a.painter.path.is_empty(), tip: "Use the tools on the palette itself, to lay out its tiles in another way") { a.painter.edit = !a.painter.edit; a.painter.chosen = .None; a.painter.ghost_key = .None; if a.painter.edit && a.painter.tool.is_none() { a.painter.tool = .Some(.Paint) } }
+    a.ui.end_bar()
+    if a.painter.path.is_empty() {
+        a.ui.group(dir: .Column, w: gui.GROW, h: gui.GROW, x: .Middle, fill: t.inner)
+        a.ui.notice("c-palette", "No palette yet", "A palette holds the tiles that you paint with. Make one, then drag pictures into it.")
+        a.ui.group(pad: gui.Edges { b: 24.0 })
+        if a.ui.button("Create Palette", face: .Main) { a.ask_palette(making, button) }
+        a.ui.close()
+        a.ui.close()
+        return
+    }
+    a.palette_canvas()
+    a.palette_foot()
+}
+fn tool_place(tool: PaintTool) -> u64 { paint_tools().find_index({ x => x.0 == tool }) ?? 0 }
+
+fn App.open_palette(mut a: App, path: str) {
+    if a.painter.path == path { return }
+    a.painter.path = path.clone()
+    a.painter.zoom = 0.0
+    a.painter.marked = .None
+    a.painter.going = .None
+    a.painter.ghost_key = .None
+    if a.painter.chosen is .Some((true, _)) { a.painter.chosen = .None }
+    a.ui.again = true
+}
+
+/// Small tiles on a large grid leave gaps everywhere, so the window offers to make both the same.
+priv fn App.hint_about_grid(mut a: App) {
+    if a.palette_part().is_none() || a.painter.map == 0 { return }
+    let (p, l) = (a.lattice_of(true), a.lattice_of(false))
+    let same = p.layout == l.layout && std.f64.abs(p.size.x - l.size.x) < 0.0001 && std.f64.abs(p.size.y - l.size.y) < 0.0001
+    if same { return }
+    let board = a.board_now(true)
+    if board is .Some(b) { if b.cells.is_empty() { return } }
+    a.ui.help_box(if p.layout != l.layout { "The cells of this palette have another form than those of the tilemap." } else { "The cells of this palette are ${cell_words(p)}, those of the tilemap ${cell_words(l)}." }, .Warning)
+    a.ui.group(w: gui.GROW)
+    a.ui.fill()
+    if a.ui.button("Fit the Grid", small: true, tip: "Gives the Grid of the tilemap the cells of the palette") { a.fit_grid(p) }
+    a.ui.close()
+}
+priv fn cell_words(l: scene.Lattice) -> str { "${scene.number_text(scene.tidy(l.size.x))} x ${scene.number_text(scene.tidy(l.size.y))} m" }
+
+/// The keys of a command, for hints.
+fn App.keys_text(a: App, act: Act) -> str { if a.acts.view_of()[a.info(act)].now is .Some(k) { k.text() } else { "" } }
+
+/// Gives the Grid above the tilemap the form and the size of other cells.
+fn App.fit_grid(mut a: App, l: scene.Lattice) {
+    let kind = a.kinds.find("Grid") ?? 0
+    let id = a.painter.map
+    while id != 0 {
+        let o = a.doc.scene.copy_of(id)
+        if o.part(kind) is .Some(i) {
+            let p = o.parts[i].clone()
+            a.kinds.set(mut p, "cell_size", .Vector(scene.Four { x: l.size.x, y: l.size.y, z: a.kinds.vector(p, "cell_size").z }))
+            a.kinds.set(mut p, "cell_layout", .Pick(match l.layout { .Rectangle => 0, .Hexagon => 1, .Isometric => 2 }))
+            a.doc.scene.change(id) { mut o => o.parts[i] = p.clone() }
+            a.acting("Fit the Grid")
+            a.painter.ghost_key = .None
+            a.ui.again = true
+            return
+        }
+        id = a.doc.scene.parent(id)
+    }
+    a.tell(.Warning, "This tilemap lies in no Grid. Put it under an object that has one.")
+}
+
+priv fn App.ask_palette(mut a: App, window: u64, button: u64) { a.painter.name = "New Palette"; a.painter.names = true; a.below(window, button) }
+
+/// The window that asks for the name and the form of a new palette.
+priv fn App.new_palette_window(mut a: App, id: u64) needs { Desk } {
+    if !a.ui.popup(id, gui.Style { dir: .Column, w: .Px(270.0 * a.text_part()), pad: gui.edges(8.0), gap: 4.0 }) { return }
+    let wide = a.ui.label_width
+    a.ui.label_width = 70.0 * a.text_part()
+    let _ = a.ui.prop("Name")
+    if a.painter.names { a.painter.names = false; let field = a.ui.key("palette name"); a.ui.focus_on(field) }
+    let e = a.ui.field("palette name", mut a.painter.name)
+    a.ui.close()
+    let _ = a.ui.prop("Grid", tip: "The form of the cells")
+    let _ = a.ui.choice("palette grid", ["Rectangle", "Hexagon", "Isometric"], mut a.painter.grid)
+    a.ui.close()
+    a.ui.text("The first pictures that you drag in decide how large the cells are.", wrap: true, w: gui.GROW, color: .Some(a.ui.theme.text_dim))
+    a.ui.group(w: gui.GROW, pad: gui.Edges { t: 4.0 })
+    a.ui.fill()
+    let go = a.ui.button("Create", face: .Main) || e.entered
+    a.ui.close()
+    a.ui.label_width = wide
+    a.ui.close()
+    if go { let (name, grid) = (a.painter.name.clone(), a.painter.grid); a.make_palette(name, grid); a.ui.hide_popups() }
+}
+
+/// Makes a palette in the folder that the Project window shows.
+fn App.make_palette(mut a: App, name: str, grid: u64) needs { Desk } {
+    let clean = tidy_name(name)
+    let p = a.kinds.make("TilePalette")
+    a.kinds.set(mut p, "cell_layout", .Pick(grid))
+    if grid == 2 { a.kinds.set(mut p, "cell_size", .Vector(scene.Four { x: 1.0, y: 0.5, z: 1.0 })) }
+    let path = a.free_path(a.folder_here(), if clean.is_empty() { "New Palette" } else { clean }, ".palette")
+    if (try write_text(join(a.work.path, path), write_asset(a.kinds, p))) is .Err(e) { a.say(.Error, "${base_name(path)} could not be made: ${e.why}"); return }
+    let root = a.work.path.clone()
+    a.work.files.look(a.kinds, root)
+    a.open_palette(path)
+}
+/// A name that a file can have.
+fn tidy_name(name: str) -> str { let out = name.trim().clone(); for c in ["/", "\\", ":", "*", "?", "\"", "<", ">", "|", "#"] { out = out.replace(c, "") }; out.trim().clone() }
+
+// The cells.
+
+/// Where things are in the window: the middle of its canvas and how long a meter is.
+@derive(Copy) priv struct Sheetmap { w: f32, h: f32, x: f64, y: f64, zoom: f32 }
+priv fn Sheetmap.to(s: Sheetmap, p: math.DVec2) -> (f32, f32) { (s.w * 0.5 + (p.x - s.x).to_f32() * s.zoom, s.h * 0.5 - (p.y - s.y).to_f32() * s.zoom) }
+priv fn Sheetmap.from(s: Sheetmap, x: f32, y: f32) -> math.DVec2 { math.DVec2 { x: s.x + ((x - s.w * 0.5) / s.zoom).to_f64(), y: s.y - ((y - s.h * 0.5) / s.zoom).to_f64() } }
+
+/// How much room the cells of a palette take up, in meters.
+priv fn room_of(l: scene.Lattice, b: scene.Board) -> (math.DVec2, math.DVec2) {
+    let (x0, y0, x1, y1) = b.cells.bounds() ?? (-3, -3, 3, 3)
+    let (low, high) = (math.DVec2 { x: 1.0e9, y: 1.0e9 }, math.DVec2 { x: -1.0e9, y: -1.0e9 })
+    for (x, y) in [(x0, y0), (x1 - 1, y0), (x0, y1 - 1), (x1 - 1, y1 - 1)] { for p in l.outline(x, y) { low = math.DVec2 { x: std.f64.min(low.x, p.x), y: std.f64.min(low.y, p.y) }; high = math.DVec2 { x: std.f64.max(high.x, p.x), y: std.f64.max(high.y, p.y) } } }
+    (low, high)
+}
+
+priv fn App.palette_canvas(mut a: App) needs { Desk } {
+    let t = a.ui.theme
+    let id = a.ui.key("cells")
+    let r = a.ui.rect(id)
+    let m = a.ui.touch(id)
+    a.ui.open(id, dir: .Stack, w: gui.GROW, h: gui.GROW, solid: true, clip: true, fill: t.inner)
+    a.ui.name(id, "Palette tiles")
+    let l = a.lattice_of(true)
+    let here = a.board_now(true)
+    if here.is_none() || r.w < 8.0 { a.ui.close(); return }
+    let b = here ?? scene.Board {}
+    let side = l.size.x.to_f32()
+    if a.painter.zoom <= 0.0 || a.painter.fit_w > 0.0 && (a.painter.fit_w != r.w || a.painter.fit_h != r.h) {
+        a.painter.fit_w = r.w
+        a.painter.fit_h = r.h
+        let (low, high) = room_of(l, b)
+        let (w, h) = ((high.x - low.x).to_f32(), (high.y - low.y).to_f32())
+        a.painter.zoom = std.f32.clamp(std.f32.min((r.w - 24.0) / std.f32.max(w, 0.0001), (r.h - 24.0) / std.f32.max(h, 0.0001)), 4.0 / side, 64.0 / side)
+        a.painter.x = (low.x + high.x) * 0.5
+        a.painter.y = (low.y + high.y) * 0.5
+    }
+    let (mx, my) = { let (x, y) = a.ui.mouse(); (x - r.x, y - r.y) }
+    let free = !a.ui.is_covered()
+    // The wheel zooms around the mouse. The middle or the right button moves the cells, and Alt with the left one.
+    let turned = a.ui.input.scroll_y
+    if m.over && turned != 0.0 && free {
+        let (old, new) = (a.painter.zoom, std.f32.clamp(a.painter.zoom * std.f32.pow(1.15, std.f32.clamp(turned, -5.0, 5.0)), 4.0 / side, 400.0 / side))
+        a.painter.x += ((mx - r.w * 0.5) * (1.0 / old - 1.0 / new)).to_f64()
+        a.painter.y -= ((my - r.h * 0.5) * (1.0 / old - 1.0 / new)).to_f64()
+        a.painter.zoom = new
+        a.painter.fit_w = 0.0
+        a.ui.input.scroll_y = 0.0
+        a.ui.again = true
+    }
+    if m.over && free && (a.ui.input.pressed[1] || a.ui.input.pressed[2] || m.pressed && a.ui.input.mods.alt) { a.painter.pan = true }
+    if !(a.ui.input.down[0] || a.ui.input.down[1] || a.ui.input.down[2]) { a.painter.pan = false }
+    if a.painter.pan { a.ui.cursor = .Hand; a.painter.fit_w = 0.0; a.painter.x -= (a.ui.input.dx / a.ui.scale / a.painter.zoom).to_f64(); a.painter.y += (a.ui.input.dy / a.ui.scale / a.painter.zoom).to_f64() }
+    let s = Sheetmap { w: r.w, h: r.h, x: a.painter.x, y: a.painter.y, zoom: a.painter.zoom }
+
+    let goes = if a.painter.going is .Some(g) { g.palette } else { false }
+    let cell: Option<(i32, i32)> = if (m.over || goes || a.carry.is_on() && a.ui.within(id)) && free && !a.painter.pan { .Some(l.cell(s.from(mx, my))) } else { .None }
+    let over: Option<(bool, (i32, i32))> = if cell is .Some(c) { .Some((true, c)) } else { .None }
+    if over.is_some() { if a.painter.over != over { a.painter.over = over; a.ui.again = true } } else if a.painter.over is .Some((true, _)) { a.painter.over = .None; a.ui.again = true }
+    if m.pressed && !a.painter.pan { a.ui.take_keys(id) }
+    a.paint(true, l, cell, m.pressed && !a.painter.pan)
+    a.look_ahead(true, l, cell)
+    let shown = if a.painter.ghost is .Some((true, g)) { g.clone() } else { a.board_now(true) ?? b }
+
+    // What is dragged in becomes tiles.
+    if cell is .Some(c) && !a.carry.files.is_empty() {
+        let fits = a.carry.files.all({ f => makes_tile(asset_kind(f)) })
+        if fits { a.carry.fits = true; if a.carry.dropped { let files = a.carry.files.clone(); a.add_to_palette(files, c) } }
+    }
+
+    // The tiles, those behind first.
+    let all = shown.cells.all()
+    if l.layout != .Rectangle { all.sort_by_key({ c => if l.layout == .Isometric { (-(c.0 + c.1), c.0) } else { (-c.1, c.0) } }) }
+    for (x, y, c) in all {
+        if c.tile.to_u64() > shown.tiles.len() { continue }
+        let (cx, cy) = s.to(l.middle(x, y))
+        let (w, h) = (l.size.x.to_f32() * s.zoom, l.size.y.to_f32() * s.zoom)
+        if cx + w < 0.0 || cy + h * 2.0 < 0.0 || cx - w > r.w || cy - h > r.h { continue }
+        let path = shown.tiles[c.tile.to_u64() - 1].clone()
+        a.draw_tile(path, c.turn, l, gui.Rect { x: cx - w * 0.5, y: cy - h * 0.5, w, h })
+    }
+    // The grid, and what is chosen.
+    let low = s.from(0.0, r.h)
+    let high = s.from(r.w, 0.0)
+    let small = std.f64.min(l.size.x, l.size.y).to_f32() * s.zoom
+    if small > 5.0 { for e in l.lines(l.cells_in(low, high)) { let (p, q) = (s.to(e.0), s.to(e.1)); a.ui.draw_line(p.0, p.1, q.0, q.1, 1.0, gui.fade(t.text, 0.16)) } }
+    for (p, color) in a.framed_cells(true) { for e in l.edge(p) { let (u, v) = (s.to(e.0), s.to(e.1)); a.ui.draw_line(u.0, u.1, v.0, v.1, 2.0, color) } }
+    if shown.cells.is_empty() { a.ui.draw_text("Drag tiles, sprites or pictures here.", r.w * 0.5, r.h * 0.5, 0.5, a.ui.text_size, t.text_dim) }
+    a.ui.close()
+}
+
+/// Draws a tile into its cell.
+fn App.draw_tile(mut a: App, path: str, turn: u32, l: scene.Lattice, place: gui.Rect) {
+    let face = a.tile_face(path)
+    if face.is_empty() { a.ui.draw_icon("tile", place.x + place.w * 0.2, place.y + place.h * 0.2, std.f32.min(place.w, place.h) * 0.6, gui.fade(gui.WHITE, 0.4)); return }
+    if l.layout == .Rectangle { let _ = a.draw_face(face, place, turn); return }
+    // Blocks reach out of their diamond, so the picture is as wide as its cell and stands on its pivot.
+    let .Some(f) = a.face(face) else { return }
+    let size = place.w / std.f32.max(f.piece.w.to_f32(), 1.0)
+    let (w, h) = (f.piece.w.to_f32() * size, f.piece.h.to_f32() * size)
+    let _ = a.draw_face(face, gui.Rect { x: place.x + place.w * 0.5 - w * f.piece.pivot_x.to_f32(), y: place.y + place.h * 0.5 - h * (1.0 - f.piece.pivot_y.to_f32()), w, h }, turn)
+}
+
+/// What the brush holds, and which cell the mouse is on.
+priv fn App.palette_foot(mut a: App) {
+    let t = a.ui.theme
+    a.ui.bar(a.ui.key("palette foot"), 6.0, 2.0)
+    let b = a.painter.brush.patch()
+    let words = if a.painter.brush.is_empty() { "Choose tiles in the palette" } else if a.painter.brush.dabs.len() == 1 { asset_name(a.painter.brush.dabs[0].tile) } else { "${b.w} x ${b.h} cells" }
+    a.ui.text(words, color: .Some(if a.painter.brush.is_empty() { t.text_dim } else { t.text }), w: gui.GROW)
+    if a.painter.over is .Some((_, c)) { a.ui.text("${c.0}, ${c.1}", color: .Some(t.text_dim)) }
+    a.ui.end_bar()
+}
+
+// Tiles out of pictures.
+
+fn makes_tile(kind: str) -> bool { kind == "tile" || kind == "rule tile" || kind == "animated tile" || kind == "sprite" || kind == "texture" }
+
+/// Puts files into the palette that shows. Pictures become tiles, and the sprites of a sheet keep the
+/// order that they have in it. `at` is the cell of the first one.
+fn App.add_to_palette(mut a: App, files: Vec<str>, at: (i32, i32)) needs { Desk } {
+    let .Some(part) = a.palette_part() else { return }
+    let b = a.kinds.board(part)
+    let (folder, last) = (parent(a.painter.path), ReadSheet {})
+    // Each tile with its cell, seen from the mouse.
+    let tiles: Vec<(str, i32, i32)> = []
+    let size: Option<math.DVec2> = .None
+    for file in files {
+        let kind = asset_kind(file)
+        let next = tiles.len().to_i32()
+        if kind != "sprite" && kind != "texture" { tiles.push((file.clone(), next, 0)); continue }
+        let sprites = if kind == "texture" { a.work.files.sprites_of(file) } else { [] }
+        let sheet = !sprites.is_empty()
+        if !sheet { sprites = [file.clone()] }
+        let .Some((pieces, density)) = a.pieces_of(sprites, mut last) else { a.say(.Error, "${base_name(scene.file_of(file))} could not be read as a picture."); continue }
+        if size.is_none() { let w = pieces[0].w; let h = pieces[0].h; for p in pieces { w = std.num.min(w, p.w); h = std.num.min(h, p.h) }; size = .Some(math.DVec2 { x: w.to_f64() / density, y: h.to_f64() / density }) }
+        let places = scene.sheet_cells(pieces)
+        let home = if sheet || kind == "sprite" { join(folder, "${stem(base_name(scene.file_of(file)))} Tiles") } else { folder.clone() }
+        for i in 0..sprites.len() { if a.tile_for(sprites[i], home) is .Some(tile) { tiles.push((tile, if sheet { places[i].0 } else { next }, places[i].1)) } }
+    }
+    if tiles.is_empty() { return }
+    // The first tiles say how large the cells are.
+    if b.cells.is_empty() && size is .Some(s) {
+        let old = a.kinds.vector(part, "cell_size")
+        let y = if a.kinds.picked(part, "cell_layout") == "Isometric" { s.x * old.y / std.f64.max(old.x, 0.0001) } else { s.y }
+        a.kinds.set(mut part, "cell_size", .Vector(scene.Four { x: scene.tidy(s.x), y: scene.tidy(y), z: old.z }))
+    }
+    if b.cells.is_empty() { a.painter.zoom = 0.0 }
+    // Everything goes down together until nothing is in its way.
+    let down = at.1
+    while tiles.any({ t => b.cells.at(at.0 + t.1, down + t.2).tile != 0 }) { down -= 1 }
+    for t in tiles { b.put(at.0 + t.1, down + t.2, t.0) }
+    b.write(a.kinds, mut part)
+    let path = a.painter.path.clone()
+    a.change_asset(path, part, "Add Tiles")
+    a.painter.ghost_key = .None
+    let root = a.work.path.clone()
+    a.work.files.look(a.kinds, root)
+    a.ui.again = true
+}
+
+/// The pieces of sprites of one picture, and how many of its pixels are a meter.
+priv fn App.pieces_of(a: App, sprites: Vec<str>, mut last: ReadSheet) -> Option<(Vec<scene.Piece>, f64)> needs { Desk } {
+    a.read_sheet(sprites[0], mut last)
+    let .Some(x) = last.picture else { return .None }
+    let import = show.read_import(a.kinds, last.settings)
+    let all = a.kinds.sprites(import)
+    let out: Vec<scene.Piece> = []
+    for s in sprites { let name = scene.sprite_name(s); out.push(if name.is_empty() { a.kinds.whole_piece(import, x.0, x.1) } else if all.find_index({ q => q.name == name }) is .Some(i) { all[i].piece } else { return .None }) }
+    .Some((out, std.f64.max(a.kinds.number(import, "pixels_per_unit"), 0.001)))
+}
+
+/// The tile that shows a sprite. One that is there already is used again.
+fn App.tile_for(mut a: App, sprite: str, folder: str) -> Option<str> needs { Desk } {
+    let root = a.work.path.clone()
+    let path = join(folder, "${asset_name(sprite)}.tile")
+    if Desk.exists(join(root, path)) {
+        if a.part_now(path, "tile") is .Some(p) { if a.kinds.text(p, "sprite") == sprite { return .Some(path) } }
+        path = a.free_path(folder, asset_name(sprite), ".tile")
+    }
+    let p = a.kinds.make("Tile")
+    a.kinds.set(mut p, "sprite", .Asset(sprite.clone()))
+    let done = try { if !Desk.exists(join(root, folder)) { Desk.make_folder(join(root, folder))? }; write_text(join(root, path), write_asset(a.kinds, p))? }
+    if done is .Err(e) { a.say(.Error, "${base_name(path)} could not be made: ${e.why}"); return .None }
+    .Some(path)
+}

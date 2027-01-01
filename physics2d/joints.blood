@@ -1,0 +1,246 @@
+/// Joints: what holds two bodies together, or one to the world.
+namespace physics2d
+
+/// `Rope` keeps two points at a distance, `Point` keeps them in one place, and `Line` keeps the second
+/// one on a line through the first.
+@derive(Copy, Eq, Show) pub enum Holds { Rope, Point, Line }
+
+@derive(Copy) pub struct Joint {
+    holds: Holds = .Point
+    /// The two bodies. `None` is the world itself.
+    a: Option<u64> = .None
+    b: Option<u64> = .None
+    /// The point that is held, seen from the origin of each body, or a place of the world.
+    on_a: math.DVec2 = math.DVec2.ZERO
+    on_b: math.DVec2 = math.DVec2.ZERO
+    /// A line: where it goes, seen from `a`.
+    way: math.DVec2 = math.DVec2 { x: 1.0, y: 0.0 }
+    /// A rope: how long it is, and whether it only keeps both from going further apart.
+    long: f64 = 1.0
+    slack: bool = false
+    /// Both keep the same angle between them: `angle` is that of `b` seen from `a`, in radians.
+    /// Limits and motors count from it, too.
+    steady: bool = false
+    angle: f64 = 0.0
+    /// A spring instead of something hard: how often it swings in a second, and how quickly it stops.
+    beats: f64 = 0.0
+    damping: f64 = 0.0
+    /// Takes away this part of what is wrong in every step, instead of a spring. With 0 it only brakes.
+    creep: Option<f64> = .None
+    /// How strong it holds and turns at most.
+    most: f64 = 1.0e300
+    most_turning: f64 = 1.0e300
+    /// A line whose angle is steady is driven and stopped along its way, all others by turning.
+    limits: bool = false
+    low: f64 = 0.0
+    high: f64 = 0.0
+    motor: bool = false
+    motor_speed: f64 = 0.0
+    motor_force: f64 = 0.0
+    /// Whether the two bodies bump into each other.
+    meets: bool = false
+    /// It breaks when more than this pulls or twists it.
+    breaks_at: f64 = 1.0e300
+    breaks_turning: f64 = 1.0e300
+    broken: bool = false
+    /// What the owner calls it.
+    id: u64 = 0
+    /// What holds the points, and what turns both, in the last part of a step.
+    push: math.DVec2 = math.DVec2.ZERO
+    twist: f64 = 0.0
+    spring: f64 = 0.0
+    drive: f64 = 0.0
+    stop_low: f64 = 0.0
+    stop_high: f64 = 0.0
+    /// The points where the bodies stand when the step begins.
+    from_a: math.DVec2 = math.DVec2.ZERO
+    from_b: math.DVec2 = math.DVec2.ZERO
+    apart: math.DVec2 = math.DVec2.ZERO
+    line: math.DVec2 = math.DVec2.ZERO
+    wrong: f64 = 0.0
+}
+
+/// Adds a joint between bodies.
+pub fn World.hold(mut w: World, joint: Joint) -> u64 {
+    w.joints.push(Joint { broken: false, ..joint })
+    for x in [joint.a, joint.b] { if x is .Some(i) { w.wake(i) } }
+    w.joints.len() - 1
+}
+
+/// How far the second body is turned against the first one, in radians.
+pub fn World.between(w: World, a: Option<u64>, b: Option<u64>) -> f64 { w.angle_of(b) - w.angle_of(a) }
+priv fn World.angle_of(w: World, body: Option<u64>) -> f64 { if body is .Some(i) { w.bodies[i].angle } else { 0.0 } }
+
+/// Where a point of a body is in the world, seen from the middle of its mass.
+priv fn World.from_middle(w: World, body: Option<u64>, on: math.DVec2) -> math.DVec2 { if body is .Some(i) { w.bodies[i].turn.mul(on.sub(w.bodies[i].middle)) } else { on } }
+priv fn World.middle_of(w: World, body: Option<u64>) -> math.DVec2 { if body is .Some(i) { w.bodies[i].at } else { math.DVec2.ZERO } }
+/// Where a point that a joint holds is in the world.
+pub fn World.held_at(w: World, body: Option<u64>, on: math.DVec2) -> math.DVec2 { w.middle_of(body).add(w.from_middle(body, on)) }
+/// How far along its line, or around its point, a joint is now.
+pub fn World.joint_at(w: World, j: Joint) -> f64 {
+    if j.holds == .Line && j.steady { w.held_at(j.b, j.on_b).sub(w.held_at(j.a, j.on_a)).dot(if j.a is .Some(i) { w.bodies[i].turn.mul(j.way) } else { j.way }) } else { w.between(j.a, j.b) - j.angle }
+}
+
+fn World.prepare_joints(mut w: World) {
+    for i in 0..w.joints.len() {
+        let j = w.joints[i]
+        j.from_a = w.from_middle(j.a, j.on_a)
+        j.from_b = w.from_middle(j.b, j.on_b)
+        j.apart = w.middle_of(j.b).sub(w.middle_of(j.a))
+        j.line = if j.a is .Some(k) { w.bodies[k].turn.mul(j.way) } else { j.way }
+        j.wrong = w.between(j.a, j.b) - j.angle
+        w.joints[i] = j
+    }
+}
+
+priv fn world_motion() -> Motion { Motion { speed: math.DVec2.ZERO, spin: 0.0 } }
+
+/// The push between two points that changes their speed by `-speed`.
+priv fn against_speed(a: Ease, b: Ease, p: math.DVec2, q: math.DVec2, speed: math.DVec2) -> math.DVec2 {
+    let xx = a.light.x + b.light.x + p.y * p.y * a.easy + q.y * q.y * b.easy
+    let yy = a.light.y + b.light.y + p.x * p.x * a.easy + q.x * q.x * b.easy
+    let xy = -p.x * p.y * a.easy - q.x * q.y * b.easy
+    let all = xx * yy - xy * xy
+    if all > 1.0e-30 { return v(-(yy * speed.x - xy * speed.y) / all, -(xx * speed.y - xy * speed.x) / all) }
+    // One of the two can move along one axis only.
+    v(if xx > 0.0 { -speed.x / xx } else { 0.0 }, if yy > 0.0 { -speed.y / yy } else { 0.0 })
+}
+
+/// Everything that one joint needs while it is worked out.
+@derive(Copy) priv struct Pair { a: Motion, b: Motion, x: Ease, y: Ease, p: math.DVec2, q: math.DVec2 }
+priv fn Pair.kick(mut t: Pair, push: math.DVec2) { t.a.kick(t.x, push.neg(), t.p); t.b.kick(t.y, push, t.q) }
+priv fn Pair.twist(mut t: Pair, twist: f64) { t.a.spin -= t.x.easy * twist; t.b.spin += t.y.easy * twist }
+priv fn Pair.speed(t: Pair) -> math.DVec2 { t.b.at(t.q).sub(t.a.at(t.p)) }
+/// 1 divided by what turning both against each other costs.
+priv fn Pair.hard_turning(t: Pair) -> f64 { let all = t.x.easy + t.y.easy; if all > 0.0 { 1.0 / all } else { 0.0 } }
+
+/// One round over all joints. In the first round of a part, they also pull their bodies together.
+fn World.solve_joints(mut w: World, mut m: Vec<Motion>, e: Vec<Ease>, pulls: bool, h: f64, step: f64) {
+    let firm = Soft.of(std.f64.min(60.0, 0.25 / h), 2.0, h)
+    for i in 0..w.joints.len() {
+        let j = w.joints[i]
+        if j.broken || w.rests(j.a) && w.rests(j.b) { continue }
+        let (a, b) = (if j.a is .Some(k) { m[k] } else { world_motion() }, if j.b is .Some(k) { m[k] } else { world_motion() })
+        let t = Pair { a, b, x: if j.a is .Some(k) { e[k] } else { Ease {} }, y: if j.b is .Some(k) { e[k] } else { Ease {} }, p: a.turn.mul(j.from_a), q: b.turn.mul(j.from_b) }
+        let apart = j.apart.add(b.shift).sub(a.shift).add(t.q).sub(t.p)
+        let line = a.turn.mul(j.line)
+        let slides = j.holds == .Line && j.steady
+        if pulls {
+            // Warm: what was needed in the last part.
+            let along = line.scale(j.spring + if slides { j.drive + j.stop_low - j.stop_high } else { 0.0 })
+            t.kick(if j.holds == .Line { j.push.add(along) } else { j.push })
+            t.twist(j.twist + if slides { 0.0 } else { j.drive + j.stop_low - j.stop_high })
+        }
+        // What is always soft stays so in both rounds; what is hard only pulls in the first.
+        let springy = j.beats > 0.0
+        let how = if springy { Soft.of(j.beats, j.damping, h) } else if j.creep is .Some(c) { Soft { pull: c / step, weight: 1.0, give: 0.0 } } else if pulls { firm } else { Soft {} }
+        let hard = if pulls { firm } else { Soft {} }
+
+        let angle = j.wrong + b.angle - a.angle
+        if j.steady {
+            let s = if j.holds == .Line { hard } else { how }
+            let most = j.most_turning * h
+            let new = std.f64.clamp(j.twist - t.hard_turning() * s.weight * (t.b.spin - t.a.spin + angle * s.pull) - s.give * j.twist, -most, most)
+            t.twist(new - j.twist)
+            j.twist = new
+        }
+        if slides { let cost = hardness(t.x, t.y, t.p.add(apart), t.q, line); j.drive_along(mut t, apart, line, cost, hard, h) } else { j.drive_around(mut t, angle, hard, h) }
+
+        match j.holds {
+            .Point => {
+                let old = j.push
+                let more = against_speed(t.x, t.y, t.p, t.q, t.speed().add(apart.scale(how.pull))).scale(how.weight).sub(old.scale(how.give))
+                let (new, most) = (old.add(more), j.most * h)
+                let size = new.length()
+                if size > most { new = new.scale(most / size) }
+                t.kick(new.sub(old))
+                j.push = new
+            }
+            .Rope => {
+                let far = apart.length()
+                let way = if far > 1.0e-9 { apart.scale(1.0 / far) } else { v(0.0, 1.0) }
+                let (long, old) = (far - j.long, j.push.dot(way))
+                let cost = hardness(t.x, t.y, t.p, t.q, way)
+                let speed = t.speed().dot(way)
+                let new = if j.slack && long < 0.0 { old - cost * (speed + long / h) } else { old - cost * how.weight * (speed + long * how.pull) - how.give * old }
+                // A rope pulls, and never pushes.
+                if j.slack { new = std.f64.min(new, 0.0) }
+                t.kick(way.scale(new - old))
+                j.push = way.scale(new)
+            }
+            .Line => {
+                // Along the line there may be a spring; across it, nothing gives.
+                if springy {
+                    let (cost, old) = (hardness(t.x, t.y, t.p.add(apart), t.q, line), j.spring)
+                    let new = old - cost * how.weight * (speed_along(t, apart, line) + apart.dot(line) * how.pull) - how.give * old
+                    t.kick_line(apart, line, new - old)
+                    j.spring = new
+                }
+                let side = left_of(line)
+                let (cost, old) = (hardness(t.x, t.y, t.p.add(apart), t.q, side), j.push.dot(side))
+                let new = old - cost * hard.weight * (speed_along(t, apart, side) + apart.dot(side) * hard.pull) - hard.give * old
+                t.kick_line(apart, side, new - old)
+                j.push = side.scale(new)
+            }
+        }
+        if j.a is .Some(k) { m[k] = t.a }
+        if j.b is .Some(k) { m[k] = t.b }
+        w.joints[i] = j
+    }
+}
+priv fn World.rests(w: World, body: Option<u64>) -> bool { if body is .Some(i) { let b = w.bodies[i]; b.moves != .Freely || b.asleep } else { true } }
+
+/// How fast the second body goes along a line that turns with the first one.
+priv fn speed_along(t: Pair, apart: math.DVec2, way: math.DVec2) -> f64 { t.b.at(t.q).sub(t.a.at(t.p.add(apart))).dot(way) }
+priv fn Pair.kick_line(mut t: Pair, apart: math.DVec2, way: math.DVec2, push: f64) { t.a.kick(t.x, way.scale(-push), t.p.add(apart)); t.b.kick(t.y, way.scale(push), t.q) }
+
+/// How fast the motor wants to go. It does not push against its own limits.
+priv fn Joint.driven(j: Joint, at: f64, h: f64) -> f64 { if j.limits { std.f64.min(std.f64.max(j.motor_speed, std.f64.min(j.low - at, 0.0) / h), std.f64.max(j.high - at, 0.0) / h) } else { j.motor_speed } }
+
+/// The motor and the two ends of something that slides.
+priv fn Joint.drive_along(mut j: Joint, mut t: Pair, apart: math.DVec2, line: math.DVec2, cost: f64, hard: Soft, h: f64) {
+    if j.motor {
+        let most = j.motor_force * h
+        let new = std.f64.clamp(j.drive - cost * (speed_along(t, apart, line) - j.driven(apart.dot(line), h)), -most, most)
+        t.kick_line(apart, line, new - j.drive)
+        j.drive = new
+    }
+    if !j.limits { return }
+    for low in [true, false] {
+        let (sign, old) = (if low { 1.0f64 } else { -1.0f64 }, if low { j.stop_low } else { j.stop_high })
+        let room = if low { apart.dot(line) - j.low } else { j.high - apart.dot(line) }
+        let new = stopped(old, cost, speed_along(t, apart, line) * sign, room, hard, h)
+        if low { j.stop_low = new } else { j.stop_high = new }
+        t.kick_line(apart, line, (new - old) * sign)
+    }
+}
+/// The same for what turns.
+priv fn Joint.drive_around(mut j: Joint, mut t: Pair, angle: f64, hard: Soft, h: f64) {
+    let cost = t.hard_turning()
+    if j.motor {
+        let most = j.motor_force * h
+        let new = std.f64.clamp(j.drive - cost * (t.b.spin - t.a.spin - j.driven(angle, h)), -most, most)
+        t.twist(new - j.drive)
+        j.drive = new
+    }
+    if !j.limits { return }
+    for low in [true, false] {
+        let (sign, old) = (if low { 1.0f64 } else { -1.0f64 }, if low { j.stop_low } else { j.stop_high })
+        let new = stopped(old, cost, (t.b.spin - t.a.spin) * sign, if low { angle - j.low } else { j.high - angle }, hard, h)
+        if low { j.stop_low = new } else { j.stop_high = new }
+        t.twist((new - old) * sign)
+    }
+}
+/// What an end needs to hold, which only ever pushes back.
+priv fn stopped(old: f64, cost: f64, speed: f64, room: f64, hard: Soft, h: f64) -> f64 {
+    std.f64.max(if room > 0.0 { old - cost * (speed + room / h) } else { old - cost * hard.weight * (speed + room * hard.pull) - hard.give * old }, 0.0)
+}
+
+/// Lets go where more was needed than a joint can bear. `h` is how long a part of a step is.
+fn World.break_joints(mut w: World, h: f64) {
+    for j in mut w.joints {
+        let pull = if j.holds == .Line { v(j.push.length(), j.spring + if j.steady { j.drive + j.stop_low - j.stop_high } else { 0.0 }).length() } else { j.push.length() }
+        let twist = std.f64.abs(j.twist + if j.holds == .Line && j.steady { 0.0 } else { j.drive + j.stop_low - j.stop_high })
+        if !j.broken && (pull / h > j.breaks_at || twist / h > j.breaks_turning) { j.broken = true }
+    }
+}

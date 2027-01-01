@@ -831,3 +831,405 @@ test "a scene that another program changed is read again" {
         assert s.does("wait 4") && s.app.doc.scene.name(id) == "Four"
     }
 }
+
+/// Puts a picture into the project. `on` tells which pixels show.
+priv fn Session.paints(mut s: Session, path: str, rows: Vec<str>) needs { editor.Desk } {
+    let pixels: Vec<u8> = []
+    for r in rows { for i in 0..r.len() { let c = r.byte(i); for x in [if c == 'b' { 40u8 } else { 230u8 }, 120, if c == 'b' { 240 } else { 60 }, if c == '.' { 0 } else { 255 }] { pixels.push(x) } } }
+    let file: Vec<u8> = image.png_encode(image.Image { w: rows[0].len().to_u32(), h: rows.len().to_u32(), pixels }) ?? []
+    let _ = try { editor.Desk.write("${s.app.work.path}/$path", file)? }
+    s.app.work.files.next_look = 0.0
+    for _ in 0..3 { s.show([]) }
+}
+
+priv const TWO: [str; 8] = ["aaaaaaaabbbbbbbb", "aaaaaaaabbbbbbbb", "aaaaaaaabbbbbbbb", "aaaaaaaabbbbbbbb", "aaaaaaaabbbbbbbb", "aaaaaaaabbbbbbbb", "aaaaaaaabbbbbbbb", "aaaaaaaabbbbbbbb"]
+priv const TWO_CUT: str = "{\"sprite_mode\": \"Multiple\", \"pixels_per_unit\": 8, \"filter_mode\": \"Point (no filter)\", \"sprites\": [\"0 0 8 8  0.5 0  0 0 0 0  Left\", \"8 0 8 8  0.5 0.5  0 0 0 0  Right\"]}"
+
+test "a sheet is cut up, used, renamed and moved with its settings" {
+    provide { std.sys.Host, editor.Desk.InMemory } {
+        let s = started()?
+        s.paints("Assets/Two.png", TWO.to_vec())
+        s.puts("Assets/Two.png.meta", TWO_CUT)
+        assert s.app.work.files.sprites_of("Assets/Two.png") == ["Assets/Two.png#Left", "Assets/Two.png#Right"]
+        // The file with the settings never shows by itself.
+        assert !s.app.work.files.rows.any({ r => r.name.ends_with(".meta") })
+        assert s.does("add Square name=One\nset One.SpriteRenderer.sprite=Assets/Two.png#Right\nwait 0.1")
+        let c = s.app.stage.cuts.get_cloned_str("Assets/Two.png#Right")
+        assert c is .Some(x) && x.piece.x == 8 && x.unit == 8.0 && x.w() == 1.0
+        // Names that are not there are explained.
+        let r = editor.Robot.new("set One.SpriteRenderer.sprite=Assets/Two.png#Middle")
+        s.work(mut r)
+        assert r.trouble.contains("no sprite called Middle") && r.trouble.contains("Left, Right")
+        // Another name in the Sprite Editor reaches the scene.
+        s.app.edit_sprites("Assets/Two.png")
+        for _ in 0..4 { s.show([]) }
+        assert s.app.sprites.list.len() == 2
+        s.app.sprites.list[1].name = "Blue"
+        let names = s.app.sprites.renamed(s.app.kinds)
+        s.app.apply_sprites(names)
+        for _ in 0..3 { s.show([]) }
+        let id = s.app.doc.scene.find("One")
+        assert s.held(id, "SpriteRenderer", "sprite") == .Asset("Assets/Two.png#Blue") && s.gets("Assets/Two.png.meta").contains("Blue")
+        assert s.does("click \"Close\"\nwait 0.1")
+        // Moved by the Project window, settings and scenes follow.
+        assert s.does("check")
+        assert s.does("drag \"Two\" to \"Scenes\" 2\nwait 0.2")
+        assert s.gets("Assets/Scenes/Two.png.meta").contains("Blue") && s.gets("Assets/Two.png.meta").is_empty()
+        assert s.held(id, "SpriteRenderer", "sprite") == .Asset("Assets/Scenes/Two.png#Blue")
+    }
+}
+
+test "an atlas packs pictures, and packs them again when it changes" {
+    provide { std.sys.Host, editor.Desk.InMemory } {
+        let s = started()?
+        s.paints("Assets/Two.png", TWO.to_vec())
+        s.puts("Assets/Two.png.meta", TWO_CUT)
+        s.paints("Assets/One.png", ["aaaa", "a..a", "aaaa"])
+        s.puts("Assets/All.spriteatlas", "{\"objects_for_packing\": [\"Assets/Two.png\", \"Assets/One.png\"]}")
+        assert s.does("add Square name=A\nset A.SpriteRenderer.sprite=Assets/Two.png#Right\nadd Square name=B\nset B.SpriteRenderer.sprite=Assets/One.png\nwait 0.1")
+        let (a, b) = (s.app.stage.cuts.get_cloned_str("Assets/Two.png#Right") ?? show.Cut {}, s.app.stage.cuts.get_cloned_str("Assets/One.png") ?? show.Cut {})
+        // Both are parts of one picture with one surface, and as large as before.
+        assert a.picture == b.picture && a.surface == b.surface && a.picture != 0 && a.wide == b.wide
+        assert a.w() == 1.0 && b.piece.w == 4 && b.piece.h == 3
+        assert s.does("click \"All\"\nwait 0.1\nsee \"Objects For Packing\"")
+        s.puts("Assets/All.spriteatlas", "{\"objects_for_packing\": [\"Assets/One.png\"]}")
+        // The clock of these tests stands still, so nothing else tells that the file is new.
+        s.app.stage.forget()
+        assert s.does("wait 0.1")
+        assert s.app.stage.packed.contains_str("Assets/One.png") && !s.app.stage.packed.contains_str("Assets/Two.png")
+    }
+}
+
+test "every 2D object of the menu can be made, and tiles lie on a grid" {
+    provide { std.sys.Host, editor.Desk.InMemory } {
+        let s = started()?
+        for (_, all) in editor.flat_objects() { for n in all { s.app.make(n, 0); s.show([]) } }
+        for name in ["Circle", "Isometric Diamond", "Static Sprite", "Dynamic Sprite", "Sprite Mask", "Pixel Perfect Camera", "Grid/Tilemap"] { assert s.app.doc.scene.find(name) != 0 }
+        let light = s.does("add GlobalLight2D\nadd SpotLight2D position=[0, 2, 0]\nadd FreeformLight2D\nadd SpriteLight2D\nwait 0.1")
+        assert light && s.app.stage.world.flats.len() == 4
+        // One grid for each kind of cells, and a second tilemap on the same grid.
+        let grid = s.app.doc.scene.find("Grid")
+        assert s.does("add Tilemap in Grid name=Front\nwait 0.1") && s.app.doc.scene.parent(s.app.doc.scene.find("Grid/Front")) == grid
+    }
+}
+
+test "2D physics has its own settings, and new colliders fit their sprites" {
+    provide { std.sys.Host, editor.Desk.InMemory } {
+        let s = started()?
+        assert s.does("size 1280 1000\nclick \"Edit\"\nclick \"Project Settings…\"\nwait 0.2\nclick \"Physics 2D\"\nwait 0.1\nsee \"Layer Collision Matrix\"\nsee \"Velocity Iterations\"\nclick \"Disable All\"\nwait 0.1")
+        assert editor.meets_of(s.app.work.project, "Physics 2D")[4] == 0xffff_ffc8 && editor.meets_of(s.app.work.project)[4] == 0xffff_ffff
+        s.app.work.project.set("Physics 2D", "gravity", .Vector(scene.Four { x: 1.0, y: -3.0 }))
+        let r = s.app.rules()
+        assert r.flat_pull == v(1.0, -3.0, 0.0) && r.flat_meets[4] == 0xffff_ffc8 && r.flat_rounds == 8
+        // 16 x 8 pixels, and nothing at the edges.
+        let rows: Vec<str> = ["................", "................", "....########....", "....########....", "....########....", "....########....", "................", "................"]
+        s.paints("Assets/Bar.png", rows)
+        s.app.make(.Sprite, 0)
+        let bar = s.app.doc.active()
+        s.app.give_file(bar, "Assets/Bar.png")
+        for name in ["BoxCollider2D", "CircleCollider2D", "CapsuleCollider2D", "PolygonCollider2D"] { s.app.add_part([bar], s.app.kinds.find(name) ?? 0) }
+        let o = s.app.doc.scene.copy_of(bar)
+        let k = s.app.kinds
+        assert k.vector(o.parts[1], "size") == scene.Four { x: 0.16, y: 0.08 } && k.number(o.parts[2], "radius") == 0.08 && k.picked(o.parts[3], "direction") == "Horizontal"
+        assert k.points(o.parts[4], "points").len() == 4 && k.points(o.parts[4], "points").all({ p => near(std.f64.abs(p.x), 0.04, 0.002) && near(std.f64.abs(p.y), 0.02, 0.002) })
+    }
+}
+priv fn near(a: f64, b: f64, by: f64) -> bool { std.f64.abs(a - b) <= by }
+
+test "dots in the Scene view change 2D colliders, lights and joints" {
+    provide { std.sys.Host, editor.Desk.InMemory } {
+        let s = started()?
+        s.app.make(.Sprite, 0)
+        let id = s.app.doc.active()
+        s.app.doc.scene.set_position(id, v(0.0, 0.0, 0.0))
+        for name in ["BoxCollider2D", "PolygonCollider2D"] { s.app.add_part([id], s.app.kinds.find(name) ?? 0) }
+        if !s.app.views[0].two_d { s.app.flip_2d(0) }
+        assert s.does("key F\nwait 1")
+        // The right side of the box goes half a meter to the right, and the left one stays.
+        s.app.editing = editor.Editing { id, kind: s.app.kinds.find("BoxCollider2D") ?? 0, n: 0 }
+        assert s.does("wait 0.1\ndrag ${s.at(v(0.5, 0.0, 0.0))} to ${s.at(v(1.0, 0.0, 0.0))}\nwait 0.1")
+        let box = s.app.doc.scene.copy_of(id).parts[1].clone()
+        assert near(s.app.kinds.vector(box, "size").x, 1.5, 0.03) && near(s.app.kinds.vector(box, "offset").x, 0.25, 0.02) && s.app.kinds.vector(box, "size").y == 1.0
+        assert s.app.doc.scene.position(id) == v(0.0, 0.0, 0.0)
+        // A new corner in the middle of a side, which goes away again with Ctrl.
+        s.app.editing = editor.Editing { id, kind: s.app.kinds.find("PolygonCollider2D") ?? 0, n: 0 }
+        let corners = fn_corners(s, id)
+        assert s.does("wait 0.1\ndrag ${s.at(v(0.1, -0.5, 0.0))} to ${s.at(v(0.1, -1.0, 0.0))}\nwait 0.1") && fn_corners(s, id) == corners + 1
+        assert s.does("key Ctrl+Z\nwait 0.1") && fn_corners(s, id) == corners
+    }
+}
+priv fn fn_corners(s: Session, id: u64) -> u64 { s.app.kinds.points(s.app.doc.scene.copy_of(id).parts[2], "points").len() }
+
+priv fn tiles_of(s: Session, id: u64) -> str {
+    let o = s.app.doc.scene.copy_of(id)
+    if o.part(s.app.kinds.find("Tilemap") ?? 0) is .Some(i) { std.text.join(s.app.kinds.texts(o.parts[i], "cells"), " | ") } else { "?" }
+}
+
+priv fn Session.cell(s: Session, x: f64, y: f64) -> str { s.at(v(x + 0.5, y + 0.5, 0.0)) }
+
+test "pictures become tiles, and the tools paint with them" {
+    provide { std.sys.Host, editor.Desk.InMemory } {
+        let s = started()?
+        s.paints("Assets/Two.png", TWO.to_vec())
+        s.puts("Assets/Two.png.meta", TWO_CUT)
+        s.app.make(.Tiles, 0)
+        let id = s.app.doc.active()
+        s.app.open_win(.TilePalette)
+        for _ in 0..3 { s.show([]) }
+        assert s.app.painter.map == id && s.app.painting().is_none()
+        // A palette, and both sprites of the sheet as tiles beside each other.
+        s.app.make_palette("Ground", 0)
+        for _ in 0..3 { s.show([]) }
+        s.app.add_to_palette(["Assets/Two.png"], (0, 0))
+        for _ in 0..3 { s.show([]) }
+        let path = s.app.painter.path.clone()
+        assert path == "Assets/Ground.palette"
+        let board = s.app.board_now(true) ?? scene.Board {}
+        assert board.cells.write() == ["0 0: 1 2"] && board.tiles == ["Assets/Two Tiles/Left.tile", "Assets/Two Tiles/Right.tile"]
+        assert s.gets("Assets/Two Tiles/Right.tile").contains("Assets/Two.png#Right")
+        // The same sheet again makes no new files.
+        s.app.add_to_palette(["Assets/Two.png#Left"], (0, 0))
+        assert (s.app.board_now(true) ?? scene.Board {}).tiles.len() == 2
+        s.app.undo()
+        // Painting: a click, a line, and the other tools by their keys.
+        if !s.app.views[0].two_d { s.app.flip_2d(0) }
+        s.app.choose([])
+        s.app.views[0].goal.size = 5.0
+        assert s.does("wait 1")
+        s.app.painter.take(scene.brush_of("Assets/Two Tiles/Left.tile"))
+        assert s.does("key Enter\nwait 0.1")
+        s.app.focus_win(editor.Tab { win: .Scene })
+        assert s.does("key B\nwait 0.1")
+        assert s.app.painting() == .Some(editor.PaintTool.Paint)
+        assert s.does("drag ${s.cell(0.0, 0.0)} to ${s.cell(3.0, 0.0)}\nwait 0.1")
+        assert tiles_of(s, id) == "0 0: 1*4"
+        assert s.does("key U\ndrag ${s.cell(0.0, 2.0)} to ${s.cell(2.0, 1.0)}\nwait 0.1") && tiles_of(s, id) == "0 0: 1*4 | 1 0: 1*3 | 2 0: 1*3"
+        assert s.does("key D\nclick ${s.cell(1.0, 1.0)}\nwait 0.1") && tiles_of(s, id) == "0 0: 1*4 | 1 0: 1 . 1 | 2 0: 1*3"
+        // The bucket fills the hole with another tile, turned to the left.
+        s.app.painter.take(scene.brush_of("Assets/Two Tiles/Right.tile"))
+        assert s.does("key G\nkey [\nclick ${s.cell(1.0, 1.0)}\nwait 0.1") && tiles_of(s, id) == "0 0: 1*4 | 1 0: 1 2^1 1 | 2 0: 1*3"
+        // Two tiles are taken as a brush and painted elsewhere.
+        assert s.does("key I\ndrag ${s.cell(1.0, 1.0)} to ${s.cell(2.0, 1.0)}\nwait 0.1")
+        assert s.app.painter.brush.dabs.len() == 2 && s.app.painting() == .Some(editor.PaintTool.Paint)
+        assert s.does("click ${s.cell(-2.0, 0.0)}\nwait 0.1") && tiles_of(s, id) == "0 -3: 2^1 1 . 1*4 | 1 0: 1 2^1 1 | 2 0: 1*3"
+        // Chosen cells move, and Delete takes them away.
+        assert s.does("key M\ndrag ${s.cell(-3.0, 0.0)} to ${s.cell(-2.0, 0.0)}\ndrag ${s.cell(-2.0, 0.0)} to ${s.cell(-2.0, 1.0)}\nwait 0.1")
+        assert tiles_of(s, id) == "0 0: 1*4 | 1 -3: 2^1 1 . 1 2^1 1 | 2 0: 1*3"
+        assert s.does("key Delete\nwait 0.1") && tiles_of(s, id) == "0 0: 1*4 | 1 0: 1 2^1 1 | 2 0: 1*3"
+        // Every stroke is one step back.
+        assert s.does("key Ctrl+Z\nkey Ctrl+Z\nwait 0.1") && tiles_of(s, id) == "0 -3: 2^1 1 . 1*4 | 1 0: 1 2^1 1 | 2 0: 1*3"
+        // Another tool puts the tiles away.
+        assert s.does("key W\nwait 0.1") && s.app.painting().is_none()
+    }
+}
+
+test "what the brush would do shows before, and only there" {
+    provide { std.sys.Host, editor.Desk.InMemory } {
+        let s = started()?
+        s.app.make(.Tiles, 0)
+        let id = s.app.doc.active()
+        s.app.open_win(.TilePalette)
+        s.app.make_palette("A", 0)
+        for _ in 0..3 { s.show([]) }
+        if !s.app.views[0].two_d { s.app.flip_2d(0) }
+        s.app.views[0].goal.size = 5.0
+        assert s.does("wait 1")
+        s.app.painter.take(scene.brush_of("Assets/Grass.tile"))
+        s.app.start_painting(.Paint)
+        s.app.focus_win(editor.Tab { win: .Scene })
+        assert s.does("move ${s.at(v(1.5, 0.5, 0.0))}\nwait 0.1")
+        assert s.app.stage.ghost is .Some(g) && g.map == id && g.cells == ["0 1: 1"] && g.tiles == ["Assets/Grass.tile"]
+        assert tiles_of(s, id) == ""
+        // Away from the view, it is gone.
+        assert s.does("move 2 2\nwait 0.1") && s.app.stage.ghost.is_none()
+    }
+}
+
+test "the palette itself is laid out with the same tools, and its grid fits" {
+    provide { std.sys.Host, editor.Desk.InMemory } {
+        let s = started()?
+        s.app.make(.Tiles, 0)
+        let id = s.app.doc.active()
+        s.app.make_palette("A", 0)
+        s.app.open_win(.TilePalette)
+        for _ in 0..3 { s.show([]) }
+        s.app.add_to_palette(["Assets/A.tile", "Assets/B.tile"], (0, 0))
+        assert s.does("wait 0.1")
+        // A click into the palette takes the tile.
+        let (mx, my) = s.app.ui.find("Palette tiles") ?? (0.0, 0.0)
+        let (x, y) = (mx / s.scale + s.app.painter.zoom * 0.5, my / s.scale)
+        assert s.does("click $x $y\nwait 0.1")
+        assert s.app.painter.brush == scene.brush_of("Assets/B.tile") && s.app.painter.tool == .Some(editor.PaintTool.Paint)
+        // While the palette is edited, the same click paints into it.
+        s.app.painter.edit = true
+        assert s.does("click $x ${y - s.app.painter.zoom}\nwait 0.1")
+        assert (s.app.board_now(true) ?? scene.Board {}).cells.write() == ["0 0: 1 2", "1 1: 2"]
+        assert s.does("key Ctrl+Z\nwait 0.1") && (s.app.board_now(true) ?? scene.Board {}).cells.write() == ["0 0: 1 2"]
+        // The Grid of the tilemap takes over the cells.
+        s.app.fit_grid(scene.Lattice { layout: .Isometric, size: math.DVec3 { x: 2.0, y: 1.0, z: 0.0 } })
+        let l = s.app.doc.scene.lattice(s.app.kinds, id)
+        assert l.layout == .Isometric && l.size.x == 2.0 && l.size.y == 1.0
+    }
+}
+
+/// The pictures of the clip that the Animation window shows, each by the end of its name.
+priv fn clip_of(s: Session) -> str { std.text.join(["#${scene.sprite_name(x)}" for x in s.app.clip_now().sprites], " ") }
+
+/// The place of a picture in the row.
+priv fn spot(r: gui.Rect, i: f32) -> str { "${r.x + 12.0 + 52.0 * i} ${r.y + 30.0}" }
+
+test "the Animation window makes a clip and changes its pictures" {
+    provide { std.sys.Host, editor.Desk.InMemory } {
+        let s = started()?
+        s.paints("Assets/Two.png", TWO.to_vec())
+        s.puts("Assets/Two.png.meta", TWO_CUT)
+        s.app.make(.Sprite, 0)
+        let id = s.app.doc.active()
+        assert s.does("key Enter\nkey Ctrl+6\nwait 0.1\nclick \"Create\"\nwait 0.1\ntype Walk\nkey Enter\nwait 0.2")
+        assert s.app.clipper.path == "Assets/Walk.anim" && s.app.clipper.object == id
+        let kind = s.app.kinds.find("Animation") ?? 0
+        let o = s.app.doc.scene.copy_of(id)
+        assert o.part(kind) is .Some(i) && s.app.kinds.text(o.parts[i], "animation") == "Assets/Walk.anim"
+        // Pictures go where they are dropped.
+        s.app.add_pictures(["Assets/Two.png"], 0)
+        s.app.add_pictures(["Assets/Two.png#Right"], 0)
+        assert s.does("wait 0.1") && clip_of(s) == "#Right #Left #Right"
+        let row = s.app.ui.names.find_index({ n => n.text == "Pictures of the clip" }) ?? 0
+        let r = s.app.ui.rect(s.app.ui.names[row].id)
+        // The first one goes to the end, and stays chosen.
+        assert s.does("click ${spot(r, 0.5)}\ndrag ${spot(r, 0.5)} to ${spot(r, 2.8)}\nwait 0.1") && clip_of(s) == "#Left #Right #Right" && s.app.clipper.chosen == [2]
+        assert s.does("key Ctrl+D\nwait 0.1") && clip_of(s) == "#Left #Right #Right #Right"
+        assert s.does("click ${spot(r, 1.5)}\nkey Delete\nwait 0.1") && clip_of(s) == "#Left #Right #Right"
+        s.app.reverse_pictures()
+        assert s.does("wait 0.1") && clip_of(s) == "#Right #Right #Left"
+        assert s.does("key Ctrl+Z\nkey Ctrl+Z\nwait 0.1") && clip_of(s) == "#Left #Right #Right #Right"
+        // The line of time shows a picture in the scene, without changing the scene.
+        let before = s.app.doc.scene.copy_of(id)
+        s.app.scrub_to(1)
+        assert s.does("wait 0.1") && s.app.stage.previews.get_cloned_str("$id") == .Some("Assets/Two.png#Right")
+        s.app.scrub_to(0)
+        s.app.play_clip()
+        assert s.does("wait 0.1") && s.app.clipper.plays.is_some() && s.app.clipper.at == 1
+        assert s.app.doc.scene.copy_of(id) == before
+        // Once the window is closed, the object looks as it did.
+        s.app.layout.close(editor.Tab { win: .Animation })
+        assert s.does("wait 0.1") && s.app.stage.previews.len() == 0
+    }
+}
+
+test "several pictures become an animated object, which plays in the game" {
+    provide { std.sys.Host, editor.Desk.InMemory } {
+        let s = started()?
+        s.paints("Assets/Two.png", TWO.to_vec())
+        s.puts("Assets/Two.png.meta", TWO_CUT)
+        for _ in 0..3 { s.show([]) }
+        let id = s.app.animate_files(["Assets/Two.png#Right", "Assets/Two.png#Left"], 0, v(1.0, 2.0, 0.0))
+        for _ in 0..3 { s.show([]) }
+        let k = s.app.kinds.clone()
+        assert s.gets("Assets/Two.anim").contains("Assets/Two.png#Left")
+        let sprite = k.find("SpriteRenderer") ?? 0
+        let o = s.app.doc.scene.copy_of(id)
+        assert o.name == "Two" && o.place.position == v(1.0, 2.0, 0.0) && k.text(o.parts[o.part(sprite) ?? 9], "sprite") == "Assets/Two.png#Left"
+        // A second clip stands behind the first.
+        let more = s.app.make_clip("Assets", "Jump", ["Assets/Two.png#Right"])
+        s.app.give_file(id, more)
+        assert s.app.clips_on(id) == ["Assets/Two.anim", "Assets/Jump.anim"]
+        s.app.undo()
+        assert s.app.clips_on(id) == ["Assets/Two.anim"]
+        // In a game, the pictures follow each other at the speed of the clip.
+        s.app.run(.Play)
+        let seen: Vec<str> = []
+        for _ in 0..30 {
+            s.show([])
+            let o = s.app.doc.scene.copy_of(id)
+            let now = k.text(o.parts[o.part(sprite) ?? 9], "sprite")
+            if seen.is_empty() || seen[seen.len() - 1] != now { seen.push(now) }
+        }
+        assert seen.len() >= 3 && seen[0] == "Assets/Two.png#Left" && seen[1] == "Assets/Two.png#Right"
+        s.app.run(.Play)
+        for _ in 0..3 { s.show([]) }
+        let o = s.app.doc.scene.copy_of(id)
+        assert k.text(o.parts[o.part(sprite) ?? 9], "sprite") == "Assets/Two.png#Left"
+    }
+}
+
+test "names with numbers are sorted as people do it" {
+    let names: Vec<str> = ["Run_10", "Run_9", "Jump_1", "Run_1", "Run"]
+    names.sort_by({ x, y => editor.by_numbers(x, y) })
+    assert names == ["Jump_1", "Run", "Run_1", "Run_9", "Run_10"]
+    assert editor.trim_number("Run_01") == "Run" && editor.trim_number("42") == "42"
+}
+
+test "steps cut pictures, make clips and paint tiles" {
+    provide { std.sys.Host, editor.Desk.InMemory } {
+        let s = started()?
+        s.paints("Assets/Two.png", TWO.to_vec())
+        assert s.does("wait 0.1\nslice Assets/Two.png count=2x1 pixels_per_unit=1 filter_mode=Point pivot=Bottom\nclip Assets/Go.anim Assets/Two.png#1-0 Assets/Two.png samples=8 loop_time=false")
+        assert s.gets("Assets/Two.png.meta").contains("Two_1") && s.gets("Assets/Two.png.meta").contains("\"Point (no filter)\"")
+        let go = s.app.part_now("Assets/Go.anim", "animation") ?? scene.Part {}
+        assert s.app.kinds.clip(go) == scene.Clip { samples: 8.0, loops: false, sprites: ["Assets/Two.png#Two_1", "Assets/Two.png#Two_0", "Assets/Two.png#Two_0", "Assets/Two.png#Two_1"] }
+        // The same again only changes what is said.
+        assert s.does("clip Assets/Go.anim Assets/Two.png#0 samples=4")
+        assert s.app.kinds.clip(s.app.part_now("Assets/Go.anim", "animation") ?? scene.Part {}) == scene.Clip { samples: 4.0, loops: false, sprites: ["Assets/Two.png#Two_0"] }
+        // Sprites become tiles on the way, and one order is one step back.
+        assert s.does("add tilemap\npaint Tilemap Assets/Two.png#Two_0 0,0 to 3,1 -1,-1\npaint Tilemap Assets/Two.png#Two_1 3,1\npaint Tilemap none 1,0 to 2,0")
+        let id = s.app.doc.scene.find("Tilemap")
+        let id = if id != 0 { id } else { s.app.doc.scene.find("Grid/Tilemap") }
+        assert tiles_of(s, id) == "-1 -1: 1 | 0 0: 1 .*2 1 | 1 0: 1*3 2"
+        assert s.app.order_tiles("Tilemap")? == "Tilemap: columns -1 to 3, rows 1 to -1\n     1  .aaab\n     0  .a..a\n    -1  a....\na = Assets/Two Tiles/Two_0.tile\nb = Assets/Two Tiles/Two_1.tile\n"
+        s.app.undo()
+        assert tiles_of(s, id) == "-1 -1: 1 | 0 0: 1*4 | 1 0: 1*3 2"
+        // The engine's own shapes can be tiles too.
+        assert s.does("paint Tilemap \"Isometric Diamond\" 9,9")
+        assert s.gets("Assets/Tiles/Isometric Diamond.tile").contains("\"Isometric Diamond\"")
+        s.app.undo()
+        // Mistakes say what there is.
+        for (step, words) in [("slice Assets/Too.png", "Assets/Two.png"), ("slice Assets/Two.png size=0x4", "one pixel"), ("slice Assets/Two.png pivot=Under", "Bottom Left"), ("clip Assets/Go.anim Assets/Two.png#Three", "Two_0, Two_1"), ("paint Tilemap Assets/Two.png 0,0", "Name one"), ("paint Grid none 0,0", "Tilemap"), ("paint Tilemap none 0;0", "-3,2")] {
+            let r = editor.Robot.new(step)
+            for _ in 0..3 { let _ = r.act(mut s.app, 100.0) }
+            std.test.assert_msg(r.trouble.contains(words), "$step: ${r.trouble}")
+        }
+    }
+}
+
+test "arrows with Shift choose several files" {
+    provide { std.sys.Host, editor.Desk.InMemory } {
+        let s = started()?
+        for name in ["A", "B", "C", "D"] { s.puts("Assets/$name.txt", name) }
+        assert s.does("click ${s.asset("B")}\nkey Shift+Right\nkey Shift+Right")
+        assert s.app.work.files.chosen == ["Assets/B.txt", "Assets/C.txt", "Assets/D.txt"]
+        // On the way back the choice gets smaller, and goes past the first file to the other side.
+        assert s.does("key Shift+Left\nkey Shift+Left\nkey Shift+Left") && s.app.work.files.chosen == ["Assets/B.txt", "Assets/A.txt"]
+        assert s.does("key Right") && s.app.work.files.chosen == ["Assets/B.txt"]
+    }
+}
+
+test "pictures in a new 2D scene keep their colors" {
+    provide { std.sys.Host, editor.Desk.InMemory } {
+        let s = session()?
+        assert s.does("click \"New project\"\nclick \"2D\"\nclick \"Create project\"\nwait 0.1\nsee \"Hierarchy\"\nadd circle\nsave")
+        // Neither view changes them: the Scene view and the game both follow these settings.
+        let (k, light) = (s.app.kinds.clone(), s.app.doc.scene.light.clone())
+        assert k.picked(light, "tonemapping") == "None" && k.number(light, "bloom") == 0.0 && k.number(light, "vignette") == 0.0
+        assert s.gets("Assets/Scenes/SampleScene.scene").contains("\"lighting\": {\"tonemapping\": \"None\", \"bloom\": 0, \"vignette\": 0}")
+    }
+}
+
+test "the palette fits its window again when that gets another size" {
+    provide { std.sys.Host, editor.Desk.InMemory } {
+        let s = started()?
+        s.app.make(.Tiles, 0)
+        s.app.make_palette("A", 0)
+        s.app.open_win(.TilePalette)
+        for _ in 0..3 { s.show([]) }
+        for y in 0i32..6i32 { s.app.add_to_palette(["Assets/A.tile"], (0, -y)) }
+        // Under the Hierarchy there is little room.
+        assert s.does("drag \"Tile Palette\" to 100 480\nwait 0.3")
+        let little = s.app.painter.zoom
+        assert s.does("size 1280 1300\nwait 0.3") && s.app.painter.zoom > little * 1.5
+        // What someone zoomed by hand stays.
+        assert s.does("move \"Palette tiles\"\nscroll 2\nwait 0.1")
+        let own = s.app.painter.zoom
+        assert s.does("size 1280 800\nwait 0.3") && s.app.painter.zoom == own
+    }
+}

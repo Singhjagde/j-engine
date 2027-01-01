@@ -2,7 +2,11 @@
 namespace editor
 
 /// A file or folder that shows.
+/// `kids` tells that it unfolds: a folder, or a sheet with sprites.
 struct FileRow { path: str, name: str, folder: bool, depth: u64 = 0, kids: bool = false }
+/// What people see: no ending, and for a sprite of a sheet the whole name.
+fn FileRow.label(r: FileRow) -> str { if r.folder || r.is_sprite() { r.name.clone() } else { stem(r.name) } }
+fn FileRow.is_sprite(r: FileRow) -> bool { asset_kind(r.path) == "sprite" }
 
 struct Files {
     /// The folder whose files show, and the folders that are open in the tree.
@@ -26,6 +30,10 @@ struct Files {
     all: Vec<str> = []
     /// The files of data: when each was read, and its type.
     data: Map<str, (i64, str)> = Map.new()
+    /// The sheets with several sprites: when the file beside each was read, and the names of its sprites.
+    sheets: Map<str, (i64, Vec<str>)> = Map.new()
+    /// The sheets whose sprites show beside them.
+    unfolded: Vec<str> = []
     /// When to look at the disk again.
     next_look: f64 = 0.0
     /// The file whose name is typed, and the name so far.
@@ -38,7 +46,7 @@ struct Files {
 }
 
 /// Files that the editor keeps to itself.
-priv fn is_own_file(name: str) -> bool { name.starts_with(".") || name == PROJECT_FILE || name == "node_modules" }
+priv fn is_own_file(name: str) -> bool { name.starts_with(".") || name == PROJECT_FILE || name == "node_modules" || name.ends_with(scene.SETTINGS_ENDING) }
 
 /// Sorts names the way people count: `level 2` before `level 10`.
 pub fn sort_key(name: str) -> str {
@@ -90,6 +98,26 @@ priv fn Files.look_at_data(mut f: Files, root: str) needs { Desk } {
     }
 }
 
+/// Finds out which pictures are sheets.
+priv fn Files.look_at_sheets(mut f: Files, k: scene.Kinds, root: str) needs { Desk } {
+    let old = std.mem.replace(mut f.sheets, Map.new())
+    for path in f.all {
+        if asset_kind(path) != "texture" { continue }
+        let beside = join(root, "$path${scene.SETTINGS_ENDING}")
+        let time = Desk.info(beside).1
+        if time == 0 { continue }
+        if old.get_cloned_str(path) is .Some(x) { if x.0 == time { f.sheets.insert(path.clone(), x); continue } }
+        let problems: Vec<str> = []
+        let names: Vec<str> = []
+        if (try { let text = read_text(beside)?; k.load_part("TextureImporter", text, mut problems) catch { e => fail Trouble { why: e.why } } }) is .Ok(p) { if k.is_sheet(p) { names = [s.name.clone() for s in k.sprites(p)] } }
+        f.sheets.insert(path.clone(), (time, names))
+    }
+}
+/// The sprites of a sheet, as paths; nothing for other files.
+fn Files.sprites_of(f: Files, path: str) -> Vec<str> { if f.sheets.get_view(path) is .Some(x) { ["$path#$n" for n in x.1] } else { [] } }
+/// The same as lines for the lists.
+priv fn Files.sprite_rows(f: Files, path: str, depth: u64) -> Vec<FileRow> { [FileRow { path: p.clone(), name: asset_name(p), folder: false, depth } for p in f.sprites_of(path)] }
+
 /// Every file below a folder. Very large projects would make the editor wait, so there is an end to it.
 priv fn add_all(mut out: Vec<str>, root: str, folder: str, depth: u64) needs { Desk } {
     if depth > 20 || out.len() > 20000 { return }
@@ -103,25 +131,34 @@ priv fn Files.add_tree(mut f: Files, root: str, folder: str, depth: u64, files: 
         if !e.folder && !files { continue }
         let path = join(folder, e.name)
         let inside = if e.folder { list_sorted(root, path) } else { [] }
-        f.tree.push(FileRow { path: path.clone(), name: e.name.clone(), folder: e.folder, depth, kids: inside.any({ x => x.folder || files }) })
+        let sprites = f.sprite_rows(path, depth + 1)
+        f.tree.push(FileRow { path: path.clone(), name: e.name.clone(), folder: e.folder, depth, kids: inside.any({ x => x.folder || files }) || !sprites.is_empty() })
+        if f.open.contains(path) { for x in sprites { f.tree.push(x.clone()) } }
         if e.folder && f.open.contains(path) && depth < 30 { f.add_tree(root, path, depth + 1, files) }
     }
 }
 
 /// Looks at the disk again.
-fn Files.look(mut f: Files, root: str) needs { Desk } {
+fn Files.look(mut f: Files, k: scene.Kinds, root: str) needs { Desk } {
     while !f.folder.is_empty() && f.folder != ASSETS && !Desk.exists(join(root, f.folder)) { f.folder = parent(f.folder) }
     if f.folder.is_empty() { f.folder = ASSETS }
-    f.tree = [FileRow { path: ASSETS, name: ASSETS, folder: true, kids: true }]
-    if f.open.contains(ASSETS) { f.add_tree(root, ASSETS, 1, !f.two) }
     f.all.clear()
     add_all(mut f.all, root, ASSETS, 0)
     f.look_at_data(root)
+    f.look_at_sheets(k, root)
+    f.tree = [FileRow { path: ASSETS, name: ASSETS, folder: true, kids: true }]
+    if f.open.contains(ASSETS) { f.add_tree(root, ASSETS, 1, !f.two) }
     let find = std.text.lower(f.search.trim())
     if find.is_empty() && f.kind.is_empty() {
         f.rows = [FileRow { path: join(f.folder, e.name), name: e.name.clone(), folder: e.folder } for e in list_sorted(root, f.folder)]
     } else { f.rows = [FileRow { path: p.clone(), name: base_name(p), folder: false } for p in f.all if f.fits(p, find)] }
-    f.chosen.retain({ p => p == ASSETS || Desk.exists(join(root, p)) })
+    let rows = std.mem.take(mut f.rows)
+    for r in rows {
+        let sprites = f.sprite_rows(r.path, 0)
+        f.rows.push(FileRow { kids: !sprites.is_empty(), ..r.clone() })
+        if f.unfolded.contains(r.path) { for x in sprites { f.rows.push(x.clone()) } }
+    }
+    f.chosen.retain({ p => p == ASSETS || Desk.exists(join(root, scene.file_of(p))) })
 }
 
 /// Whether a file passes the search: words of its name, and `t:Material` for a kind.
@@ -141,11 +178,12 @@ fn App.look_at_files(mut a: App) needs { Desk } {
     if a.look_again { a.look_again = false; a.work.files.next_look = 0.0 }
     if a.time < a.work.files.next_look { a.ui.wake_in(a.work.files.next_look - a.time); return }
     let root = a.work.path.clone()
-    a.work.files.look(root)
+    a.work.files.look(a.kinds, root)
     a.look_at_prefabs()
     a.look_at_scripts()
     a.look_at_scene()
     a.look_at_stage()
+    a.stage.know_atlases([f.clone() for f in a.work.files.all if asset_kind(f) == "atlas"], [f.clone() for f in a.work.files.all if asset_kind(f) == "texture"])
     a.work.files.next_look = a.time + 3.0
     a.ui.wake_in(3.0)
 }
@@ -153,7 +191,9 @@ fn App.look_at_files(mut a: App) needs { Desk } {
 /// Shows a file in the Project window and chooses it.
 fn App.show_file(mut a: App, path: str) {
     if !path.contains("/") { return }
-    let at = parent(path)
+    let file = scene.file_of(path)
+    if file.len() < path.len() { for list in [0u64, 1] { if list == 0 { if !a.work.files.unfolded.contains(file) { a.work.files.unfolded.push(file.clone()) } } else if !a.work.files.open.contains(file) { a.work.files.open.push(file.clone()) } } }
+    let at = parent(file)
     a.work.files.search = ""
     a.work.files.kind = ""
     a.work.files.folder = at.clone()
@@ -258,7 +298,7 @@ priv fn App.file_tree(mut a: App, folders: bool) needs { Desk } {
         let id = a.ui.key("row ${r.path}")
         let on = if folders { a.work.files.folder == r.path && a.work.files.kind.is_empty() && a.work.files.search.is_empty() } else { a.work.files.chosen.contains(r.path) }
         let target = r.folder && a.ui.within(id) && a.takes_files(r.path)
-        let e = a.ui.row(id, if r.folder { r.name.clone() } else { stem(r.name) }, gui.RowLook { icon: if r.folder { if open && r.kids { "folder-open" } else { "folder" } } else { asset_icon(asset_kind(r.name)) }, color: if r.folder { folder_color(t) } else { gui.WHITE }, depth: r.depth, open: if r.kids { .Some(open) } else { .None }, chosen: on, away, target, strong: r.depth == 0 })
+        let e = a.ui.row(id, r.label(), gui.RowLook { icon: if r.folder { if open && r.kids { "folder-open" } else { "folder" } } else { asset_icon(asset_kind(r.path)) }, color: if r.folder { folder_color(t) } else { gui.WHITE }, depth: r.depth, open: if r.kids { .Some(open) } else { .None }, chosen: on, away, target, strong: r.depth == 0 })
         a.ui.close()
         if e.folded { if open { a.work.files.open.retain({ x => x != r.path }) } else { a.work.files.open.push(r.path.clone()) }; a.work.files.next_look = 0.0; a.ui.again = true; a.changed(); continue }
         if e.picked {
@@ -346,12 +386,13 @@ priv fn App.file_cells(mut a: App) needs { Desk } {
             let on = a.work.files.chosen.contains(r.path)
             let id = a.ui.key("cell ${r.path}")
             let target = r.folder && a.ui.within(id) && a.takes_files(r.path)
-            let name = if r.folder { r.name.clone() } else { stem(r.name) }
-            let kind = if r.folder { "folder" } else { asset_kind(r.name) }
+            let name = r.label()
+            let kind = if r.folder { "folder" } else { asset_kind(r.path) }
             if as_list {
                 if a.work.files.renaming == r.path { a.name_line(r, height, 4.0); continue }
-                let e = a.ui.row(id, name, gui.RowLook { icon: if r.folder { "folder" } else { asset_icon(kind) }, color: if r.folder { folder_color(t) } else { gui.WHITE }, plain: true, left: 6.0, chosen: on, away, target })
+                let e = a.ui.row(id, name, gui.RowLook { icon: if r.folder { "folder" } else { asset_icon(kind) }, color: if r.folder { folder_color(t) } else { gui.WHITE }, plain: !r.kids, open: if r.kids { .Some(a.work.files.unfolded.contains(r.path)) } else { .None }, left: if r.is_sprite() { 24.0 } else { 6.0 }, chosen: on, away, target })
                 a.ui.close()
+                if e.folded { a.unfold(r.path); continue }
                 a.cell_did(r, e.picked, e.double, e.right, e.dragged, on)
                 if target { a.carry_into(r.path) }
                 continue
@@ -360,6 +401,17 @@ priv fn App.file_cells(mut a: App) needs { Desk } {
             a.ui.open(id, dir: .Column, w: .Px(cell), h: .Px(height), x: .Middle, solid: true, gap: 3.0, pad: gui.Edges { t: 2.0 }, radius: gui.corners(3.0), border: if target { t.accent } else { gui.CLEAR })
             a.ui.group(w: .Px(side), h: .Px(side), x: .Middle, y: .Middle, radius: gui.corners(3.0), fill: if on && !away { gui.fade(t.chosen, 0.55) } else if on { gui.fade(t.chosen_off, 0.6) } else { gui.CLEAR })
             a.file_picture(r, kind, side - 4.0)
+            // A small button at the side shows the sprites of a sheet.
+            if r.kids && !r.folder {
+                let more = a.ui.key("more ${r.path}")
+                let p = a.ui.touch(more)
+                a.ui.open(more, float: .Some(gui.Float { on_x: 1.0, on_y: 0.5, at_x: 0.5, at_y: 0.5 }), w: .Px(15.0), h: .Px(15.0), x: .Middle, y: .Middle, solid: true, radius: gui.corners(8.0), fill: if p.over { t.accent } else { t.button }, border: t.button_line)
+                a.ui.icon(if a.work.files.unfolded.contains(r.path) { "left" } else { "right" }, t.text_strong, 9.0)
+                a.ui.close()
+                a.ui.name(more, "Sprites of ${r.name}")
+                a.ui.tip(more, "Show or hide the sprites of this sheet")
+                if p.pressed { a.unfold(r.path) }
+            }
             a.ui.close()
             if a.work.files.renaming == r.path { a.name_field(cell) } else {
                 a.ui.group(max_w: cell - 4.0, pad: gui.sides(4.0, 0.0), radius: gui.corners(3.0), fill: if on { if away { t.chosen_off } else { t.chosen } } else { gui.CLEAR })
@@ -382,6 +434,13 @@ priv fn App.file_cells(mut a: App) needs { Desk } {
     if !a.work.files.pressed.is_empty() && a.ui.input.released[0] { let p = std.mem.take(mut a.work.files.pressed); if !a.ui.dragged { a.choose_files([p]) } }
 }
 
+/// Shows or hides the sprites of a sheet.
+priv fn App.unfold(mut a: App, path: str) {
+    if a.work.files.unfolded.contains(path) { a.work.files.unfolded.retain({ x => x != path }) } else { a.work.files.unfolded.push(path.clone()) }
+    a.work.files.next_look = 0.0
+    a.ui.again = true
+}
+
 /// What a press on a file does.
 priv fn App.cell_did(mut a: App, r: FileRow, picked: bool, double: bool, right: bool, dragged: bool, on: bool) needs { Desk } {
     if picked { a.pick_file(r.path) }
@@ -394,8 +453,10 @@ priv fn App.cell_did(mut a: App, r: FileRow, picked: bool, double: bool, right: 
 priv fn App.file_picture(mut a: App, r: FileRow, kind: str, side: f32) needs { Desk } {
     let t = a.ui.theme
     if kind == "material" { a.still_picture(r.path, side); return }
+    if kind == "sprite" { a.sprite_picture(r.path, side); return }
     let icon = if r.folder { "folder" } else { asset_icon(kind) }
     if kind == "texture" { icon = a.picture(join(a.work.path, r.path), icon) }
+    if scene.fits_kind("tile", r.path) { let p = a.tile_face(r.path); if !p.is_empty() { a.sprite_picture(p, side); return } }
     a.ui.icon(icon, if r.folder { folder_color(t) } else { gui.WHITE }, if kind == "texture" { side } else { side * 0.86 })
 }
 
@@ -436,16 +497,19 @@ priv fn App.pick_file(mut a: App, path: str) {
         if all.contains(path) { all.retain({ x => x != path }) } else { all.push(path.clone()) }
         a.choose_files(all)
         a.work.files.anchor = path.clone()
-    } else if mods.shift && !a.work.files.anchor.is_empty() {
-        let to = rows.find_index({ r => r.path == path }) ?? 0
-        let from = rows.find_index({ r => r.path == a.work.files.anchor }) ?? to
-        let all = [rows[i].path.clone() for i in std.num.min(from, to)..std.num.max(from, to) + 1 if i != to]
-        all.push(path.clone())
-        a.choose_files(all)
-    } else if a.work.files.chosen.contains(path) && a.work.files.chosen.len() > 1 { a.work.files.pressed = path.clone() } else { a.choose_files([path.clone()]); a.work.files.anchor = path.clone() }
+    } else if mods.shift && !a.work.files.anchor.is_empty() { a.choose_up_to([r.path.clone() for r in rows], path) } else if a.work.files.chosen.contains(path) && a.work.files.chosen.len() > 1 { a.work.files.pressed = path.clone() } else { a.choose_files([path.clone()]); a.work.files.anchor = path.clone() }
 }
 
-/// The keys of the Project window.
+/// Chooses everything between the file that was chosen first and this one, which comes last.
+priv fn App.choose_up_to(mut a: App, rows: Vec<str>, path: str) {
+    let to = rows.find_index({ r => r == path }) ?? 0
+    let from = rows.find_index({ r => r == a.work.files.anchor }) ?? to
+    let all = [rows[i].clone() for i in std.num.min(from, to)..std.num.max(from, to) + 1 if i != to]
+    all.push(path.clone())
+    a.choose_files(all)
+}
+
+/// The keys of the Project window. The arrows choose the next file, and with Shift all up to it.
 priv fn App.file_keys(mut a: App) needs { Desk } {
     if !a.has_focus(.Project) || a.ui.focus != 0 || a.ui.is_covered() { return }
     let rows = if a.work.files.two || !a.work.files.search.is_empty() || !a.work.files.kind.is_empty() { a.work.files.rows.clone() } else { a.work.files.tree.clone() }
@@ -454,12 +518,12 @@ priv fn App.file_keys(mut a: App) needs { Desk } {
     let path = a.chosen_file()
     let at: Option<u64> = rows.find_index({ r => r.path == path })
     if a.ui.input.take_enter() && at.is_some() { let r = rows[at ?? 0].clone(); if r.folder { a.go_to_folder(r.path) } else { a.open_file(r.path) }; return }
+    let shift = a.ui.input.mods.shift
     let by: i64 = (if a.ui.input.take_key(gui.DOWN).is_some() { if a.work.files.two { a.cells_across() } else { 1 } } else { 0 }) - (if a.ui.input.take_key(gui.UP).is_some() { if a.work.files.two { a.cells_across() } else { 1 } } else { 0 }) + (if a.ui.input.take_key(gui.RIGHT).is_some() { 1 } else { 0 }) - (if a.ui.input.take_key(gui.LEFT).is_some() { 1 } else { 0 })
     if by == 0 { return }
     let to = if at is .Some(i) { std.num.clamp(i.to_i64() + by, 0, rows.len().to_i64() - 1) } else { 0 }
     let next = rows[to.to_u64()].path.clone()
-    a.choose_files([next.clone()])
-    a.work.files.anchor = next
+    if shift && !a.work.files.anchor.is_empty() { a.choose_up_to([r.path.clone() for r in rows], next) } else { a.choose_files([next.clone()]); a.work.files.anchor = next }
     a.work.files.show_chosen = true
 }
 
@@ -477,7 +541,7 @@ priv fn App.start_carry(mut a: App, path: str) {
     if a.carry.is_on() || a.tab_drag.is_some() || !a.work.files.renaming.is_empty() { return }
     let files = if a.work.files.chosen.contains(path) { a.work.files.chosen.clone() } else { let one: Vec<str> = [path.clone()]; one }
     a.work.files.pressed = ""
-    a.carry = Carry { words: if files.len() == 1 { stem(base_name(path)) } else { "${files.len()} files" }, icon: asset_icon(asset_kind(path)), files }
+    a.carry = Carry { words: if files.len() == 1 { asset_name(path) } else { "${files.len()} files" }, icon: asset_icon(asset_kind(path)), files }
     a.ui.again = true
 }
 
@@ -486,7 +550,8 @@ priv fn App.takes_files(a: App, folder: str) -> bool {
     // An object that is dropped on a folder becomes a prefab there.
     if !a.carry.objects.is_empty() { return !a.playing() }
     if a.carry.files.is_empty() { return false }
-    for p in a.carry.files { if lies_in(folder, p) || parent(p) == folder { return false } }
+    // Sprites stay in their sheet.
+    for p in a.carry.files { if lies_in(folder, p) || parent(p) == folder || asset_kind(p) == "sprite" { return false } }
     true
 }
 
@@ -507,15 +572,18 @@ priv fn App.move_file(mut a: App, from: str, to: str) -> bool needs { Desk } {
     if Desk.exists(join(root, to)) && !same { a.say(.Error, "${base_name(from)} could not be moved: there is something with this name already."); return false }
     a.save_assets()
     if (try Desk.rename(join(root, from), join(root, to))) is .Err(e) { a.say(.Error, "${base_name(from)} could not be moved: ${e.why}"); return false }
+    // The settings of a picture go with it.
+    if Desk.exists(join(root, "$from${scene.SETTINGS_ENDING}")) { let _ = try Desk.rename(join(root, "$from${scene.SETTINGS_ENDING}"), join(root, "$to${scene.SETTINGS_ENDING}")) }
     a.follow_file(from, to)
     true
 }
 
 /// Corrects everything that names a file which has another path now: the open scene, the other scenes and
 /// materials, and the editor's own lists.
-priv fn App.follow_file(mut a: App, from: str, to: str) needs { Desk } {
+fn App.follow_file(mut a: App, from: str, to: str) needs { Desk } {
     let root = a.work.path.clone()
     for p in mut a.work.files.open { p = moved_path(p, from, to) }
+    for p in mut a.work.files.unfolded { p = moved_path(p, from, to) }
     for p in mut a.work.recent { p = moved_path(p, from, to) }
     a.work.files.folder = moved_path(a.work.files.folder, from, to)
     a.doc.path = moved_path(a.doc.path, from, to)
@@ -531,7 +599,7 @@ priv fn App.follow_file(mut a: App, from: str, to: str) needs { Desk } {
     for d in mut a.under { moved_scene(mut d.scene, from, to) }
     for path in a.work.files.all.clone() {
         let kind = asset_kind(path)
-        if kind != "scene" && kind != "material" && kind != "prefab" && kind != "data" { continue }
+        if kind != "scene" && kind != "prefab" && kind != "data" && scene.settings_kind(kind).is_empty() { continue }
         let now = join(root, moved_path(path, from, to))
         let text = read_text(now) catch { _ => continue }
         let new = moved_in_text(text, from, to)
@@ -553,9 +621,9 @@ fn moved_scene(mut s: scene.Scene, from: str, to: str) {
     }
 }
 
-fn moved_path(p: str, from: str, to: str) -> str { if p == from { to.clone() } else if p.starts_with("$from/") { "$to${p[from.len()..p.len()]}" } else { p.clone() } }
+fn moved_path(p: str, from: str, to: str) -> str { if p == from { to.clone() } else if p.starts_with("$from/") || p.starts_with("$from#") { "$to${p[from.len()..p.len()]}" } else { p.clone() } }
 /// The same for every path inside a file, where paths stand in quotation marks.
-fn moved_in_text(text: str, from: str, to: str) -> str { text.replace("\"$from\"", "\"$to\"").replace("\"$from/", "\"$to/") }
+fn moved_in_text(text: str, from: str, to: str) -> str { text.replace("\"$from\"", "\"$to\"").replace("\"$from/", "\"$to/").replace("\"$from#", "\"$to#") }
 fn moved_value(mut v: scene.Value, from: str, to: str) -> bool {
     match v {
         .Asset(p) => { let new = moved_path(p, from, to); if new == p { return false }; v = .Asset(new); true }
@@ -571,8 +639,10 @@ fn App.new_file_items(a: App) -> Vec<gui.Item<Act>> {
     let data: Vec<gui.Item<Act>> = []
     for i in 1..a.kinds.list.len() { let k = a.kinds.list.view_of()[i]; if k.data && k.newer == 0 && !k.gone { data.push(gui.Item { text: k.label.clone(), icon: k.icon.clone(), color: gui.WHITE, act: .Some(.NewData(i)), tip: k.about.clone() }) } }
     let none = data.is_empty()
-    let out = [a.item(.NewFolder), line(), a.item(.NewScript), a.item(.NewDataType), gui.Item { text: "Data", icon: "c-data", color: gui.WHITE, more: move data, off: none, tip: if none { "Make a Data Type first: a script that says what items, enemies or levels have." } else { "" } }, line(), a.item(.NewSceneFile), a.item(.NewPrefab), line(), a.item(.NewMaterial), a.item(.NewPhysics)]
-    out.push(gui.Item { text: "Animation", icon: "c-animation", color: gui.WHITE, off: true, tip: later(6) })
+    let out: Vec<gui.Item<Act>> = [a.item(.NewFolder), line(), a.item(.NewScript), a.item(.NewDataType), gui.Item { text: "Data", icon: "c-data", color: gui.WHITE, more: move data, off: none, tip: if none { "Make a Data Type first: a script that says what items, enemies or levels have." } else { "" } }, line(), a.item(.NewSceneFile), a.item(.NewPrefab), line(), a.item(.NewMaterial), a.item(.NewPhysics)]
+    let flat: Vec<gui.Item<Act>> = []
+    for i in 0..more_files().len() { let x = a.item(.NewFile(i)); x.color = gui.WHITE; if i == 0 { out.push(x) } else { flat.push(x) } }
+    out.push(gui.Item { text: "2D", icon: "c-sprite", color: gui.WHITE, more: move flat })
     out.push(gui.Item { text: "Audio Mixer", icon: "c-audio", color: gui.WHITE, off: true, tip: later(6) })
     out.push(gui.Item { text: "Shader Graph", icon: "c-shader", color: gui.WHITE, off: true, tip: later(4) })
     out
@@ -599,12 +669,12 @@ fn App.new_file(mut a: App, kind: str) needs { Desk } {
         if a.write_script(folder, name, kind == "type") is .Some(path) { a.show_file(path); a.start_file_name(path) }
         return
     }
-    let (name, end) = match kind { "folder" => ("New Folder", ""), "scene" => ("New Scene", SCENE_END), "physics" => ("New Physics Material", ".physics"), "prefab" => ("New Prefab", PREFAB_END), _ => ("New Material", ".mat") }
+    let (name, end) = match kind { "folder" => ("New Folder", ""), "scene" => ("New Scene", SCENE_END), "physics" => ("New Physics Material", ".physics"), "prefab" => ("New Prefab", PREFAB_END), "material" => ("New Material", ".mat"), _ => ("New ${asset_title(kind)}", more_files()[more_files().find_index({ f => f.0 == kind }) ?? 0].1.clone()) }
     let path = a.free_path(folder, name, end)
     let done = try {
         match kind {
             "folder" => Desk.make_folder(join(root, path))?
-            "scene" => write_text(join(root, path), first_scene(a.kinds, .Scene3D).save(a.kinds, VERSION))?
+            "scene" => write_text(join(root, path), first_scene(a.kinds, if is_flat(a.work.project) { .Scene2D } else { .Scene3D }).save(a.kinds, VERSION))?
             "prefab" => { let s = scene.Scene { light: a.kinds.make("Lighting") }; let _ = s.add(scene.Object { name: "New Prefab" }); write_text(join(root, path), s.save(a.kinds, VERSION))? }
             _ => write_text(join(root, path), write_asset(a.kinds, a.kinds.make(scene.settings_kind(kind))))?
         }
@@ -633,6 +703,7 @@ fn App.free_path(a: App, folder: str, name: str, end: str) -> str needs { Desk }
 
 fn App.start_file_name(mut a: App, path: str) {
     if path == ASSETS { a.tell(.Message, "The Assets folder keeps its name."); return }
+    if asset_kind(path) == "sprite" { a.tell(.Message, "Sprites get other names in the Sprite Editor."); return }
     a.work.files.renaming = path.clone()
     a.work.files.fresh = true
     a.work.files.text = stem(base_name(path))
@@ -662,6 +733,8 @@ fn App.open_file(mut a: App, path: str) needs { Desk } {
     match asset_kind(path) {
         "scene" => a.leave_scene(.OpenScene(path.clone()))
         "prefab" => a.open_prefab(path)
+        "palette" => { a.open_palette(path); a.open_win(.TilePalette) }
+        "animation" => { a.clipper.object = 0; a.open_clip(path); a.open_win(.Animation) }
         "script" | "shader" | "text" => a.edit_script(path, 1)
         "other" => { if (try Desk.list(join(a.work.path, path))) is .Ok(_) { a.go_to_folder(path) } else if !a.web { Desk.show(join(a.work.path, path)) } }
         _ => { a.choose_files([path.clone()]); a.open_win(.Inspector) }
@@ -669,8 +742,8 @@ fn App.open_file(mut a: App, path: str) needs { Desk } {
 }
 
 fn App.ask_trash(mut a: App) {
-    let files: Vec<str> = [p.clone() for p in a.work.files.chosen if p != ASSETS]
-    if files.is_empty() { return }
+    let files: Vec<str> = [p.clone() for p in a.work.files.chosen if p != ASSETS && asset_kind(p) != "sprite"]
+    if files.is_empty() { if !a.work.files.chosen.is_empty() { a.tell(.Message, "Sprites are taken out of their sheet in the Sprite Editor.") }; return }
     let what = if files.len() == 1 { files[0].clone() } else { std.text.join([f.clone() for f in files.slice(0, std.num.min(files.len(), 4))], "\n") }
     let rest = if files.len() > 4 { "\n… and ${files.len() - 4} more" } else { "" }
     a.ask(Question { what: .TrashFiles, title: if files.len() == 1 { "Delete selected asset?" } else { "Delete selected assets?" }, text: "$what$rest\n\n${if a.web { "You cannot undo this action." } else { "It goes to the recycle bin." }}", yes: "Delete", danger: true })
@@ -682,6 +755,7 @@ fn App.trash_files(mut a: App) needs { Desk } {
         // A file inside a folder that went first is gone already.
         if p == ASSETS || !Desk.exists(join(root, p)) { continue }
         if (try Desk.trash(join(root, p))) is .Err(e) { a.say(.Error, "${base_name(p)} could not be deleted: ${e.why}"); continue }
+        if Desk.exists(join(root, "$p${scene.SETTINGS_ENDING}")) { let _ = try Desk.trash(join(root, "$p${scene.SETTINGS_ENDING}")) }
         a.work.files.open.retain({ x => !lies_in(x, p) })
         a.work.recent.retain({ x => !lies_in(x, p) })
         // The scene that is open stays open, but it has no file any more.
@@ -701,18 +775,21 @@ fn App.duplicate_files(mut a: App) needs { Desk } {
     a.save_assets()
     let new: Vec<str> = []
     for from in a.work.files.chosen.clone() {
-        if from == ASSETS { continue }
+        if from == ASSETS || asset_kind(from) == "sprite" { continue }
         let end = ending(from)
         let name = stem(base_name(from))
         // `Rock 2` is followed by `Rock 3`.
         let base = name.clone()
         if (try std.text.rfind(name, " ")) is .Ok(i) { if (std.num.parse_u64(name[i + 1..name.len()]) ?? 0) > 0 { base = name[0..i].clone() } }
         let to = a.free_path(parent(from), base, if end.is_empty() { "" } else { ".$end" })
-        if (try copy_tree(join(root, from), join(root, to))) is .Err(e) { a.say(.Error, "${base_name(from)} could not be copied: ${e.why}") } else { new.push(to) }
+        if (try copy_tree(join(root, from), join(root, to))) is .Err(e) { a.say(.Error, "${base_name(from)} could not be copied: ${e.why}") } else { copy_settings(join(root, from), join(root, to)); new.push(to) }
     }
     if !new.is_empty() { a.choose_files(new); a.work.files.show_chosen = true }
     a.work.files.next_look = 0.0
 }
+
+/// Copies the file with the settings of a picture, when it has one.
+priv fn copy_settings(from: str, to: str) needs { Desk } { if Desk.exists("$from${scene.SETTINGS_ENDING}") { let _ = try copy_tree("$from${scene.SETTINGS_ENDING}", "$to${scene.SETTINGS_ENDING}") } }
 
 /// Copies files of the computer into the folder that shows.
 fn App.import_files(mut a: App, paths: Vec<str>) needs { Desk } {
@@ -722,9 +799,9 @@ fn App.import_files(mut a: App, paths: Vec<str>) needs { Desk } {
     for from in paths {
         let end = ending(from)
         let to = a.free_path(folder, stem(base_name(from)), if end.is_empty() { "" } else { ".$end" })
-        if (try copy_tree(from, join(root, to))) is .Err(e) { a.say(.Error, "${base_name(from)} could not be imported: ${e.why}") } else { new.push(to) }
+        if (try copy_tree(from, join(root, to))) is .Err(e) { a.say(.Error, "${base_name(from)} could not be imported: ${e.why}") } else { copy_settings(from, join(root, to)); new.push(to) }
     }
-    if !new.is_empty() { a.choose_files(new.clone()); a.work.files.show_chosen = true; a.log.add(.Message, "Imported ${new.len()} ${if new.len() == 1 { "file" } else { "files" }} into $folder") }
+    if !new.is_empty() { a.choose_files(new); a.work.files.show_chosen = true; a.log.add(.Message, "Imported ${new.len()} ${if new.len() == 1 { "file" } else { "files" }} into $folder") }
     a.work.files.next_look = 0.0
 }
 
@@ -751,4 +828,4 @@ fn App.find_users(mut a: App) {
     a.choose(found)
     a.open_win(.Hierarchy)
 }
-fn names_file(v: scene.Value, path: str) -> bool { match v { .Asset(p) => p == path, .List(x) => x.any({ one => names_file(one, path) }), _ => false } }
+fn names_file(v: scene.Value, path: str) -> bool { match v { .Asset(p) => p == path || scene.file_of(p) == path, .List(x) => x.any({ one => names_file(one, path) }), _ => false } }

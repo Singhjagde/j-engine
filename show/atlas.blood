@@ -1,0 +1,143 @@
+/// Sprite atlases: many small pictures in one large picture, so that they are drawn in one go.
+///
+/// Whole pictures are packed, and a sprite sheet keeps its sprites where they are. Sprites find their
+/// place through `Stage.packed`, and nothing else in the engine has to know of atlases.
+namespace show
+
+/// Where a picture lies in the picture of an atlas.
+@derive(Eq) pub struct Packed { atlas: str, picture: u64, x: u32, y: u32, size: (u32, u32), sharp: bool }
+
+/// One picture of an atlas, for the Inspector: its number at the renderer and its size.
+@derive(Copy, Eq) pub struct Sheet { picture: u64, wide: u32, high: u32 }
+
+/// An atlas as it was packed last.
+@derive(Eq) pub struct Atlas {
+    stamp: u64 = 0
+    sheets: Vec<Sheet> = []
+    /// The pictures that it holds, and those that are larger than it may get.
+    files: Vec<str> = []
+    left: Vec<str> = []
+}
+
+/// Where each rectangle goes: the sheet, and its left and upper corner in it.
+@derive(Copy, Eq, Show) pub struct Spot { sheet: u32, x: u32, y: u32 }
+
+/// Puts rectangles on shelves, the highest ones first. Returns a place for each, and the size of each
+/// sheet. What is larger than `most` gets no place.
+pub fn pack_boxes(boxes: Vec<(u32, u32)>, padding: u32, most: u32) -> (Vec<Option<Spot>>, Vec<(u32, u32)>) {
+    let out: Vec<Option<Spot>> = [.None for _ in 0..boxes.len()]
+    let order = [i for i in 0..boxes.len() if boxes[i].0 > 0 && boxes[i].1 > 0 && boxes[i].0 <= most && boxes[i].1 <= most]
+    order.sort_by({ a, b => (boxes[b].1, boxes[b].0, a).cmp((boxes[a].1, boxes[a].0, b)) })
+    // A sheet is about as wide as it gets high.
+    let (area, widest) = (0u64, 1u32)
+    for i in order { area += (boxes[i].0 + padding).to_u64() * (boxes[i].1 + padding).to_u64(); widest = std.num.max(widest, boxes[i].0) }
+    let wide: u32 = 32
+    while wide < most && (wide < widest || wide.to_u64() * wide.to_u64() < area) { wide *= 2 }
+    wide = std.num.min(wide, most)
+    // The shelves: their sheet, their top, their height and how far they are full.
+    let shelves: Vec<(u32, u32, u32, u32)> = []
+    let ends: Vec<u32> = []
+    for i in order {
+        let (w, h) = boxes[i]
+        let at = shelves.find_index({ s => s.2 >= h && s.3 + w <= wide })
+        if at.is_none() {
+            let sheet = ends.find_index({ e => e + h <= most })
+            if sheet.is_none() { ends.push(0); sheet = .Some(ends.len() - 1) }
+            let n = sheet ?? 0
+            shelves.push((n.to_u32(), ends[n], h, 0))
+            ends[n] += h + padding
+            at = .Some(shelves.len() - 1)
+        }
+        let n = at ?? 0
+        let s = shelves[n]
+        out[i] = .Some(Spot { sheet: s.0, x: s.3, y: s.1 })
+        shelves[n] = (s.0, s.1, s.2, s.3 + w + padding)
+    }
+    let sizes: Vec<(u32, u32)> = []
+    for e in ends { let high: u32 = 32; while high + padding < e && high < most { high *= 2 }; sizes.push((wide, std.num.min(high, most))) }
+    (out, sizes)
+}
+
+/// Tells the stage which atlases a project has, and all pictures, because an atlas can name whole folders.
+pub fn Stage.know_atlases(mut st: Stage, atlases: Vec<str>, pictures: Vec<str>) {
+    if st.atlas_files == atlases && (atlases.is_empty() || st.picture_files == pictures) { return }
+    st.atlas_files = atlases.clone()
+    st.picture_files = if atlases.is_empty() { [] } else { pictures.clone() }
+    st.unpack()
+}
+
+/// Forgets how everything was packed, so that it is packed again.
+fn Stage.unpack(mut st: Stage) {
+    if st.packed.is_empty() && st.atlases.is_empty() { return }
+    st.packed.clear()
+    st.atlases.clear()
+    st.cuts.clear()
+    st.dirty = true
+}
+
+/// The pictures that an atlas holds, in the order of its list.
+fn pictures_of(list: Vec<str>, pictures: Vec<str>) -> Vec<str> {
+    let out: Vec<str> = []
+    for x in list {
+        if x.is_empty() { continue }
+        for p in pictures { if (p == x || p.starts_with("$x/")) && !out.contains(p) { out.push(p.clone()) } }
+    }
+    out
+}
+
+/// Packs the atlases that are new or different. Returns false while a file is still missing.
+fn Stage.pack_up(mut st: Stage, mut r: render.Renderer, mut g: gfx.Gpu, k: scene.Kinds) -> bool {
+    let ready = true
+    for path in st.atlas_files.clone() { if !st.knows(path) { ready = false } }
+    if !ready { return false }
+    let old = false
+    for path in st.atlas_files { if st.atlases.get_view(path) is .Some(a) { if a.stamp != st.atlas_stamp(path) { old = true } } }
+    if old { st.unpack() }
+    for path in st.atlas_files.clone() {
+        if st.atlases.contains_str(path) { continue }
+        let .Some(a) = st.assets.get_cloned_str(path) else { continue }
+        let made = Atlas { stamp: a.stamp }
+        if k.of(a.part).name != "SpriteAtlas" || !k.on(a.part, "include_in_build") { st.atlases.insert(path.clone(), made); continue }
+        // A picture goes into the first atlas that names it.
+        let files: Vec<str> = [f.clone() for f in pictures_of(k.assets(a.part, "objects_for_packing"), st.picture_files) if !st.packed.contains_str(f)]
+        for f in files { if !st.raw.contains_str(f) { st.want(f, .Pixels); ready = false } }
+        if !ready { continue }
+        let padding = std.num.parse_u64(k.picked(a.part, "padding")) ?? 4
+        let most = std.num.parse_u64(k.picked(a.part, "max_texture_size")) ?? 2048
+        let sharp = k.picked(a.part, "filter_mode").starts_with("Point")
+        let boxes: Vec<(u32, u32)> = []
+        for f in files { boxes.push(if st.raw.get_view(f) is .Some(p) { (p.0, p.1) } else { (0, 0) }) }
+        let (spots, sizes) = pack_boxes(boxes, padding.to_u32(), most.to_u32())
+        for n in 0..sizes.len() {
+            let (w, h) = sizes[n]
+            let pixels: Vec<u8> = Vec.filled((w * h * 4).to_u64(), 0)
+            for i in 0..files.len() { if spots[i] is .Some(s) { if s.sheet.to_u64() == n { if st.raw.get_view(files[i]) is .Some(p) { paste(mut pixels, w, h, p.2, (p.0, p.1), (s.x, s.y)) } } } }
+            let picture = r.add_picture(mut g, w, h, pixels, true)
+            made.sheets.push(Sheet { picture, wide: w, high: h })
+            for i in 0..files.len() { if spots[i] is .Some(s) { if s.sheet.to_u64() == n {
+                st.packed.insert(files[i].clone(), Packed { atlas: "$path@$n", picture, x: s.x, y: s.y, size: (w, h), sharp })
+                st.sizes.insert(files[i].clone(), boxes[i])
+                made.files.push(files[i].clone())
+            } } }
+        }
+        for i in 0..files.len() { if spots[i].is_none() { made.left.push(files[i].clone()) } }
+        st.atlases.insert(path.clone(), made)
+        st.dirty = true
+    }
+    // The card has them now.
+    if ready { st.raw.clear() }
+    ready
+}
+priv fn Stage.atlas_stamp(st: Stage, path: str) -> u64 { if st.assets.get_view(path) is .Some(a) { a.stamp } else { 0 } }
+
+/// Copies a picture into a larger one, with its outermost pixels once more around it, so that nothing of
+/// a neighbor shows when it is smoothed.
+fn paste(mut to: Vec<u8>, wide: u32, high: u32, from: Vec<u8>, size: (u32, u32), at: (u32, u32)) {
+    if from.len() < size.0.to_u64() * size.1.to_u64() * 4 { return }
+    let (left, top) = (if at.0 > 0 { at.0 - 1 } else { 0 }, if at.1 > 0 { at.1 - 1 } else { 0 })
+    for y in top..std.num.min(at.1 + size.1 + 1, high) { for x in left..std.num.min(at.0 + size.0 + 1, wide) {
+        let (u, v) = (std.num.min(if x > at.0 { x - at.0 } else { 0 }, size.0 - 1), std.num.min(if y > at.1 { y - at.1 } else { 0 }, size.1 - 1))
+        let (a, b) = ((y.to_u64() * wide.to_u64() + x.to_u64()) * 4, (v.to_u64() * size.0.to_u64() + u.to_u64()) * 4)
+        for i in 0u64..4u64 { to[a + i] = from[b + i] }
+    } }
+}

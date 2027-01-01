@@ -52,12 +52,92 @@ receive_shadows | on | true | Whether shadows of other things fall on it.
 color | color | #ffffff | The colors of the materials are multiplied with this one, for this object alone.
 
 # SpriteRenderer | Rendering | c-sprite | Draws a picture that faces along the blue arrow, for 2D games. | one
-sprite | asset texture | | The picture. Without one it is a plain square.
+sprite | asset sprite | | The picture, or one that the Sprite Editor cut out of it. How large it is, its pivot and its border are settings of the picture: click it in the Project window.
 color | color | #ffffff | The picture is multiplied with this color.
 flip_x | on | false | Mirrors it left and right.
 flip_y | on | false | Mirrors it up and down.
-pixels_per_unit | number 0.01 - | 100 | How many pixels of the picture make one meter.
-order_in_layer | whole -32768 32767 | 0 | Pictures with a higher number lie in front.
+draw_mode | pick Simple, Sliced, Tiled | Simple | Sliced keeps the corners of the border as they are and stretches the rest. Tiled repeats the middle.
+size | two | [1, 1] | How large it is, in meters. | draw_mode Sliced/Tiled
+mask_interaction | pick None, Visible Inside Mask, Visible Outside Mask | None | Whether it shows everywhere, or only where a Sprite Mask is or is not.
+sprite_sort_point | pick Center, Pivot | Center | The point that counts when sprites with the same order are sorted by where they are.
+= Additional Settings
+sorting_layer | sorting | Default | Everything in a later sorting layer lies in front of the earlier ones.
+order_in_layer | whole -32768 32767 | 0 | Within one sorting layer, a higher number lies in front.
+
+# SpriteMask | Rendering | c-sprite-mask | Sprites that are set to it show only inside this picture, or only outside. | one
+sprite | asset sprite | | The shape of the mask.
+alpha_cutoff | range 0 1 | 0.2 | What is more see-through than this does not count.
+
+# SortingGroup | Rendering | c-sorting-group | Keeps all sprites of an object and its children together: others lie in front of all of them or behind, never in between. | one
+sorting_layer | sorting | Default | Everything in a later sorting layer lies in front of the earlier ones.
+order_in_layer | whole -32768 32767 | 0 | Within one sorting layer, a higher number lies in front.
+
+# PixelPerfectCamera | Rendering | c-pixel-camera | Zooms an orthographic camera so that every pixel of a retro game is the same size on the screen, whatever the window is. | one, needs Camera
+assets_pixels_per_unit as Assets Pixels Per Unit | number 1 - | 100 | How many pixels of your pictures make one meter. Give all pictures the same.
+reference_resolution | two | [320, 180] | The screen that the game is made for, in its own pixels.
+crop_frame | pick None, Pillarbox, Letterbox, Windowbox, Stretch Fill | None | Black bars at the sides, above and below, or both, so that nobody sees more than the reference resolution. Stretch Fill then grows the picture to the window.
+grid_snapping | pick None, Pixel Snapping | None | Pixel Snapping moves sprites to whole pixels when they are drawn.
+
+# Light2D | Rendering | c-light-2d | Lights sprites and tilemaps. As soon as a scene has one, sprites without any light on their sorting layer are black. | one
+light_type | pick Global, Spot, Freeform, Sprite | Spot | Global lights everything the same. Spot shines from a point, Freeform from a shape that you draw, and Sprite like a picture.
+color | color | #ffffff | The color of the light.
+intensity | number 0 - | 1 | How bright it is.
+inner_radius | number 0 - | 0 | The light is full within this distance, in meters. | light_type Spot
+outer_radius | number 0 - | 1 | How far the light reaches, in meters. | light_type Spot
+inner_spot_angle | range 0 360 | 360 | The light is full inside this angle and fades out to the outer one. | light_type Spot
+outer_spot_angle | range 0 360 | 360 | How wide the cone is, in degrees. It points along the green arrow. | light_type Spot
+falloff | number 0 - | 0.5 | How far the light reaches beyond its shape, in meters. | light_type Freeform
+shape_path | list two | [[-1, -1], [1, -1], [1, 1], [-1, 1]] | The corners of the shape, one after the other around it. | light_type Freeform
+sprite | asset sprite | | The picture that shines. | light_type Sprite
+falloff_strength | range 0 1 | 0.5 | How quickly the light gets weaker on its way. | !light_type Global/Sprite
+target_sorting_layers | sortings | Everything | The sorting layers that it lights.
+= Blending
+light_order | whole -32768 32767 | 0 | Lights with a higher number come later. | !light_type Global
+overlap_operation | pick Additive, Alpha Blend | Additive | Additive light adds up. Alpha Blend covers the lights before it. | !light_type Global
+= Shadows
+shadows | on | false | Shadow Caster 2D components throw shadows in this light. | light_type Spot/Freeform
+shadow_strength as Strength | range 0 1 | 0.75 | How dark the shadows are. | shadows on
+shadow_softness as Softness | range 0 1 | 0.3 | How soft the edges of the shadows get. | shadows on
+
+# ShadowCaster2D | Rendering | c-shadow-2d | Throws a shadow in the light of Light 2D components that have shadows. | one
+casting_source | pick Shape Editor, Collider 2D | Shape Editor | What throws the shadow: a shape that you draw, or the 2D colliders of the object, tilemaps too.
+casting_option | pick Cast Shadow, Cast And Self Shadow, No Shadow | Cast Shadow | Whether the shadow also lies on the object itself.
+shape_path | list two | [[-0.5, -0.5], [0.5, -0.5], [0.5, 0.5], [-0.5, 0.5]] | The corners of the shape, one after the other around it. | casting_source Shape Editor
+target_sorting_layers | sortings | Everything | The sorting layers that its shadow falls on.
+
+# Grid | Tilemap | c-grid | The squares, hexagons or diamonds that the tilemaps inside it lie on. | one
+cell_size | three | [1, 1, 0] | How large a cell is, in meters.
+cell_gap | three | [0, 0, 0] | How much room is between cells.
+cell_layout | pick Rectangle, Hexagon, Isometric | Rectangle | The form of the cells. The points of hexagons look up.
+cell_swizzle | pick XYZ, XZY | XYZ | XZY lays the cells on the floor of a 3D scene.
+
+# Tilemap | Tilemap | c-tilemap | Holds the tiles of a level. Paint them with Window > 2D > Tile Palette. It lies on the Grid of its own object or of one above it. | one
+animation_frame_rate | number 0 - | 1 | How fast animated tiles run.
+color | color | #ffffff | All tiles are multiplied with this color.
+tile_anchor | two | [0.5, 0.5] | The point of a cell that the pivot of its tile stands on.
+tiles | list asset tile | [] | The tiles that are used.
+cells | list text | [] | Which tile is where, one text for each row: "0 -3: 1*4 . 2" is row 0 from column -3 on, with four times tile 1, a gap, and tile 2. "2^1" is turned to the left by a quarter, ^2 by a half, ^3 by three, and ^4 to ^7 are mirrored too.
+
+# TilemapRenderer | Tilemap | c-tilemap-renderer | Draws the tiles of the Tilemap. | one, needs Tilemap
+sort_order | pick Bottom Left, Bottom Right, Top Left, Top Right | Bottom Left | The corner whose tiles are drawn first, so that the others lie over them.
+mode | pick Chunk, Individual | Chunk | Chunk is fast. Individual sorts every tile for itself, so that people can walk behind it.
+mask_interaction | pick None, Visible Inside Mask, Visible Outside Mask | None | Whether it shows everywhere, or only where a Sprite Mask is or is not.
+= Additional Settings
+sorting_layer | sorting | Default | Everything in a later sorting layer lies in front of the earlier ones.
+order_in_layer | whole -32768 32767 | 0 | Within one sorting layer, a higher number lies in front.
+
+# TilemapCollider2D | Tilemap | c-tilemap-collider | Others bump into the tiles of the Tilemap. Tiles side by side become one smooth shape. | one, needs Tilemap
+is_trigger | on | false | Others pass through, and scripts hear about it.
+used_by_effector | on | false | An effector on the same object changes how it pushes.
+material | asset physics 2d | | How rough and how bouncy it is.
+density | number 0 - | 1 | How heavy each square meter is, for a body that works out its mass by itself.
+offset | two | [0, 0] | Its middle, beside the object's own.
+
+# Animation | Miscellaneous | c-animation | Plays animation clips, such as the pictures of somebody who walks. Scripts choose them with g.play_animation("Run"). | one
+animation as Animation | asset animation | | The clip that plays at the start.
+animations | list asset animation | [] | More clips that scripts can play by name.
+play_automatically | on | true | Starts with the scene.
+speed | number | 1 | 2 is twice as fast, and below zero it runs backward.
 
 # LineRenderer | Effects | c-line | Draws a line through points. | one
 color | color | #ffffff | The color of the line.
@@ -65,6 +145,9 @@ width | number 0 - | 0.1 | How thick it is, in meters.
 loop | on | false | Joins the last point with the first.
 positions | list three | [[0, 0, 0], [0, 0, 1]] | The points.
 use_world_space | on | true | The points are places in the scene, not beside the object.
+= Additional Settings
+sorting_layer | sorting | Default | Everything in a later sorting layer lies in front of the earlier ones.
+order_in_layer | whole -32768 32767 | 0 | Within one sorting layer, a higher number lies in front.
 
 # Rigidbody | Physics | c-rigidbody | Lets physics move the object: it falls, rolls and is pushed. | one
 mass | number 0.0001 - | 1 | How heavy it is, in kilograms.
@@ -162,6 +245,243 @@ break_force | number 0 - | 0 | How many newtons break the joint. 0 never breaks.
 break_torque | number 0 - | 0 | How much turning breaks the joint. 0 never breaks.
 enable_collision | on | false | The two objects still bump into each other.
 
+# Rigidbody2D | Physics 2D | c-rigidbody-2d | Lets 2D physics move the object: it falls, rolls and is pushed, and stays on the plane of the screen. | one
+body_type | pick Dynamic, Kinematic, Static | Dynamic | Dynamic is moved by gravity and by others. Kinematic moves only as scripts tell it and pushes others. Static does not move.
+material | asset physics 2d | | For all of its colliders that have none of their own.
+simulated | on | true | Without a tick, physics does not know the object.
+use_auto_mass | on | false | Its mass comes from the size and the density of its colliders. | body_type Dynamic
+mass | number 0.0001 - | 1 | How heavy it is, in kilograms. | use_auto_mass off
+linear_damping | number 0 - | 0 | How much air slows its movement. | !body_type Static
+angular_damping | number 0 - | 0.05 | How much air slows its turning. | !body_type Static
+gravity_scale | number | 1 | How much gravity pulls on it. 0 floats. | body_type Dynamic
+use_full_kinematic_contacts | on | false | It also tells scripts about touching other bodies that gravity does not move. | body_type Kinematic
+collision_detection | pick Discrete, Continuous | Discrete | Continuous keeps fast things from flying through walls. | !body_type Static
+sleeping_mode | pick Never Sleep, Start Awake, Start Asleep | Start Awake | What lies still sleeps, which costs nothing, until something touches it. | !body_type Static
+interpolate | pick None, Interpolate, Extrapolate | None | Smooths the movement between two steps of physics. | !body_type Static
+= Constraints
+freeze_position | axes XY | [] | The object does not move along these axes. | body_type Dynamic
+freeze_rotation | axes Z | [] | The object does not turn. Good for people. | body_type Dynamic
+
+# BoxCollider2D | Physics 2D | c-box-2d | A rectangle that others bump into.
+is_trigger | on | false | Others pass through, and scripts hear about it.
+used_by_effector | on | false | An effector on the same object changes how it pushes.
+material | asset physics 2d | | How rough and how bouncy it is.
+density | number 0 - | 1 | How heavy each square meter is, for a body that works out its mass by itself.
+offset | two | [0, 0] | Its middle, beside the object's own.
+size | two | [1, 1] | How large it is.
+edge_radius | number 0 - | 0 | Makes it larger, with round corners.
+
+# CircleCollider2D | Physics 2D | c-circle-2d | A circle that others bump into.
+is_trigger | on | false | Others pass through, and scripts hear about it.
+used_by_effector | on | false | An effector on the same object changes how it pushes.
+material | asset physics 2d | | How rough and how bouncy it is.
+density | number 0 - | 1 | How heavy each square meter is, for a body that works out its mass by itself.
+offset | two | [0, 0] | Its middle, beside the object's own.
+radius | number 0 - | 0.5 | Half its width.
+
+# CapsuleCollider2D | Physics 2D | c-capsule-2d | A rod with round ends that others bump into. Good for people.
+is_trigger | on | false | Others pass through, and scripts hear about it.
+used_by_effector | on | false | An effector on the same object changes how it pushes.
+material | asset physics 2d | | How rough and how bouncy it is.
+density | number 0 - | 1 | How heavy each square meter is, for a body that works out its mass by itself.
+offset | two | [0, 0] | Its middle, beside the object's own.
+size | two | [1, 2] | How large it is.
+direction | pick Vertical, Horizontal | Vertical | Where its round ends are.
+
+# PolygonCollider2D | Physics 2D | c-polygon-2d | A shape with any number of corners that others bump into. Added to a sprite, it takes the sprite's outline.
+is_trigger | on | false | Others pass through, and scripts hear about it.
+used_by_effector | on | false | An effector on the same object changes how it pushes.
+material | asset physics 2d | | How rough and how bouncy it is.
+density | number 0 - | 1 | How heavy each square meter is, for a body that works out its mass by itself.
+offset | two | [0, 0] | Its middle, beside the object's own.
+points | list two | [[-0.5, -0.5], [0.5, -0.5], [0, 0.5]] | The corners, one after the other around it.
+
+# EdgeCollider2D | Physics 2D | c-edge-2d | A line that others bump into from both sides. Good for ground.
+is_trigger | on | false | Others pass through, and scripts hear about it.
+used_by_effector | on | false | An effector on the same object changes how it pushes.
+material | asset physics 2d | | How rough and how bouncy it is.
+density | number 0 - | 1 | How heavy each square meter is, for a body that works out its mass by itself.
+offset | two | [0, 0] | Its middle, beside the object's own.
+edge_radius | number 0 - | 0 | How thick the line is, to each side.
+points | list two | [[-0.5, 0], [0.5, 0]] | The points of the line.
+
+# ConstantForce2D | Physics 2D | c-force-2d | Pushes and turns the object all the time. | one, needs Rigidbody2D
+force | two | [0, 0] | A push along the axes of the scene, in newtons.
+relative_force | two | [0, 0] | A push along the object's own axes.
+torque | number | 0 | Turns it, to the left above zero.
+
+# DistanceJoint2D | Physics 2D | c-joint-2d | Keeps two objects at a distance, like a stick or a rope. | needs Rigidbody2D
+connected_body | object Rigidbody2D | | The other object. Without one, the joint holds on to the world.
+enable_collision | on | false | The two objects still bump into each other.
+auto_configure_connected_anchor | on | false | The joint holds the other object at the same point.
+anchor | two | [0, 0] | The point that the joint holds, seen from the object.
+connected_anchor | two | [0, 0] | The point on the other object, or a place in the world. | auto_configure_connected_anchor off
+auto_configure_distance | on | true | The distance is the one that they have at the start.
+distance | number 0 - | 1 | How far apart the two points are, in meters. | auto_configure_distance off
+max_distance_only | on | false | They may come closer, like on a rope.
+= Breaking
+break_force | number 0 - | 0 | How many newtons break the joint. 0 never breaks.
+
+# FixedJoint2D | Physics 2D | c-joint-2d | Glues the object to another one, or to where it is. | needs Rigidbody2D
+connected_body | object Rigidbody2D | | The other object. Without one, the joint holds on to the world.
+enable_collision | on | false | The two objects still bump into each other.
+auto_configure_connected_anchor | on | true | The joint holds the other object at the same point.
+anchor | two | [0, 0] | The point that the joint holds, seen from the object.
+connected_anchor | two | [0, 0] | The point on the other object, or a place in the world. | auto_configure_connected_anchor off
+damping_ratio | range 0 1 | 0 | How quickly it stops to swing.
+frequency | number 0 - | 0 | How often it swings in a second when something pulls it. 0 is stiff.
+= Breaking
+break_force | number 0 - | 0 | How many newtons break the joint. 0 never breaks.
+break_torque | number 0 - | 0 | How much turning breaks the joint. 0 never breaks.
+
+# FrictionJoint2D | Physics 2D | c-joint-2d | Brakes an object, as if it slid over a floor. Good for games that are seen from above. | needs Rigidbody2D
+connected_body | object Rigidbody2D | | The other object. Without one, the joint holds on to the world.
+enable_collision | on | false | The two objects still bump into each other.
+auto_configure_connected_anchor | on | true | The joint holds the other object at the same point.
+anchor | two | [0, 0] | The point that the joint holds, seen from the object.
+connected_anchor | two | [0, 0] | The point on the other object, or a place in the world. | auto_configure_connected_anchor off
+max_force | number 0 - | 1 | How much it brakes its way.
+max_torque | number 0 - | 1 | How much it brakes its turning.
+= Breaking
+break_force | number 0 - | 0 | How many newtons break the joint. 0 never breaks.
+break_torque | number 0 - | 0 | How much turning breaks the joint. 0 never breaks.
+
+# HingeJoint2D | Physics 2D | c-joint-2d | Lets the object turn around a point, like a door, a wheel or a chain. | needs Rigidbody2D
+connected_body | object Rigidbody2D | | The other object. Without one, the joint holds on to the world.
+enable_collision | on | false | The two objects still bump into each other.
+auto_configure_connected_anchor | on | true | The joint holds the other object at the same point.
+anchor | two | [0, 0] | The point that the joint holds, seen from the object.
+connected_anchor | two | [0, 0] | The point on the other object, or a place in the world. | auto_configure_connected_anchor off
+= Motor
+use_motor | on | false | A motor turns the object.
+motor_speed | number | 0 | How fast, in degrees per second. Above zero turns it clockwise. | use_motor on
+maximum_motor_force | number 0 - | 10000 | How strong the motor is at most. | use_motor on
+= Limits
+use_limits | on | false | The object turns only between two angles.
+lower_angle | number -359 359 | 0 | The smallest angle, in degrees. | use_limits on
+upper_angle | number -359 359 | 359 | The largest angle, in degrees. | use_limits on
+= Breaking
+break_force | number 0 - | 0 | How many newtons break the joint. 0 never breaks.
+break_torque | number 0 - | 0 | How much turning breaks the joint. 0 never breaks.
+
+# RelativeJoint2D | Physics 2D | c-joint-2d | Pulls the object to a place beside another one, and turns it with it. | needs Rigidbody2D
+connected_body | object Rigidbody2D | | The other object. Without one, the joint holds on to the world.
+enable_collision | on | false | The two objects still bump into each other.
+max_force | number 0 - | 10000 | How strong it pulls at most.
+max_torque | number 0 - | 10000 | How strong it turns at most.
+correction_scale | range 0 1 | 0.3 | How quickly it corrects what is wrong.
+auto_configure_offset | on | true | The place is the one that it has at the start.
+linear_offset | two | [0, 0] | The place, seen from the other object. | auto_configure_offset off
+angular_offset | number | 0 | The angle, seen from the other object. | auto_configure_offset off
+= Breaking
+break_force | number 0 - | 0 | How many newtons break the joint. 0 never breaks.
+break_torque | number 0 - | 0 | How much turning breaks the joint. 0 never breaks.
+
+# SliderJoint2D | Physics 2D | c-joint-2d | Lets the object slide along a line, like a drawer or a lift. | needs Rigidbody2D
+connected_body | object Rigidbody2D | | The other object. Without one, the joint holds on to the world.
+enable_collision | on | false | The two objects still bump into each other.
+auto_configure_connected_anchor | on | true | The joint holds the other object at the same point.
+anchor | two | [0, 0] | The point that the joint holds, seen from the object.
+connected_anchor | two | [0, 0] | The point on the other object, or a place in the world. | auto_configure_connected_anchor off
+angle | number | 0 | The direction of the line, in degrees.
+= Motor
+use_motor | on | false | A motor pushes it along the line.
+motor_speed | number | 0 | How fast, in meters per second. | use_motor on
+maximum_motor_force | number 0 - | 10000 | How strong the motor is at most. | use_motor on
+= Limits
+use_limits | on | false | It slides only between two points.
+lower_translation | number | 0 | How far back it can slide, in meters. | use_limits on
+upper_translation | number | 0 | How far ahead it can slide, in meters. | use_limits on
+= Breaking
+break_force | number 0 - | 0 | How many newtons break the joint. 0 never breaks.
+break_torque | number 0 - | 0 | How much turning breaks the joint. 0 never breaks.
+
+# SpringJoint2D | Physics 2D | c-joint-2d | Holds two objects at a distance with a spring. | needs Rigidbody2D
+connected_body | object Rigidbody2D | | The other object. Without one, the joint holds on to the world.
+enable_collision | on | false | The two objects still bump into each other.
+auto_configure_connected_anchor | on | false | The joint holds the other object at the same point.
+anchor | two | [0, 0] | The point that the joint holds, seen from the object.
+connected_anchor | two | [0, 0] | The point on the other object, or a place in the world. | auto_configure_connected_anchor off
+auto_configure_distance | on | true | The distance is the one that they have at the start.
+distance | number 0 - | 1 | How far apart the two points want to be, in meters. | auto_configure_distance off
+damping_ratio | range 0 1 | 0 | How quickly it stops to swing.
+frequency | number 0 - | 1 | How often it swings in a second.
+= Breaking
+break_force | number 0 - | 0 | How many newtons break the joint. 0 never breaks.
+
+# TargetJoint2D | Physics 2D | c-joint-2d | Pulls the object to a place in the scene, such as the mouse. | needs Rigidbody2D
+anchor | two | [0, 0] | The point that the joint pulls, seen from the object.
+auto_configure_target | on | true | The place is where the object is at the start.
+target | two | [0, 0] | The place that it pulls to. | auto_configure_target off
+max_force | number 0 - | 10000 | How strong it pulls at most.
+damping_ratio | range 0 1 | 1 | How quickly it stops to swing.
+frequency | number 0 - | 5 | How often it swings in a second.
+= Breaking
+break_force | number 0 - | 0 | How many newtons break the joint. 0 never breaks.
+
+# WheelJoint2D | Physics 2D | c-joint-2d | Put it on a car: it holds the connected object below it as a wheel, with a spring and a motor. | needs Rigidbody2D
+connected_body | object Rigidbody2D | | The other object. Without one, the joint holds on to the world.
+enable_collision | on | false | The two objects still bump into each other.
+auto_configure_connected_anchor | on | true | The joint holds the other object at the same point.
+anchor | two | [0, 0] | The point that the joint holds, seen from the object.
+connected_anchor | two | [0, 0] | The point on the other object, or a place in the world. | auto_configure_connected_anchor off
+= Suspension
+damping_ratio | range 0 1 | 0.7 | How quickly the spring stops to swing.
+frequency | number 0 - | 2 | How often the spring swings in a second. Higher is stiffer.
+angle | number | 90 | The direction of the spring, in degrees. 90 is up.
+= Motor
+use_motor | on | false | A motor turns the wheel.
+motor_speed | number | 0 | How fast, in degrees per second. Above zero turns it clockwise. | use_motor on
+maximum_motor_force | number 0 - | 10000 | How strong the motor is at most. | use_motor on
+= Breaking
+break_force | number 0 - | 0 | How many newtons break the joint. 0 never breaks.
+break_torque | number 0 - | 0 | How much turning breaks the joint. 0 never breaks.
+
+# AreaEffector2D | Physics 2D | c-effector-2d | Pushes everything inside a trigger one way, like wind. Its collider needs Is Trigger and Used By Effector. | one
+collider_mask | layers | Everything | The layers of the objects that it works on.
+use_global_angle | on | false | The angle counts from the scene, not from the object.
+force_angle | number | 0 | Where it pushes, in degrees. 0 is right and 90 is up.
+force_magnitude | number | 0 | How strong it pushes.
+force_variation | number 0 - | 0 | By how much the push changes at random.
+linear_damping | number 0 - | 0 | How much it slows what is inside.
+angular_damping | number 0 - | 0 | How much it slows the turning of what is inside.
+
+# BuoyancyEffector2D | Physics 2D | c-effector-2d | Water: what is inside a trigger floats or sinks. Its collider needs Is Trigger and Used By Effector. | one
+collider_mask | layers | Everything | The layers of the objects that it works on.
+density | number 0 - | 2 | How heavy the water is. What is lighter floats.
+surface_level | number | 0 | How high the water stands, seen from the object.
+linear_damping | number 0 - | 5 | How much the water slows what is inside.
+angular_damping | number 0 - | 5 | How much it slows the turning.
+flow_angle | number | 0 | Where the water flows to, in degrees.
+flow_magnitude | number | 0 | How strong it flows.
+flow_variation | number 0 - | 0 | By how much the flow changes at random.
+
+# PlatformEffector2D | Physics 2D | c-effector-2d | A platform that you can jump through from below. Its collider needs Used By Effector. | one
+collider_mask | layers | Everything | The layers of the objects that it works on.
+use_one_way | on | true | Only what comes from above lands on it.
+surface_arc | range 0 360 | 180 | How much of its outside holds others, in degrees around the way up. | use_one_way on
+rotational_offset | number | 0 | Turns the way up, in degrees.
+use_side_friction | on | false | The sides brake what slides along them.
+use_side_bounce | on | false | The sides bounce.
+side_arc | range 0 180 | 1 | How steep a side is, in degrees.
+
+# PointEffector2D | Physics 2D | c-effector-2d | Pulls everything inside a trigger to its middle, or pushes it away. Its collider needs Is Trigger and Used By Effector. | one
+collider_mask | layers | Everything | The layers of the objects that it works on.
+force_magnitude | number | 0 | How strong it pushes away. Below zero it pulls.
+force_variation | number 0 - | 0 | By how much the push changes at random.
+distance_scale | number 0.0001 - | 1 | Multiplies the distance. More makes the push weaker farther away.
+force_mode | pick Constant, Inverse Linear, Inverse Squared | Inverse Squared | How it gets weaker with the distance.
+linear_damping | number 0 - | 0 | How much it slows what is inside.
+angular_damping | number 0 - | 0 | How much it slows the turning of what is inside.
+
+# SurfaceEffector2D | Physics 2D | c-effector-2d | Moves what lies on it, like a conveyor belt. Its collider needs Used By Effector. | one
+collider_mask | layers | Everything | The layers of the objects that it works on.
+speed | number | 1 | How fast it moves others along its surface, in meters per second.
+speed_variation | number 0 - | 0 | By how much the speed changes at random.
+force_scale | range 0 1 | 0.1 | How hard it pulls others to that speed. 1 is at once.
+use_friction | on | true | The surface still brakes.
+use_bounce | on | true | The surface still bounces.
+
 # AudioListener | Audio | c-listener | The ears of the game. One is enough, mostly on the camera. | one, stage 6
 
 # AudioSource | Audio | c-audio | Plays a sound from where its object stands. | stage 6
@@ -234,4 +554,57 @@ static_friction | number 0 - | 0.6 | How much it holds what lies still.
 bounciness | range 0 1 | 0 | 1 bounces back all the way.
 friction_combine | pick Average, Minimum, Multiply, Maximum | Average | What counts when two surfaces touch.
 bounce_combine | pick Average, Minimum, Multiply, Maximum | Average | What counts when two surfaces touch.
+
+# PhysicsMaterial2D | | c-physic-2d | How rough and how bouncy a 2D surface is.
+friction | number 0 - | 0.4 | How much it brakes what slides over it.
+bounciness | range 0 1 | 0 | 1 bounces back all the way.
+friction_combine | pick Average, Geometric Mean, Multiply, Minimum, Maximum | Geometric Mean | What counts when two surfaces touch.
+bounce_combine | pick Average, Geometric Mean, Multiply, Minimum, Maximum | Maximum | What counts when two surfaces touch.
+
+# TextureImporter | | c-image | How the engine uses a picture. This stands beside it in a file of the same name with ".meta". | label Import Settings
+texture_type | pick Sprite (2D and UI), Default, Normal map | Sprite (2D and UI) | Sprites stand in the scene by themselves. Default is for materials.
+sprite_mode | pick Single, Multiple | Single | Multiple is a sheet with several sprites. Cut them out with the Sprite Editor. | texture_type Sprite (2D and UI)
+pixels_per_unit | number 0.01 - | 100 | How many pixels of the picture make one meter. | texture_type Sprite (2D and UI)
+pivot | pick Center, Top Left, Top, Top Right, Left, Right, Bottom Left, Bottom, Bottom Right, Custom | Center | The point that stands on the place of the object, and that it turns around. | sprite_mode Single
+custom_pivot | two | [0.5, 0.5] | From 0 to 1: left to right, and bottom to top. | pivot Custom
+border | four | [0, 0, 0, 0] | For sprites that are sliced: how many pixels at the left, bottom, right and top belong to the border.
+sprites | list text | [] | The sprites of a sheet: left, top, width and height in pixels from the top left corner, the pivot from 0 to 1, the border at the left, bottom, right and top, and the name.
+= Advanced
+wrap_mode | pick Repeat, Clamp | Clamp | What shows beyond the edge: the picture again, or its last pixels.
+filter_mode | pick Point (no filter), Bilinear, Trilinear | Bilinear | Point keeps the pixels of retro games sharp. The others smooth them.
+
+# AnimationClip | | c-animation | Pictures that follow each other, like the steps of somebody who walks.
+samples | number 0.01 1000 | 12 | How many pictures show in a second.
+loop_time | on | true | Starts again at the end.
+sprites | list asset sprite | [] | The pictures, one after the other.
+
+# Tile | | tile | One tile for tilemaps.
+sprite | asset sprite | | The picture of the tile.
+color | color | #ffffff | The picture is multiplied with this color.
+collider_type | pick None, Sprite, Grid | Sprite | What others bump into: nothing, the outline of the picture, or the whole cell.
+
+# AnimatedTile | | animated-tile | A tile whose pictures follow each other, such as water.
+animated_sprites | list asset sprite | [] | The pictures, one after the other.
+minimum_speed | number 0 - | 1 | How many pictures show in a second. Each tile has a speed between the two.
+maximum_speed | number 0 - | 1 | How many pictures show in a second. Each tile has a speed between the two.
+collider_type | pick None, Sprite, Grid | Sprite | What others bump into: nothing, the outline of the picture, or the whole cell.
+
+# RuleTile | | rule-tile | A tile that chooses its picture by what is beside it, so that edges and corners of ground draw themselves.
+default_sprite | asset sprite | | The picture when no rule fits.
+default_collider | pick None, Sprite, Grid | Sprite | What others bump into when no rule fits.
+rule_sprites | list asset sprite | [] | For each rule, the picture that it shows.
+rules | list text | [] | For each rule what must be around: eight signs from the top left to the bottom right, without the tile itself. A # is this tile, an x is something else or nothing, and a . is anything. After them may stand "turned", "mirror x" or "mirror y" when it also fits turned or mirrored, and "none", "sprite" or "grid" for what others bump into.
+
+# TilePalette | | palette | Tiles to paint with, laid out as you like them.
+cell_size | three | [1, 1, 0] | How large a cell is, in meters.
+cell_layout | pick Rectangle, Hexagon, Isometric | Rectangle | The form of the cells.
+tiles | list asset tile | [] | The tiles.
+cells | list text | [] | Which tile is where, written as in a Tilemap.
+
+# SpriteAtlas | | atlas | Packs many small pictures into a large one, so that the graphics card draws them in one go.
+include_in_build | on | true | Without a tick, the pictures are used one by one.
+padding | pick 2, 4, 8 | 4 | How many pixels are free between two pictures.
+max_texture_size | pick 1024, 2048, 4096 | 2048 | How large the packed picture may get.
+filter_mode | pick Point (no filter), Bilinear | Bilinear | Point keeps the pixels of retro games sharp.
+objects_for_packing | list asset packable | [] | Pictures and whole folders of pictures.
 "#

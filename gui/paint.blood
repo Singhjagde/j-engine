@@ -48,7 +48,7 @@ pub struct Paint {
 }
 
 /// What the card keeps for drawing quads.
-@derive(Copy) priv struct Kit { pipeline: gfx.Pipeline, screen: gfx.Buffer, screen_group: gfx.Group, pictures: gfx.Layout, sampler: gfx.Sampler, buffer: gfx.Buffer, room: u32 }
+@derive(Copy) priv struct Kit { pipeline: gfx.Pipeline, screen: gfx.Buffer, screen_group: gfx.Group, pictures: gfx.Layout, sampler: gfx.Sampler, sharp: gfx.Sampler, buffer: gfx.Buffer, room: u32 }
 
 pub fn Paint.open(p: pack.Pack) -> Paint fails { MissingAsset } { Paint { atlas: Atlas.open(p)? } }
 
@@ -71,7 +71,7 @@ priv fn byte(x: f32) -> u32 { std.f32.round(std.f32.clamp(x, 0.0, 1.0) * 255.0).
 /// A color as four bytes: red, green, blue, opacity.
 pub fn pack_color(c: gfx.Color) -> u32 { byte(c.r) | byte(c.g) << 8 | byte(c.b) << 16 | byte(c.a) << 24 }
 
-priv fn Paint.quad(mut p: Paint, picture: u32, place: Rect, source: Rect, fill: gfx.Color, border: gfx.Color, radius: Corners, width: f32, soft: f32, kind: Kind) {
+priv fn Paint.quad(mut p: Paint, picture: u32, place: Rect, source: Rect, fill: gfx.Color, border: gfx.Color, radius: Corners, width: f32, soft: f32, kind: Kind, way: f32 = 0.0) {
     let c = p.clip
     if kind != .Line && (place.x - soft > c.right() || place.y - soft > c.bottom() || place.right() + soft < c.x || place.bottom() + soft < c.y) { return }
     // Pictures from elsewhere, such as the scene, keep their colors.
@@ -82,7 +82,7 @@ priv fn Paint.quad(mut p: Paint, picture: u32, place: Rect, source: Rect, fill: 
     p.quads.push_u32_le(pack_color(if plain { fill } else { tinted(fill, p.tint) }))
     p.quads.push_u32_le(pack_color(if plain { border } else { tinted(border, p.tint) }))
     put(mut p.quads, radius.tl, radius.tr, radius.br, radius.bl)
-    put(mut p.quads, width, soft, kind.code(), 0.0)
+    put(mut p.quads, width, soft, kind.code(), way)
     let last = p.batches.len()
     if last > 0 && p.batches[last - 1].picture == picture { p.batches[last - 1].count += 1 } else { p.batches.push(Batch { picture, first: p.count, count: 1 }) }
     p.count += 1
@@ -115,7 +115,26 @@ pub fn Paint.gradient(mut p: Paint, r: Rect, from: gfx.Color, to: gfx.Color, dow
 pub fn Paint.checker(mut p: Paint, r: Rect, radius: Corners) { let i = p.current(); p.quad(i, r, Rect {}, hex(0x9a9a9a), hex(0x666666), radius, 0.0, 0.0, .Checker) }
 
 /// A texture, stretched over the rectangle.
-pub fn Paint.picture(mut p: Paint, r: Rect, texture: gfx.Texture, radius: Corners) { p.quad(texture.id, r, Rect { w: 1.0, h: 1.0 }, WHITE, CLEAR, radius, 0.0, 0.0, .Picture) }
+pub fn Paint.picture(mut p: Paint, r: Rect, texture: gfx.Texture, radius: Corners, look: PictureLook = PictureLook {}) {
+    let s = look.part
+    let whole = s == Rect { w: 1.0, h: 1.0 } && look.turn == 0 && !look.sharp
+    // Where the left and the right side come from, and the upper and the lower one.
+    let (x0, x1) = if look.turn & 4 > 0 { (s.right(), s.x) } else { (s.x, s.right()) }
+    let (y0, y1) = (s.y, s.bottom())
+    let from = match look.turn & 3 {
+        0 => Rect { x: x0, y: y0, w: x1 - x0, h: y1 - y0 }
+        1 => Rect { x: x1, y: y0, w: x0 - x1, h: y1 - y0 }
+        2 => Rect { x: x1, y: y1, w: x0 - x1, h: y0 - y1 }
+        _ => Rect { x: x0, y: y1, w: x1 - x0, h: y0 - y1 }
+    }
+    p.quad(texture.id | if look.sharp { SHARP } else { 0 }, r, from, look.color, CLEAR, radius, 0.0, 0.0, .Picture, if whole { 0.0 } else if look.turn & 1 == 1 { 2.0 } else { 1.0 })
+}
+
+/// How a picture shows: which part of it from 0 to 1, whether its pixels stay sharp, how it is turned (quarters
+/// to the left, and 4 more mirrors it first), and the color that it is multiplied with.
+@derive(Copy, Eq) pub struct PictureLook { part: Rect = Rect { w: 1.0, h: 1.0 }, sharp: bool = false, turn: u32 = 0, color: gfx.Color = WHITE }
+/// This bit in the number of a picture asks for sharp pixels.
+priv const SHARP: u32 = 0x8000_0000
 
 priv fn Paint.spot(mut p: Paint, s: Spot, x: f32, y: f32, color: gfx.Color) {
     if s.w == 0 { return }
@@ -150,8 +169,8 @@ pub fn Paint.icon(mut p: Paint, mut g: gfx.Gpu, name: str, x: f32, y: f32, size:
 
 /// Forgets a texture that is about to be freed.
 pub fn Paint.forget(mut p: Paint, mut g: gfx.Gpu, texture: gfx.Texture) {
-    for x in p.groups { if x.picture == texture.id { g.free_group(x.group) } }
-    p.groups.retain { x => x.picture != texture.id }
+    for x in p.groups { if x.picture & ~SHARP == texture.id { g.free_group(x.group) } }
+    p.groups.retain { x => x.picture & ~SHARP != texture.id }
 }
 
 priv fn make_kit(mut g: gfx.Gpu, shader: [u8]) -> Kit {
@@ -169,7 +188,7 @@ priv fn make_kit(mut g: gfx.Gpu, shader: [u8]) -> Kit {
         buffers: [gfx.VertexBuffer { stride: STRIDE, per_instance: true, fields }]
     })
     Kit {
-        pipeline, screen, pictures, sampler: g.sampler(gfx.SamplerInfo {}), buffer: gfx.Buffer {}, room: 0
+        pipeline, screen, pictures, sampler: g.sampler(gfx.SamplerInfo {}), sharp: g.sampler(gfx.SamplerInfo { smooth: false }), buffer: gfx.Buffer {}, room: 0
         screen_group: g.group(screen_layout, [.Buffer { buffer: screen, at: 0, size: 16 }])
     }
 }
@@ -205,8 +224,8 @@ pub fn Paint.show(mut p: Paint, mut g: gfx.Gpu, shader: [u8], width: u32, height
 
 priv fn Paint.group_for(mut p: Paint, mut g: gfx.Gpu, kit: Kit, picture: u32) -> gfx.Group {
     for x in p.groups { if x.picture == picture { return x.group } }
-    let texture = if picture == 0 { p.atlas.texture } else { gfx.Texture { id: picture } }
-    let group = g.group(kit.pictures, [.Texture(texture), .Sampler(kit.sampler)])
+    let texture = if picture == 0 { p.atlas.texture } else { gfx.Texture { id: picture & ~SHARP } }
+    let group = g.group(kit.pictures, [.Texture(texture), .Sampler(if picture & SHARP > 0 { kit.sharp } else { kit.sampler })])
     p.groups.push(PictureGroup { picture, group })
     group
 }
