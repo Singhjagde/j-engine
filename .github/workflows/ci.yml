@@ -26,7 +26,7 @@ jobs:
       # With a name here, tests fail when Vulkan does not work. Without one they would skip the drawing.
       JENGINE_GPU: ${{ matrix.card }}
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
       - name: Install Blood
         run: tools/install_blood.sh "$RUNNER_TEMP/blood" | tail -1 >> "$GITHUB_PATH"
       - name: Install window and Vulkan packages
@@ -61,7 +61,7 @@ jobs:
             macOS) DYLD_FALLBACK_LIBRARY_PATH="$(brew --prefix)/lib" node tools/pictures_test.mjs --desktop bin/j-engine ;;
             *) node tools/pictures_test.mjs --desktop "bin/J Engine.exe" ;;
           esac
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@v7
         if: always()
         with:
           name: editor-${{ matrix.os }}
@@ -76,7 +76,7 @@ jobs:
     runs-on: ubuntu-24.04
     timeout-minutes: 30
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
       - name: Install Blood
         run: tools/install_blood.sh "$RUNNER_TEMP/blood" | tail -1 >> "$GITHUB_PATH"
       # LLVM 18's wasm-ld gives programs bad memory. 22 is known to work.
@@ -108,7 +108,7 @@ jobs:
           sh bengine.sh shot --steps 90 --out build/game.png
           sh bengine.sh export web --single
           mkdir -p "$GITHUB_WORKSPACE/bin/game" && cp build/game.png dist/*.html "$GITHUB_WORKSPACE/bin/game/"
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@v7
         if: always()
         with:
           name: editor-page
@@ -127,7 +127,7 @@ jobs:
     runs-on: ${{ matrix.os }}
     timeout-minutes: 20
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
       - name: Install Blood
         run: tools/install_blood.sh "$RUNNER_TEMP/blood" | tail -1 >> "$GITHUB_PATH"
       - run: blood check
@@ -146,7 +146,7 @@ jobs:
     runs-on: ubuntu-24.04
     timeout-minutes: 20
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
       - name: Install Blood
         run: tools/install_blood.sh "$RUNNER_TEMP/blood" | tail -1 >> "$GITHUB_PATH"
       # LLVM 18's wasm-ld gives Blood and the C library overlapping memory. 22 is known to work.
@@ -173,7 +173,7 @@ jobs:
         working-directory: feasibility
       - run: node tools/browser_test.mjs --software
         working-directory: feasibility
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@v7
         if: always()
         with:
           name: web-probe
@@ -184,7 +184,7 @@ jobs:
     runs-on: ubuntu-24.04
     timeout-minutes: 20
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
       - name: Install Blood
         run: tools/install_blood.sh "$RUNNER_TEMP/blood" | tail -1 >> "$GITHUB_PATH"
       - run: |
@@ -200,7 +200,7 @@ jobs:
     runs-on: macos-15
     timeout-minutes: 20
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
       - name: Install Blood
         run: tools/install_blood.sh "$RUNNER_TEMP/blood" | tail -1 >> "$GITHUB_PATH"
       - run: |
