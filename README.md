@@ -1,8 +1,10 @@
 # J Engine
 
-A free game engine with an editor that looks and works like [Godot](https://github.com/godotengine/godot)'s, written in the [Blood](https://github.com/anomalyco/blood) language. The editor runs as a program on a computer and as a page in a browser. Everything can also be done from a terminal, so that Claude Code and other AI coding tools can work with it.
+A free game engine with an editor modeled on the layout and way of working of [Unity](https://unity.com), written in the [Blood](https://github.com/anomalyco/blood) language. The editor runs as a program on a computer and as a page in a browser. Everything can also be done from a terminal, so that Claude Code and other AI coding tools can work with it.
 
-![The editor with a project open](docs/editor.png)
+![The new editor with a physics scene open](docs/editor.png)
+
+*This is the new editor, which is still being built in the [`unity-way` branch](https://github.com/Singhjagde/j-engine/tree/unity-way). This main branch still holds version 0.2.0, whose window looks different and cannot build scenes yet.*
 
 **Version 0.2.0 is an early version.** The engine is built in nine stages, and the first is done.
 
@@ -20,7 +22,7 @@ A free game engine with an editor that looks and works like [Godot](https://gith
 
 The full list is in [docs/plan](docs/plan/index.html). You cannot build a scene in the editor yet: buttons that belong to a later stage are gray and say so. Until then, the command-line tool `bengine` [makes web games from text files](#make-a-web-game-today).
 
-J Engine has its own code, name and icons. It is not part of the Godot project, and it does not open Godot projects.
+J Engine has its own code, name and icons. It is not made by or connected with Unity Technologies, and it does not open Unity projects.
 
 ## Open the editor
 
