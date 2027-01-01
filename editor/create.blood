@@ -52,10 +52,9 @@ pub fn new_object(k: scene.Kinds, n: New) -> scene.Object {
             o
         }
         .Camera => scene.Object { name: "Camera", parts: [k.make("Camera"), k.make("AudioListener")] }
-        .Sprite => scene.Object { name: "Square", parts: [k.make("SpriteRenderer")] }
         .LineShape => scene.Object { name: "Line", parts: [k.make("LineRenderer")] }
-        .Circle | .Rod | .Triangle | .FlatHexagon | .TallHexagon | .Diamond | .Sliced | .StandingSprite | .FallingSprite => {
-            let shape = match n { .Circle | .FallingSprite => "Circle", .Rod => "Capsule", .StandingSprite => "Square", _ => n.title() }
+        .Sprite | .Circle | .Rod | .Triangle | .FlatHexagon | .TallHexagon | .Diamond | .Sliced | .StandingSprite | .FallingSprite => {
+            let shape = match n { .Circle | .FallingSprite => "Circle", .Rod => "Capsule", .Sprite | .StandingSprite => "Square", _ => n.title() }
             let look = k.make("SpriteRenderer")
             k.set(mut look, "sprite", .Asset(shape.clone()))
             if n == .Sliced { k.set(mut look, "draw_mode", .Pick(1)) }
@@ -164,7 +163,7 @@ fn App.to_end(mut a: App, first: bool) {
 }
 
 /// Adds a component to objects, with those that it needs. `kind` is its place in the table.
-fn App.add_part(mut a: App, objects: Vec<u64>, kind: u64) {
+fn App.add_part(mut a: App, objects: Vec<u64>, kind: u64) needs { Desk } {
     let k = a.kinds.list[kind]
     let (name, label) = (k.name.clone(), k.label.clone())
     for id in objects {
@@ -184,7 +183,8 @@ fn App.add_part(mut a: App, objects: Vec<u64>, kind: u64) {
 }
 
 /// A new collider takes the size of the shape that its object shows.
-fn App.fit_part(mut a: App, id: u64, mut p: scene.Part, name: str) {
+fn App.fit_part(mut a: App, id: u64, mut p: scene.Part, name: str) needs { Desk } {
+    if name.ends_with("Collider2D") && name != "TilemapCollider2D" { let o = a.doc.scene.copy_of(id); a.fit_flat(o, mut p, name); return }
     if !name.ends_with("Collider") && name != "CharacterController" { return }
     let filter = a.kinds.find("MeshFilter") ?? 0
     let o = a.doc.scene.copy_of(id)

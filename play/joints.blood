@@ -64,10 +64,12 @@ priv fn Game.join(mut g: Game, id: u64, p: scene.Part, name: u64) {
 
 /// Joints that broke are gone for good, and so are their components.
 fn Game.break_joints(mut g: Game) {
-    if !g.world.joints.any({ j => j.broken }) { return }
-    let gone = [j.id for j in g.world.joints if j.broken]
+    let flat = g.broken_flat()
+    let gone = flat.clone()
+    for j in g.world.joints { if j.broken { gone.push(j.id) } }
+    if gone.is_empty() { return }
     g.world.joints.retain({ j => !j.broken })
     gone.sort()
     gone.reverse()
-    for name in gone { g.scene.change(name >> 8, { mut o => let _ = o.parts.try_remove(name & 255) }); g.broken.push(name >> 8) }
+    for name in gone { g.scene.change(name >> 8, { mut o => let _ = o.parts.try_remove(name & 255) }); g.broken.push((name >> 8, flat.contains(name))) }
 }

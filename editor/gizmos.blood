@@ -103,18 +103,19 @@ struct Sign { id: u64, at: math.Vec3, icon: str, color: gfx.Color }
 fn App.gizmos(a: App, eye: render.Eye, grain_of: Frame, mut help: render.Helpers) -> Vec<Sign> {
     let signs: Vec<Sign> = []
     let k = a.kinds
-    let (camera, light) = (k.find("Camera") ?? 0, k.find("Light") ?? 0)
+    let (camera, light, lamp) = (k.find("Camera") ?? 0, k.find("Light") ?? 0, k.find("Light2D") ?? 0)
     let _ = eye
     let green = a.prefs.color("Colors", "collider")
     let yellow = gfx.Color { r: 1.0, g: 0.93, b: 0.45, a: 0.9 }
     for (id, _) in a.doc.scene.order({ _ => true }) {
         let o = a.doc.scene.copy_of(id)
         let chosen = a.doc.chosen.contains(id)
-        let has_sign = o.part(camera).is_some() || o.part(light).is_some()
+        let has_sign = o.part(camera).is_some() || o.part(light).is_some() || o.part(lamp).is_some()
         if !chosen && !has_sign || !a.doc.scene.is_on(id) || a.is_hidden(id) { continue }
         let here = a.doc.scene.matrix(id)
         let at = here.w_axis.truncate().to_f32()
         for p in o.parts {
+            if p.kind == lamp { signs.push(Sign { id, at, icon: "c-light-2d", color: if p.on { gui.WHITE } else { gfx.Color { r: 0.5, g: 0.5, b: 0.5, a: 1.0 } } }) }
             if p.kind == camera {
                 signs.push(Sign { id, at, icon: "c-camera", color: gui.WHITE })
                 if chosen && p.on { add_camera(mut help.lines, show.eye_of(k, p, here), a.game_wide(), white(0.75)) }
@@ -127,6 +128,7 @@ fn App.gizmos(a: App, eye: render.Eye, grain_of: Frame, mut help: render.Helpers
                 let filter = k.find("MeshFilter") ?? 0
                 let mesh: Option<(math.Vec3, math.Vec3)> = if o.part(filter) is .Some(f) { a.stage.mesh_box(a.draw, k.text(o.parts[f], "mesh")) } else { .None }
                 add_collider(mut help.lines, k, p, here.to_f32(), mesh, green)
+                a.add_flat(mut help.lines, o, p, here, grain_of.grain(at).to_f64())
             }
         }
     }

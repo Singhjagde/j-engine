@@ -671,7 +671,7 @@ fn App.new_file(mut a: App, kind: str) needs { Desk } {
     let done = try {
         match kind {
             "folder" => Desk.make_folder(join(root, path))?
-            "scene" => write_text(join(root, path), first_scene(a.kinds, .Scene3D).save(a.kinds, VERSION))?
+            "scene" => write_text(join(root, path), first_scene(a.kinds, if is_flat(a.work.project) { .Scene2D } else { .Scene3D }).save(a.kinds, VERSION))?
             "prefab" => { let s = scene.Scene { light: a.kinds.make("Lighting") }; let _ = s.add(scene.Object { name: "New Prefab" }); write_text(join(root, path), s.save(a.kinds, VERSION))? }
             _ => write_text(join(root, path), write_asset(a.kinds, a.kinds.make(scene.settings_kind(kind))))?
         }

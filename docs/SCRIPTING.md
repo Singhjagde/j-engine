@@ -399,7 +399,7 @@ play.rgb(r: f64, g: f64, b: f64) -> play.Color
 
 ```text
 g.add_force(force: math.DVec3, mode: play.ForceMode = .Force, of: play.GameObject = play.ME)
-    Pushes the object.
+    Pushes the object. It needs a Rigidbody or a Rigidbody 2D, for which only x and y count.
 g.add_relative_force(force: math.DVec3, mode: play.ForceMode = .Force, of: play.GameObject = play.ME)
     The same along the object's own arrows.
 g.add_force_at_position(force: math.DVec3, position: math.DVec3, mode: play.ForceMode = .Force, of: play.GameObject = play.ME)
@@ -407,7 +407,7 @@ g.add_force_at_position(force: math.DVec3, position: math.DVec3, mode: play.Forc
 g.add_explosion_force(force: f64, center: math.DVec3, radius: f64, up: f64 = 0.0, mode: play.ForceMode = .Impulse, of: play.GameObject = play.ME)
     Pushes the object away from a point: with all of `force` there, and with nothing at `radius`.
 g.add_torque(torque: math.DVec3, mode: play.ForceMode = .Force, of: play.GameObject = play.ME)
-    Turns the object around an axis.
+    Turns the object around an axis. With a Rigidbody 2D only z counts, to the left above zero.
 g.linear_velocity(of: play.GameObject = play.ME) -> math.DVec3
     Meters per second.
 g.set_linear_velocity(v: math.DVec3, of: play.GameObject = play.ME)
@@ -449,6 +449,9 @@ g.main_camera() -> play.GameObject
     The first camera that is on and has the tag MainCamera.
 g.screen_point_to_ray(point: math.DVec3) -> Option<play.Ray>
     The ray from the main camera through a point of the picture, such as `mouse_position()`.
+g.screen_to_world_point(point: math.DVec3) -> math.DVec3
+    The place in the scene at a point of the picture. `z` is how far it is in front of the main camera. In
+    a 2D game, `g.screen_to_world_point(g.mouse_position())` has the x and y of what is under the mouse.
 g.world_to_screen_point(p: math.DVec3) -> math.DVec3
     Where a point of the world is in the picture, in points from the bottom left; z is how far it is in
     front of the camera, and below 0 behind it.
@@ -492,6 +495,38 @@ g.pref_number(key: str, start: f64 = 0.0) -> f64
 g.set_pref_text(key: str, value: str)
 g.pref_text(key: str, start: str = "") -> str
 g.delete_pref(key: str)
+```
+
+### 2D physics
+
+```text
+g.raycast_2d(from: math.DVec3, way: math.DVec3, distance: f64 = 1000000.0, mask: u32 = ALL) -> Option<play.RaycastHit>
+    The first 2D collider that a ray meets. `mask` holds the layers that count; see `layer_mask`. A ray
+    that starts inside a collider meets that one at once, so give the layers of what you look for.
+g.raycast_all_2d(from: math.DVec3, way: math.DVec3, distance: f64 = 1000000.0, mask: u32 = ALL) -> Vec<play.RaycastHit>
+    Everything that it meets, the nearest first.
+g.linecast_2d(a: math.DVec3, b: math.DVec3, mask: u32 = ALL) -> bool
+    Whether a 2D collider is between two points.
+g.circle_cast(from: math.DVec3, radius: f64, way: math.DVec3, distance: f64 = 1000000.0, mask: u32 = ALL) -> Option<play.RaycastHit>
+    The first 2D collider that a circle would bump into on its way.
+g.box_cast_2d(from: math.DVec3, size: math.DVec3, angle: f64, way: math.DVec3, distance: f64 = 1000000.0, mask: u32 = ALL) -> Option<play.RaycastHit>
+    The same for a box. `size` is how wide and high it is, and `angle` how it is turned.
+g.overlap_point(point: math.DVec3, mask: u32 = ALL) -> Vec<play.GameObject>
+    The objects with a 2D collider at a point.
+g.overlap_circle(center: math.DVec3, radius: f64, mask: u32 = ALL) -> Vec<play.GameObject>
+    The objects with a 2D collider that reaches into a circle.
+g.overlap_box_2d(center: math.DVec3, size: math.DVec3, angle: f64 = 0.0, mask: u32 = ALL) -> Vec<play.GameObject>
+    The same for a box.
+g.check_circle(center: math.DVec3, radius: f64, mask: u32 = ALL) -> bool
+    Whether there is any 2D collider in a circle. Good to see whether somebody stands on the ground:
+    `g.check_circle(feet, 0.1, g.layer_mask("Ground"))`.
+g.check_box_2d(center: math.DVec3, size: math.DVec3, angle: f64 = 0.0, mask: u32 = ALL) -> bool
+g.is_touching(other: play.GameObject, of: play.GameObject = play.ME) -> bool
+    Whether the 2D colliders of two objects touched in the last step of physics.
+g.is_touching_layers(mask: u32 = ALL, of: play.GameObject = play.ME) -> bool
+    Whether the object touched a 2D collider on one of these layers in the last step of physics.
+g.closest_point(point: math.DVec3, of: play.GameObject = play.ME) -> math.DVec3
+    The point on the 2D colliders of an object that is nearest to another point.
 ```
 
 ### Types

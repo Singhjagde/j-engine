@@ -32,7 +32,7 @@ pub fn Stage.outline(mut st: Stage, path: str) -> Option<Vec<math.DVec2>> {
     .None
 }
 /// The outlines of the built-in sprites.
-priv fn plain_outline(name: str) -> Vec<math.DVec2> {
+fn plain_outline(name: str) -> Vec<math.DVec2> {
     match name {
         "Circle" => round_points(16, 0.0)
         "Triangle" => [math.DVec2 { x: -0.5, y: -0.5 }, math.DVec2 { x: 0.5, y: -0.5 }, math.DVec2 { x: 0.0, y: 0.5 }]
@@ -123,6 +123,9 @@ priv fn Stage.solid_tiles(mut st: Stage, k: scene.Kinds, o: scene.Object, laid: 
     for t in laid { if t.collider == 1 { if looks[t.tile.to_u64() - 1] is .Some(look) { let path = look.picture(t, 0); if !path.is_empty() { let _ = st.outline(path) } } } }
     scene.tile_outlines(laid, looks, l, anchor, st.outlines)
 }
+
+/// What others bump into on a tilemap with a collider, as places of its lattice.
+pub fn Stage.ground_of(st: Stage, id: u64) -> Vec<Vec<math.DVec2>> { if st.maps.get_view(id) is .Some(h) { h.outlines.clone() } else { [] } }
 
 /// Gives back what the card holds of a tilemap that is gone.
 fn Stage.drop_map(mut st: Stage, mut r: render.Renderer, mut g: gfx.Gpu, id: u64) { if st.maps.shift_remove(id) is .Some(h) { for f in h.flocks { r.drop_flock(mut g, f) } } }

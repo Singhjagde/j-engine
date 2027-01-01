@@ -180,6 +180,15 @@ pub fn start_piece(k: scene.Kinds, s: scene.Scene, g: Game) -> Out {
     o.text(r.surface)
     o.count(r.meets.len())
     for m in r.meets { o.small(m) }
+    o.vector(r.flat_pull)
+    o.number(r.flat_bounce_from)
+    o.number(r.flat_calm_below)
+    o.big(r.flat_rounds)
+    o.text(r.flat_surface)
+    o.count(r.flat_meets.len())
+    for m in r.flat_meets { o.small(m) }
+    o.flag(r.flat_sees_triggers)
+    o.flag(r.flat_sees_inside)
     o.count(r.order.len())
     for x in r.order { o.text(x.0); o.number(x.1) }
     o.count(g.layers.len())
@@ -195,6 +204,12 @@ pub fn start_piece(k: scene.Kinds, s: scene.Scene, g: Game) -> Out {
     for (key, v) in g.texts.entries() { o.text(key); o.text(v) }
     o.count(g.surfaces.len())
     for (key, v) in g.surfaces.entries() { o.text(key); o.number(v.sliding); o.number(v.resting); o.number(v.bounce); o.byte(mix_number(v.rub_by)); o.byte(mix_number(v.bounce_by)) }
+    o.count(g.flat.surfaces.len())
+    for (key, v) in g.flat.surfaces.entries() { o.text(key); o.number(v.rub); o.number(v.bounce); o.byte(v.rub_by.number()); o.byte(v.bounce_by.number()) }
+    o.count(g.flat.tiles.len())
+    for key in g.flat.tiles.keys_view() { o.text(key); if g.flat.tiles.get_view(key) is .Some(p) { o.part(k, p) } }
+    o.count(g.flat.outlines.len())
+    for (key, list) in g.flat.outlines.entries() { o.text(key); o.count(list.len()); for p in list { o.number(p.x); o.number(p.y) } }
     o.count(g.meshes.len())
     for name in g.meshes.keys_view() {
         o.text(name)
@@ -295,6 +310,15 @@ priv fn Game.read_start(mut g: Game, mut i: In) {
     r.surface = i.text()
     let n = i.count()
     r.meets = [i.small() for _ in 0..n]
+    r.flat_pull = i.vector()
+    r.flat_bounce_from = i.number()
+    r.flat_calm_below = i.number()
+    r.flat_rounds = i.big()
+    r.flat_surface = i.text()
+    let n = i.count()
+    r.flat_meets = [i.small() for _ in 0..n]
+    r.flat_sees_triggers = i.flag()
+    r.flat_sees_inside = i.flag()
     let n = i.count()
     for _ in 0..n { let name = i.text(); let at = i.number(); r.order.push((name, at)) }
     g.rules = r
@@ -319,6 +343,15 @@ priv fn Game.read_start(mut g: Game, mut i: In) {
     g.surfaces.clear()
     let n = i.count()
     for _ in 0..n { let key = i.text(); let sliding = i.number(); let resting = i.number(); let bounce = i.number(); let rub_by = mix_at(i.byte()); let bounce_by = mix_at(i.byte()); g.surfaces.insert(key, physics.Rough { sliding, resting, bounce, rub_by, bounce_by }) }
+    g.flat.surfaces.clear()
+    let n = i.count()
+    for _ in 0..n { let key = i.text(); let rub = i.number(); let bounce = i.number(); let rub_by = physics2d.mix_at(i.byte()); let bounce_by = physics2d.mix_at(i.byte()); g.flat.surfaces.insert(key, physics2d.Rough { rub, bounce, rub_by, bounce_by }) }
+    g.flat.tiles.clear()
+    let n = i.count()
+    for _ in 0..n { let key = i.text(); let p = i.part(g.kinds); g.flat.tiles.insert(key, p) }
+    g.flat.outlines.clear()
+    let n = i.count()
+    for _ in 0..n { let key = i.text(); let n = i.count(); let list: Vec<math.DVec2> = []; for _ in 0..n { let x = i.number(); list.push(math.DVec2 { x, y: i.number() }) }; g.flat.outlines.insert(key, list) }
     g.meshes.clear()
     let n = i.count()
     for _ in 0..n {

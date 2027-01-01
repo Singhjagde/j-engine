@@ -1,0 +1,160 @@
+/// What shapes do to others beside being in their way: wind, water, magnets, belts, and platforms that
+/// let others through from below.
+namespace physics2d
+
+@derive(Copy, Eq, Show) pub enum Works { Nothing, Wind, Water, Magnet, Platform, Belt }
+
+@derive(Copy) pub struct Effect {
+    kind: Works = .Nothing
+    /// The layers that it works on, one bit for each.
+    layers: u32 = 0xffff_ffff
+    /// How strong the wind, the flow or the magnet is, or how fast the belt goes, and how much more it gets at random.
+    strength: f64 = 0.0
+    vary: f64 = 0.0
+    /// The way of the wind and the flow, or the way up of a platform, in radians. It may turn with the object.
+    angle: f64 = 0.0
+    turns: bool = true
+    /// How much it slows others, and their turning.
+    drag: f64 = 0.0
+    spin_drag: f64 = 0.0
+    /// How heavy the water is, and how high it stands over the origin of its body.
+    density: f64 = 1.0
+    level: f64 = 0.0
+    /// A magnet: what the distance is multiplied with, and how often the push is divided by it.
+    scale: f64 = 1.0
+    weaker: u64 = 0
+    /// A platform: whether others get through from below, and how much of its outside holds them, all in radians.
+    one_way: bool = true
+    arc: f64 = 3.141_592_653_589_793
+    side_arc: f64 = 0.0
+    side_rubs: bool = false
+    side_bounces: bool = false
+    /// A belt: how hard it pulls others to its speed from 0 to 1, and whether the surface still counts.
+    grip: f64 = 0.1
+    rubs: bool = true
+    bounces: bool = true
+}
+
+/// A number from 0 to 1 that looks like luck, but is the same whenever the same step comes again.
+@overflow(wrap) priv fn World.luck(w: World, shape: u64) -> f64 {
+    let x = w.count * 0x9e37_79b9_7f4a_7c15 + (shape + 1) * 0xbf58_476d_1ce4_e5b9
+    x = (x ^ (x >> 30)) * 0xbf58_476d_1ce4_e5b9
+    x = (x ^ (x >> 27)) * 0x94d0_49bb_1331_11eb
+    ((x ^ (x >> 31)) >> 11).to_f64() / 9_007_199_254_740_992.0
+}
+priv fn World.works_on(w: World, shape: u64, other: u64) -> bool { (w.shapes[shape].effect.layers >> (w.shapes[other].layer & 31)) & 1 == 1 }
+/// Where an effect points to, seen from the world.
+priv fn World.way_of(w: World, shape: u64) -> math.DVec2 { let s = w.shapes[shape]; let t = Turn.of(s.effect.angle + if s.effect.turns { w.bodies[s.body].angle } else { 0.0 }); v(t.c, t.s) }
+
+/// Whether two shapes pass through each other because one of them is a platform. The normal points from the first to the second.
+fn World.passes(w: World, s: u64, t: u64, normal: math.DVec2, both: u64) -> bool {
+    for (own, other, out) in [(s, t, normal), (t, s, normal.neg())] {
+        let e = w.shapes[own].effect
+        if e.kind != .Platform || !e.one_way || !w.works_on(own, other) { continue }
+        if has(w.passing, both) { return true }
+        let up = w.way_of(own)
+        if out.dot(up) < Turn.of(std.f64.clamp(e.arc, 0.0, 6.283_185_307_179_586) * 0.5).c - 1.0e-6 { return true }
+        // What is on its way up has come from below.
+        let rises = w.bodies[w.shapes[other].body].speed.sub(w.bodies[w.shapes[own].body].speed).dot(up)
+        if !has(w.touching, both) && rises > 0.01 { return true }
+    }
+    false
+}
+
+/// Lets platforms and belts change how a surface counts.
+fn World.surface(w: World, mut c: Contact, s: u64, t: u64) {
+    for (own, other) in [(s, t), (t, s)] {
+        let e = w.shapes[own].effect
+        if !w.works_on(own, other) { continue }
+        match e.kind {
+            .Platform => if std.f64.abs(c.normal.dot(left_of(w.way_of(own)))) >= Turn.of(std.f64.clamp(e.side_arc, 0.0, 3.141_592_653_589_793) * 0.5).c - 1.0e-6 { if !e.side_rubs { c.rub = 0.0 }; if !e.side_bounces { c.bounce = 0.0 } }
+            .Belt => {
+                if !e.rubs { c.rub = 0.0 }
+                if !e.bounces { c.bounce = 0.0 }
+                let speed = e.strength + w.luck(own) * e.vary
+                c.belt = -speed
+                let at = c.spots[0].at
+                let slow = w.speed_at(c.b, at).sub(w.speed_at(c.a, at)).dot(left_of(c.normal)) + speed
+                let (way, light) = (left_of(c.normal), w.bodies[c.a].light().add(w.bodies[c.b].light()))
+                let all = way.dot(way.mul(light))
+                if all > 0.0 { c.grip = std.f64.clamp(e.grip, 0.0, 1.0) * std.f64.abs(slow) / (all * (std.num.max(w.parts, 1) * c.count).to_f64()) }
+            }
+            _ => {}
+        }
+    }
+}
+
+/// Lets wind, water and magnets push what is inside of them.
+fn World.take_effect(mut w: World) {
+    for b in mut w.bodies { b.slowed = 0.0; b.spin_slowed = 0.0 }
+    let done: Vec<u64> = []
+    for pair in w.inside.clone() {
+        for (own, other) in [(pair >> 32, pair & 0xffff_ffff), (pair & 0xffff_ffff, pair >> 32)] {
+            let e = w.shapes[own].effect
+            let body = w.shapes[other].body
+            if !w.shapes[own].trigger || w.shapes[other].trigger || w.bodies[body].moves != .Freely || w.bodies[body].asleep || !w.works_on(own, other) { continue }
+            match e.kind { .Wind | .Magnet => { let key = (own << 32) | body; if done.contains(key) { continue }; done.push(key) }, .Water => {}, _ => continue }
+            let strength = e.strength + w.luck(own) * e.vary
+            let way = w.way_of(own)
+            match e.kind {
+                .Water => {
+                    let level = w.place(w.shapes[own].body).0.y + e.level
+                    let (wet, all, sum) = (0.0f64, 0.0f64, math.DVec2.ZERO)
+                    for p in w.shapes[other].pieces { let (area, middle) = below(w.pieces[p].now, level); all += w.pieces[p].core.bulk().area; wet += area; sum = sum.add(middle.scale(area)) }
+                    if wet <= 0.0 { continue }
+                    let at = sum.scale(1.0 / wet)
+                    let share = if all > 0.0 { std.f64.min(wet / all, 1.0) } else { 0.0 }
+                    w.force_at(body, w.pull.scale(-e.density * wet * w.bodies[body].falls), at)
+                    w.force(body, way.scale(strength * share))
+                    w.slow(body, e.drag * share, e.spin_drag * share)
+                }
+                .Magnet => {
+                    let from = w.middle_of_shape(own)
+                    let to = w.bodies[body].at.sub(from)
+                    let far = to.length()
+                    let weak = std.f64.max(far * e.scale, 0.1)
+                    let push = match e.weaker { 0 => strength, 1 => strength / weak, _ => strength / (weak * weak) }
+                    if far > 1.0e-9 { w.force(body, to.scale(push / far)) }
+                    w.slow(body, e.drag, e.spin_drag)
+                }
+                _ => { w.force(body, way.scale(strength)); w.slow(body, e.drag, e.spin_drag) }
+            }
+        }
+    }
+}
+priv fn World.slow(mut w: World, body: u64, drag: f64, spin_drag: f64) { w.bodies[body].slowed += drag; w.bodies[body].spin_slowed += spin_drag }
+fn World.middle_of_shape(w: World, shape: u64) -> math.DVec2 {
+    let (area, sum) = (0.0f64, math.DVec2.ZERO)
+    for p in w.shapes[shape].pieces { let b = w.pieces[p].now.bulk(); area += b.area; sum = sum.add(b.middle.scale(b.area)) }
+    if area > 0.0 { sum.scale(1.0 / area) } else { w.place(w.shapes[shape].body).0 }
+}
+
+/// The outline of a piece, with its round skin as many short sides.
+fn Core.outline(c: Core) -> Vec<math.DVec2> {
+    if c.radius <= 0.0 { return c.points.clone() }
+    let out: Vec<math.DVec2> = []
+    let n = c.points.len()
+    for i in 0..n {
+        let (from, to) = if n == 1 { (0.0f64, 6.283_185_307_179_586f64) } else { let (a, b) = (c.normals[(i + n - 1) % n], c.normals[i]); let x = angle_of(a.y, a.x); let y = angle_of(b.y, b.x); (x, if y < x - 1.0e-9 { y + 6.283_185_307_179_586 } else { y }) }
+        let steps = std.num.max(std.f64.ceil((to - from) * 24.0 / 6.283_185_307_179_586 - 1.0e-6).to_u64(), 1)
+        for k in 0..(if n == 1 { steps } else { steps + 1 }) { let t = Turn.of(from + (to - from) * k.to_f64() / steps.to_f64()); out.push(c.points[i].add(v(t.c, t.s).scale(c.radius))) }
+    }
+    out
+}
+
+/// How much of a piece is below a level, and where the middle of that part is.
+fn below(c: Core, level: f64) -> (f64, math.DVec2) {
+    let box = c.bounds()
+    if box.low.y >= level { return (0.0, math.DVec2.ZERO) }
+    if box.high.y <= level { let b = c.bulk(); return (b.area, b.middle) }
+    let p = c.outline()
+    let cut: Vec<math.DVec2> = []
+    for i in 0..p.len() {
+        let (a, b) = (p[i], p[(i + 1) % p.len()])
+        if a.y <= level { cut.push(a) }
+        if (a.y <= level) != (b.y <= level) { cut.push(v(a.x + (b.x - a.x) * (level - a.y) / (b.y - a.y), level)) }
+    }
+    if cut.len() < 3 { return (0.0, math.DVec2.ZERO) }
+    let b = Core.polygon(cut, 0.0).bulk()
+    (b.area, b.middle)
+}

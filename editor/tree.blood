@@ -314,7 +314,7 @@ fn App.takes_file(a: App, id: u64, path: str) -> bool {
     let o = a.doc.scene.copy_of(id)
     match asset_kind(path) { "script" => true, "material" => o.part(a.kinds.find("MeshRenderer") ?? 0).is_some(), "texture" | "sprite" => o.part(a.kinds.find("SpriteRenderer") ?? 0).is_some(), _ => false }
 }
-fn App.give_file(mut a: App, id: u64, path: str) {
+fn App.give_file(mut a: App, id: u64, path: str) needs { Desk } {
     if asset_kind(path) == "script" { a.add_script([id], path); return }
     let material = asset_kind(path) == "material"
     let kind = a.kinds.find(if material { "MeshRenderer" } else { "SpriteRenderer" }) ?? 0

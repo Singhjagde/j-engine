@@ -147,3 +147,28 @@ test "broken pieces harm nobody" {
     let _ = p.far.serve([1, 255, 255, 255, 255, 255, 255, 255, 255]) { _, _ => () }
     let _ = p.far.serve([]) { _, _ => () }
 }
+
+test "a game in another program knows the files of 2D physics" {
+    let k = script_kinds()
+    let s = scene.Scene {}
+    let map = flat_thing(k, "Ground", 0.0, 0.0, [("Grid", []), ("Tilemap", [("tiles", .List([.Asset("Assets/S.tile")])), ("cells", .List([.Text("0 0: 1*10")]))]), ("TilemapCollider2D", [])])
+    let _ = s.add(map)
+    let box = s.add(flat_thing(k, "Box", 1.5, 2.0, [("Rigidbody2D", []), ("BoxCollider2D", [("material", .Asset("Assets/Ball.physics2d"))])]))
+    let near = Game.new(k, Rules {})
+    near.flat.surfaces.insert("Assets/Ball.physics2d", physics2d.Rough { rub: 0.3, bounce: 0.9, rub_by: .Smallest, bounce_by: .Largest })
+    near.flat.tiles.insert("Assets/S.tile", { let t = k.make("Tile"); k.set(mut t, "sprite", .Asset("Assets/S.png")); t })
+    near.flat.outlines.insert("Assets/S.png", [math.DVec2 { x: -0.5, y: -0.5 }, math.DVec2 { x: 0.5, y: -0.5 }, math.DVec2 { x: 0.5, y: 0.25 }, math.DVec2 { x: -0.5, y: 0.25 }])
+    near.rules = Rules { flat_pull: at(0.0, -5.0, 0.0), flat_rounds: 12, flat_surface: "x", flat_meets: [1, 2, 3], flat_sees_inside: false, flat_calm_below: 0.5 }
+    let far = Game.new(k, Rules {})
+    far.know(types())
+    let p = Pair { near, far, all: All {}, scene: s }
+    let first = start_piece(k, p.scene, p.near)
+    let _ = p.send(k, first.bytes)
+    let (r, q) = (p.far.rules.clone(), p.near.rules.clone())
+    assert r.flat_pull == q.flat_pull && r.flat_rounds == 12 && r.flat_surface == "x" && r.flat_meets == q.flat_meets && r.flat_sees_triggers && !r.flat_sees_inside && r.flat_calm_below == 0.5 && r.pull == q.pull
+    assert p.far.flat.surfaces.get_cloned_str("Assets/Ball.physics2d") == p.near.flat.surfaces.get_cloned_str("Assets/Ball.physics2d")
+    assert p.far.flat.tiles.len() == 1 && (p.far.flat.outlines.get_cloned_str("Assets/S.png") ?? []).len() == 4
+    let _ = p.go(k, 100)
+    // It bounced on the tiles, whose top is at 0.75.
+    assert p.scene.position(box).y > 1.25 && p.scene.position(box).y < 2.0
+}

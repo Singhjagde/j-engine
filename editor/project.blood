@@ -114,6 +114,7 @@ pub fn create_project(k: scene.Kinds, name: str, path: str, template: Template) 
     write_text(join(p, "AGENTS.md"), about_project(name.trim()))?
     let b = Book.read(PROJECT_SETTINGS)
     b.set("Player", "product_name", .Text(name.trim().clone()))
+    if template == .Scene2D { b.set("Editor", "default_behavior_mode", .Pick(1)) }
     save_project(p, b)?
     let file = "$ASSETS/Scenes/SampleScene$SCENE_END"
     if template == .Blocks { for (name, color, metal, smooth) in [("Ground", "#7d8a70", 0.0f64, 0.15f64), ("Block", "#d9822b", 0.0, 0.35), ("Ball", "#3a6fd8", 0.6, 0.75)] {
@@ -191,6 +192,11 @@ pub fn save_project(path: str, b: Book) needs { Desk } fails { Trouble } {
 
 /// Where a Scene view looked.
 @derive(Copy, std.Json) pub struct SavedLook { x: f64 = 0.0, y: f64 = 0.0, z: f64 = 0.0, yaw: f64 = 32.0, pitch: f64 = 25.0, size: f64 = 5.0, flat: bool = false, two_d: bool = false }
+
+/// Where a Scene view looks when nobody has used it yet.
+fn first_look(project: Book) -> SavedLook { if is_flat(project) { SavedLook { yaw: 0.0, pitch: 0.0, size: 6.0, flat: true, two_d: true } } else { SavedLook {} } }
+/// Whether the project is a 2D game.
+pub fn is_flat(project: Book) -> bool { project.picked("Editor", "default_behavior_mode") == "2D" }
 
 /// What the editor remembers about a project on this computer.
 @derive(std.Json) pub struct ProjectState {

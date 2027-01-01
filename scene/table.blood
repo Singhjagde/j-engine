@@ -354,7 +354,7 @@ anchor | two | [0, 0] | The point that the joint holds, seen from the object.
 connected_anchor | two | [0, 0] | The point on the other object, or a place in the world. | auto_configure_connected_anchor off
 = Motor
 use_motor | on | false | A motor turns the object.
-motor_speed | number | 0 | How fast, in degrees per second. | use_motor on
+motor_speed | number | 0 | How fast, in degrees per second. Above zero turns it clockwise. | use_motor on
 maximum_motor_force | number 0 - | 10000 | How strong the motor is at most. | use_motor on
 = Limits
 use_limits | on | false | The object turns only between two angles.
@@ -419,7 +419,7 @@ frequency | number 0 - | 5 | How often it swings in a second.
 = Breaking
 break_force | number 0 - | 0 | How many newtons break the joint. 0 never breaks.
 
-# WheelJoint2D | Physics 2D | c-joint-2d | Holds a wheel below a car, with a spring and a motor. | needs Rigidbody2D
+# WheelJoint2D | Physics 2D | c-joint-2d | Put it on a car: it holds the connected object below it as a wheel, with a spring and a motor. | needs Rigidbody2D
 connected_body | object Rigidbody2D | | The other object. Without one, the joint holds on to the world.
 enable_collision | on | false | The two objects still bump into each other.
 auto_configure_connected_anchor | on | true | The joint holds the other object at the same point.
@@ -431,7 +431,7 @@ frequency | number 0 - | 2 | How often the spring swings in a second. Higher is 
 angle | number | 90 | The direction of the spring, in degrees. 90 is up.
 = Motor
 use_motor | on | false | A motor turns the wheel.
-motor_speed | number | 0 | How fast, in degrees per second. | use_motor on
+motor_speed | number | 0 | How fast, in degrees per second. Above zero turns it clockwise. | use_motor on
 maximum_motor_force | number 0 - | 10000 | How strong the motor is at most. | use_motor on
 = Breaking
 break_force | number 0 - | 0 | How many newtons break the joint. 0 never breaks.
@@ -469,7 +469,7 @@ side_arc | range 0 180 | 1 | How steep a side is, in degrees.
 collider_mask | layers | Everything | The layers of the objects that it works on.
 force_magnitude | number | 0 | How strong it pushes away. Below zero it pulls.
 force_variation | number 0 - | 0 | By how much the push changes at random.
-distance_scale | number 0.0001 - | 1 | What counts as one meter when it gets weaker.
+distance_scale | number 0.0001 - | 1 | Multiplies the distance. More makes the push weaker farther away.
 force_mode | pick Constant, Inverse Linear, Inverse Squared | Inverse Squared | How it gets weaker with the distance.
 linear_damping | number 0 - | 0 | How much it slows what is inside.
 angular_damping | number 0 - | 0 | How much it slows the turning of what is inside.

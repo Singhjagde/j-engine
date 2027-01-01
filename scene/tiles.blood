@@ -306,13 +306,12 @@ pub fn TileLook.speed(l: TileLook, x: i32, y: i32) -> f64 {
 }
 
 /// The shapes that others bump into. `outlines` holds the outline of every picture, in meters from its
-/// pivot. Cells that are full join with their neighbors.
+/// pivot. Tiles that share a side become one shape.
 pub fn tile_outlines(laid: Vec<Laid>, looks: Vec<Option<TileLook>>, l: Lattice, anchor: Four, outlines: Map<str, Vec<math.DVec2>>) -> Vec<Vec<math.DVec2>> {
-    let solid: Map<(i32, i32), bool> = Map.new()
-    let out: Vec<Vec<math.DVec2>> = []
+    let all: Vec<Vec<math.DVec2>> = []
     for t in laid {
         if t.collider == 0 { continue }
-        if t.collider == 2 { solid.insert((t.x, t.y), true); continue }
+        if t.collider == 2 { all.push(l.outline(t.x, t.y)); continue }
         let i = t.tile.to_u64() - 1
         if looks[i] is .Some(look) {
             let .Some(p) = outlines.get_cloned_str(look.picture(t, 0)) else { continue }
@@ -320,17 +319,14 @@ pub fn tile_outlines(laid: Vec<Laid>, looks: Vec<Option<TileLook>>, l: Lattice, 
             let at = l.anchor(t.x, t.y, anchor)
             let points = [at.add(right.scale(q.x)).add(up.scale(q.y)) for q in p]
             if t.turn & 4 > 0 { points.reverse() }
-            if fills(points, l.outline(t.x, t.y), l) { solid.insert((t.x, t.y), true) } else if points.len() > 2 { out.push(points) }
+            // What nearly reaches a corner of its cell goes into it, so that it joins with its neighbors.
+            let cell = l.outline(t.x, t.y)
+            let near = std.f64.min(l.size.x, l.size.y) * 0.07
+            for i in 0..points.len() { for c in cell { if points[i].distance(c) <= near { points[i] = c } } }
+            if points.len() > 2 { all.push(points) }
         }
     }
-    for p in cell_outlines(l, solid) { out.push(p.clone()) }
-    out
-}
-/// Whether a shape covers its cell, so that it can join with its neighbors.
-priv fn fills(p: Vec<math.DVec2>, cell: Vec<math.DVec2>, l: Lattice) -> bool {
-    if l.layout != .Rectangle || p.len() != 4 { return false }
-    let near = std.f64.max(l.size.x, l.size.y) * 0.02
-    !cell.any({ c => !p.any({ q => q.distance(c) <= near }) })
+    join_outlines(all)
 }
 
 /// The lattice that a tilemap lies on: the Grid of its own object, or of the nearest one above it.

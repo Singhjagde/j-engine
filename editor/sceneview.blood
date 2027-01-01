@@ -2,7 +2,7 @@
 namespace editor
 
 /// What the mouse does in the view while a button is down.
-@derive(Copy, Eq, Show) enum Grab { Nothing, Orbit, Pan, Zoom, Wait, Fly, Box, Handle }
+@derive(Copy, Eq, Show) enum Grab { Nothing, Orbit, Pan, Zoom, Wait, Fly, Box, Handle, Dot }
 
 /// Where a view looks: at `pivot`, from a distance at which `size` meters fit above and below it.
 @derive(Copy, Eq) struct Look { pivot: math.DVec3 = math.DVec3 { x: 0.0, y: 0.0, z: 0.0 }, yaw: f64 = 32.0, pitch: f64 = 25.0, size: f64 = 5.0 }
@@ -31,6 +31,9 @@ struct View {
     velocity: math.DVec3 = math.DVec3 { x: 0.0, y: 0.0, z: 0.0 }
     over: Grip = .Nothing
     drag: Drag = Drag {}
+    /// The dot that the mouse is on or that is being dragged.
+    dot: Option<Dot> = .None
+    pull: Pulling = Pulling {}
     /// Where and when a button went down.
     press: Point = Point {}
     press_time: f64 = 0.0
@@ -96,6 +99,7 @@ fn App.is_locked(a: App, id: u64) -> bool {
 }
 
 fn App.show_scene(mut a: App, mut g: gfx.Gpu, n: u64) needs { Desk } {
+    a.check_editing()
     a.scene_bar(n)
     a.prefab_crumbs()
     let id = a.ui.key("view")
@@ -131,7 +135,7 @@ fn App.handle_frame(a: App, f: Frame) -> Option<Frame> {
     let active = a.doc.active()
     if active == 0 || !a.doc.scene.has(active) { return .None }
     let tool = a.tools.now()
-    if tool == .View { return .None }
+    if tool == .View || a.editing.id != 0 { return .None }
     let at = a.doc.scene.position(active).to_f32()
     if a.tools.center {
         let all: Option<(math.Vec3, math.Vec3)> = .None
@@ -173,6 +177,7 @@ priv fn part(v: math.Vec3, i: u64) -> f32 { match i { 0 => v.x, 1 => v.y, _ => v
 
 /// What the mouse and the keys do in the view.
 priv fn App.steer(mut a: App, n: u64, id: u64, r: gui.Rect, f: Frame) {
+    if a.editing.id != 0 && a.views[n].grab == .Nothing && a.ui.input.take_key(gui.ESCAPE).is_some() { a.editing = Editing {}; a.ui.again = true }
     let m = a.ui.touch(id)
     let i = a.ui.input
     let mods = i.mods
@@ -185,7 +190,9 @@ priv fn App.steer(mut a: App, n: u64, id: u64, r: gui.Rect, f: Frame) {
     let corners: Vec<math.Vec3> = if tool == .Rect { if frame is .Some(h) { a.rect_corners(h).0 } else { [] } } else { [] }
     if a.views[n].grab == .Nothing {
         let over: Grip = .Nothing
-        if m.over && !mods.alt { if frame is .Some(h) { over = h.over(tool, x, y, corners) } }
+        let dot: Option<Dot> = if m.over && !mods.alt && tool != .View && a.views[n].gizmos { a.dot_at(f, x, y) } else { .None }
+        if a.views[n].dot != dot { a.views[n].dot = dot; a.ui.again = true }
+        if m.over && !mods.alt && dot.is_none() { if frame is .Some(h) { over = h.over(tool, x, y, corners) } }
         if over == .Nothing && tool == .Move && m.over && mods.shift && frame.is_some() && mods.ctrl { over = .Free }
         if a.views[n].over != over { a.views[n].over = over; a.ui.again = true }
     }
@@ -195,11 +202,12 @@ priv fn App.steer(mut a: App, n: u64, id: u64, r: gui.Rect, f: Frame) {
         if m.middle { a.views[n].grab = if mods.alt && !a.views[n].two_d { .Orbit } else { .Pan } }
         if m.right { a.views[n].grab = if mods.alt { .Zoom } else if a.views[n].two_d { .Pan } else { .Wait } }
         if m.pressed {
-            a.views[n].grab = if mods.alt && !a.views[n].two_d { .Orbit } else if tool == .View || mods.alt { .Pan } else if a.views[n].over != .Nothing { .Handle } else { .Box }
+            a.views[n].grab = if mods.alt && !a.views[n].two_d { .Orbit } else if tool == .View || mods.alt { .Pan } else if a.views[n].dot.is_some() { .Dot } else if a.views[n].over != .Nothing { .Handle } else { .Box }
+            if a.views[n].grab == .Dot { if a.views[n].dot is .Some(d) { a.press_dot(n, f, d, x, y, mods.ctrl || mods.cmd) } }
             if a.views[n].grab == .Handle { if frame is .Some(h) { a.start_drag(n, h, x, y) } }
         }
     } else {
-        let still = match a.views[n].grab { .Wait | .Fly => i.down[1], .Box | .Handle => i.down[0], _ => i.down[0] || i.down[1] || i.down[2] }
+        let still = match a.views[n].grab { .Wait | .Fly => i.down[1], .Dot => i.down[0], .Box | .Handle => i.down[0], _ => i.down[0] || i.down[1] || i.down[2] }
         if !still {
             let was = a.views[n].grab
             a.views[n].grab = .Nothing
@@ -226,6 +234,7 @@ priv fn App.steer(mut a: App, n: u64, id: u64, r: gui.Rect, f: Frame) {
         .Wait => { if !near(a.views[n].press, x, y) || i.time - a.views[n].press_time > 0.25 || i.is_held('W') || i.is_held('A') || i.is_held('S') || i.is_held('D') { a.views[n].grab = .Fly }; a.ui.wake_in(0.05) }
         .Fly => { a.fly(n, right, up, ahead); return }
         .Handle => { a.drag_handle(n, x, y) }
+        .Dot => { if !near(a.views[n].press, x, y) || a.views[n].press_time < 0.0 { a.views[n].press_time = -1.0; a.pull_dot(n, f, x, y, if mods.ctrl || mods.cmd || a.tools.steps { a.tools.move_by } else { 0.0 }, mods.alt) } }
         .Box => { if !near(a.views[n].press, x, y) { let Point { x: px, y: py } = a.views[n].press; let b = gui.Rect { x: std.f32.min(px, x), y: std.f32.min(py, y), w: std.f32.abs(x - px), h: std.f32.abs(y - py) }; a.ui.draw_box(b, gfx.Color { r: 0.45, g: 0.62, b: 0.9, a: 0.18 }, radius: 0.0, border: gfx.Color { r: 0.62, g: 0.76, b: 0.98, a: 0.9 }, width: 1.0) } }
         .Nothing => {}
     }
@@ -570,6 +579,7 @@ priv fn App.look_for_view(mut a: App, n: u64, r: gui.Rect) {
         if tool == .Rect { place.at = h.at }
         place.draw(tool, over, HandleColors { axes: [a.prefs.color("Colors", "x_axis"), a.prefs.color("Colors", "y_axis"), a.prefs.color("Colors", "z_axis")], chosen: a.prefs.color("Colors", "selected_axis") }, a.stage, corners, mut help)
     }
+    if a.views[n].gizmos && a.tools.now() != .View { a.draw_dots(f, a.views[n].dot, (a.ui.input.mods.ctrl || a.ui.input.mods.cmd) && a.views[n].grab == .Nothing, mut help) }
     if !a.views[n].two_d { a.axis_sign(n, r, mut help) }
     a.views[n].eye = eye
     a.views[n].help = help

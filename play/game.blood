@@ -17,6 +17,16 @@ pub struct Rules {
     surface: str = ""
     /// For each layer, the layers that it bumps into.
     meets: Vec<u32> = []
+    /// The same for 2D physics, which has its own.
+    flat_pull: math.DVec3 = math.DVec3 { x: 0.0, y: -9.81, z: 0.0 }
+    flat_bounce_from: f64 = 1.0
+    flat_calm_below: f64 = 0.01
+    flat_rounds: u64 = 8
+    flat_surface: str = ""
+    flat_meets: Vec<u32> = []
+    /// Whether rays and the like see triggers, and the collider that they start in.
+    flat_sees_triggers: bool = true
+    flat_sees_inside: bool = true
     /// Scripts that run before or after the others. Lower numbers come first, and the others have 0.
     order: Vec<(str, f64)> = []
 }
@@ -29,7 +39,7 @@ pub struct Note { tone: Tone, text: str, object: u64 = 0 }
 /// bodies, and the parts are the objects with the colliders. The place and the direction are those of
 /// the deepest point, and `speed` tells how fast they met.
 @derive(Copy, Eq) pub struct Meeting {
-    what: physics.Happens, one: u64, two: u64, trigger: bool, one_part: u64 = 0, two_part: u64 = 0
+    what: physics.Happens, flat: bool = false, one: u64, two: u64, trigger: bool, one_part: u64 = 0, two_part: u64 = 0
     at: math.DVec3 = math.DVec3.ZERO, normal: math.DVec3 = math.DVec3.Y, speed: f64 = 0.0
 }
 
@@ -38,6 +48,7 @@ pub struct Game {
     kinds: scene.Kinds
     rules: Rules = Rules {}
     world: physics.World = physics.World {}
+    flat: Flat = Flat {}
     input: Input = Input {}
     /// What files hold, by their path: meshes for colliders, physics materials, and prefabs as text.
     meshes: Map<str, render.Shape> = Map.new()
@@ -68,8 +79,8 @@ pub struct Game {
     /// Some bodies lie inside others in the Hierarchy.
     nested: bool = false
     meetings: Vec<Meeting> = []
-    /// Objects whose joint broke in the last step.
-    broken: Vec<u64> = []
+    /// Objects whose joint broke in the last step, and whether it was one of 2D physics.
+    broken: Vec<(u64, bool)> = []
     /// What changed in this frame, for whoever draws it.
     touched: Vec<u64> = []
     moved: Vec<u64> = []
@@ -121,7 +132,7 @@ pub struct Game {
     layers: Vec<str> = []
 }
 
-pub fn Game.new(k: scene.Kinds, rules: Rules) -> Game { Game { kinds: k.clone(), rules: rules.clone(), ids: Ids.of(k) } }
+pub fn Game.new(k: scene.Kinds, rules: Rules) -> Game { Game { kinds: k.clone(), rules: rules.clone(), ids: Ids.of(k), flat: Flat { roles: roles_of(k) } } }
 
 fn Game.say(mut g: Game, tone: Tone, text: str, object: u64 = 0) { g.notes.push(Note { tone, text: text.clone(), object }) }
 
@@ -133,6 +144,9 @@ pub fn Game.begin(mut g: Game, move s: scene.Scene) {
     let _ = g.scene.take_news()
     g.world = physics.World.new()
     g.bodies.clear()
+    g.flat.world = physics2d.World.new()
+    g.flat.bodies.clear()
+    g.flat.seen.clear()
     g.seen.clear()
     g.meetings.clear()
     g.broken.clear()
@@ -164,6 +178,11 @@ pub fn Game.begin(mut g: Game, move s: scene.Scene) {
     // A round of ours does about as much as one and a half of the usual ones.
     g.world.parts = std.num.max((r.rounds * 2 + 1) / 3, 1)
     for i in 0..std.num.min(r.meets.len(), 32) { g.world.meets[i] = r.meets[i] }
+    g.flat.world.pull = flat(r.flat_pull)
+    g.flat.world.bounce_from = r.flat_bounce_from
+    g.flat.world.calm_below = r.flat_calm_below * r.flat_calm_below * 0.5
+    g.flat.world.parts = std.num.max((r.flat_rounds + 1) / 2, 1)
+    for i in 0..std.num.min(r.flat_meets.len(), 32) { g.flat.world.meets[i] = r.flat_meets[i] }
     g.time = 0.0
     g.real = 0.0
     g.rest = 0.0
@@ -171,6 +190,7 @@ pub fn Game.begin(mut g: Game, move s: scene.Scene) {
     g.steps = 0
     let all = [x.0 for x in g.scene.order({ _ => true })]
     g.take_in(all)
+    g.take_in_flat(all)
     g.fresh = all
 }
 
@@ -182,6 +202,7 @@ pub fn Game.frame(mut g: Game, time: f64, f: (mut Game, Call) -> ()) {
     g.real += time
     g.rest += step
     g.restore()
+    g.restore_flat()
     g.start_scripts(f)
     // A computer that is too slow for the game would otherwise fall behind more and more.
     let most = 20u64
@@ -198,6 +219,7 @@ pub fn Game.frame(mut g: Game, time: f64, f: (mut Game, Call) -> ()) {
     // What scripts look at after everybody moved is already between two steps of physics.
     g.hear()
     g.smooth(g.rest / every)
+    g.smooth_flat(g.rest / every)
     g.hand_over()
     g.ask_all(f, .LateUpdate)
     g.clear_away(f)
@@ -213,11 +235,15 @@ pub fn Game.fixed(mut g: Game, every: f64, f: (mut Game, Call) -> ()) {
     g.tick(f, 0)
     g.sync(every)
     g.push_bodies()
+    g.push_flat()
     g.world.step(every)
+    g.flat.world.step(every)
     g.steps += 1
     g.write_back()
+    g.write_back_flat()
     g.break_joints()
     g.note_meetings()
+    g.note_flat_meetings()
     g.tick(f, 1)
     g.tell_meetings(f)
 }

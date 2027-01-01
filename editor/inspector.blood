@@ -227,6 +227,13 @@ priv fn App.show_part(mut a: App, objects: Vec<u64>, active: u64, i: u64) needs 
     if kind.stage > 0 { a.ui.group(w: gui.GROW, pad: gui.edges(6.0)); a.ui.help_box("This works from stage ${kind.stage} on (${stage_name(kind.stage)}). Until then it is kept with the scene.", .Info); a.ui.close() }
     a.ui.open(a.ui.key("fields $i"), dir: .Column, w: gui.GROW, gap: 2.0, pad: gui.Edges { l: 18.0, t: 4.0, r: 6.0, b: 7.0 })
     if kind.script { a.script_line(kind.name) }
+    let words = edit_words(a.kinds, p)
+    if !words.is_empty() && objects.len() == 1 {
+        let this = Editing { id: active, kind: p.kind, n }
+        a.ui.prop("")
+        if a.ui.button(words, face: .Push, icon: "edit-shape", on: a.editing == this, w: gui.GROW, tip: "Shows dots in the Scene view that change the shape. Where it has corners, click on a side to add one, and hold Ctrl and click on a corner to remove it.") { a.editing = if a.editing == this { Editing {} } else { this }; a.ui.again = true }
+        a.ui.close()
+    }
     let now = p.clone()
     let from: Option<scene.Part> = if a.doc.scene.source(active, a.shelf) is .Some(x) { o.source_part(x, i) } else { .None }
     let around = Around { from, ..a.around(false) }

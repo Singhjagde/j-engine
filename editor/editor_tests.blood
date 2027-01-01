@@ -912,3 +912,50 @@ test "every 2D object of the menu can be made, and tiles lie on a grid" {
         assert s.does("add Tilemap in Grid name=Front\nwait 0.1") && s.app.doc.scene.parent(s.app.doc.scene.find("Grid/Front")) == grid
     }
 }
+
+test "2D physics has its own settings, and new colliders fit their sprites" {
+    provide { std.sys.Host, editor.Desk.InMemory } {
+        let s = started()?
+        assert s.does("size 1280 1000\nclick \"Edit\"\nclick \"Project Settings…\"\nwait 0.2\nclick \"Physics 2D\"\nwait 0.1\nsee \"Layer Collision Matrix\"\nsee \"Velocity Iterations\"\nclick \"Disable All\"\nwait 0.1")
+        assert editor.meets_of(s.app.work.project, "Physics 2D")[4] == 0xffff_ffc8 && editor.meets_of(s.app.work.project)[4] == 0xffff_ffff
+        s.app.work.project.set("Physics 2D", "gravity", .Vector(scene.Four { x: 1.0, y: -3.0 }))
+        let r = s.app.rules()
+        assert r.flat_pull == v(1.0, -3.0, 0.0) && r.flat_meets[4] == 0xffff_ffc8 && r.flat_rounds == 8
+        // 16 x 8 pixels, and nothing at the edges.
+        let rows: Vec<str> = ["................", "................", "....########....", "....########....", "....########....", "....########....", "................", "................"]
+        s.paints("Assets/Bar.png", rows)
+        s.app.make(.Sprite, 0)
+        let bar = s.app.doc.active()
+        s.app.give_file(bar, "Assets/Bar.png")
+        for name in ["BoxCollider2D", "CircleCollider2D", "CapsuleCollider2D", "PolygonCollider2D"] { s.app.add_part([bar], s.app.kinds.find(name) ?? 0) }
+        let o = s.app.doc.scene.copy_of(bar)
+        let k = s.app.kinds
+        assert k.vector(o.parts[1], "size") == scene.Four { x: 0.16, y: 0.08 } && k.number(o.parts[2], "radius") == 0.08 && k.picked(o.parts[3], "direction") == "Horizontal"
+        assert k.points(o.parts[4], "points").len() == 4 && k.points(o.parts[4], "points").all({ p => near(std.f64.abs(p.x), 0.04, 0.002) && near(std.f64.abs(p.y), 0.02, 0.002) })
+    }
+}
+priv fn near(a: f64, b: f64, by: f64) -> bool { std.f64.abs(a - b) <= by }
+
+test "dots in the Scene view change 2D colliders, lights and joints" {
+    provide { std.sys.Host, editor.Desk.InMemory } {
+        let s = started()?
+        s.app.make(.Sprite, 0)
+        let id = s.app.doc.active()
+        s.app.doc.scene.set_position(id, v(0.0, 0.0, 0.0))
+        for name in ["BoxCollider2D", "PolygonCollider2D"] { s.app.add_part([id], s.app.kinds.find(name) ?? 0) }
+        if !s.app.views[0].two_d { s.app.flip_2d(0) }
+        assert s.does("key F\nwait 1")
+        // The right side of the box goes half a meter to the right, and the left one stays.
+        s.app.editing = editor.Editing { id, kind: s.app.kinds.find("BoxCollider2D") ?? 0, n: 0 }
+        assert s.does("wait 0.1\ndrag ${s.at(v(0.5, 0.0, 0.0))} to ${s.at(v(1.0, 0.0, 0.0))}\nwait 0.1")
+        let box = s.app.doc.scene.copy_of(id).parts[1].clone()
+        assert near(s.app.kinds.vector(box, "size").x, 1.5, 0.03) && near(s.app.kinds.vector(box, "offset").x, 0.25, 0.02) && s.app.kinds.vector(box, "size").y == 1.0
+        assert s.app.doc.scene.position(id) == v(0.0, 0.0, 0.0)
+        // A new corner in the middle of a side, which goes away again with Ctrl.
+        s.app.editing = editor.Editing { id, kind: s.app.kinds.find("PolygonCollider2D") ?? 0, n: 0 }
+        let corners = fn_corners(s, id)
+        assert s.does("wait 0.1\ndrag ${s.at(v(0.1, -0.5, 0.0))} to ${s.at(v(0.1, -1.0, 0.0))}\nwait 0.1") && fn_corners(s, id) == corners + 1
+        assert s.does("key Ctrl+Z\nwait 0.1") && fn_corners(s, id) == corners
+    }
+}
+priv fn fn_corners(s: Session, id: u64) -> u64 { s.app.kinds.points(s.app.doc.scene.copy_of(id).parts[2], "points").len() }

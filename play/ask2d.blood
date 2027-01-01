@@ -1,0 +1,110 @@
+/// What scripts can ask 2D physics. It knows only x and y, so z does not matter in what you give it.
+/// Forces and speeds have no functions of their own: `add_force` and the others work for a Rigidbody 2D too.
+namespace play
+
+/// The 2D body of an object, made at once when the object is new. `None` for one without a Rigidbody 2D.
+fn Game.flat_body(mut g: Game, of: GameObject) -> Option<u64> {
+    if g.flat.roles.is_empty() { return .None }
+    let id = g.who(of)
+    if id == 0 { return .None }
+    g.catch_up()
+    let owner = g.flat_owner(id)
+    if !g.is_rigid(owner) { return .None }
+    if g.flat.bodies.get_cloned(owner) is .Some(h) { .Some(h.body) } else { .None }
+}
+/// Whether pushing it helps, and words for the Console when it does not.
+fn Game.can_push(mut g: Game, body: u64) -> bool {
+    if g.flat.world.bodies[body].moves == .Freely { return true }
+    g.complain("The Rigidbody 2D of \"${g.scene.name(g.flat.world.bodies[body].id)}\" is not Dynamic, so nothing can push it.")
+    false
+}
+fn Game.push_flat_body(mut g: Game, b: u64, force: math.DVec2, mode: ForceMode, at: Option<math.DVec2>) {
+    if !g.can_push(b) { return }
+    let mass = g.flat.world.bodies[b].mass
+    let middle = g.flat.world.bodies[b].at
+    match mode {
+        .Force => g.flat.world.force_at(b, force, at ?? middle)
+        .Acceleration => g.flat.world.force_at(b, force.scale(mass), at ?? middle)
+        .Impulse => g.flat.world.hit(b, force, at ?? middle)
+        .VelocityChange => g.flat.world.hit(b, force.scale(mass), at ?? middle)
+    }
+}
+fn Game.twist_flat_body(mut g: Game, b: u64, torque: f64, mode: ForceMode) {
+    if !g.can_push(b) { return }
+    match mode {
+        .Force => g.flat.world.torque(b, torque)
+        .Impulse => g.flat.world.twist(b, torque)
+        _ => { g.flat.world.wake(b); g.flat.world.bodies[b].spin += if mode == .Acceleration { torque * g.step } else { torque } }
+    }
+}
+
+priv fn Game.flat_sees(g: Game, mask: u32) -> physics2d.Sees { physics2d.Sees { layers: mask, triggers: g.rules.flat_sees_triggers, inside: g.rules.flat_sees_inside } }
+priv fn Game.flat_hit(g: Game, h: physics2d.Hit, z: f64) -> RaycastHit { RaycastHit { object: GameObject { id: g.flat.world.shapes[h.shape].id >> 8 }, point: h.at.extend(z), normal: h.normal.extend(0.0), distance: h.far } }
+priv fn Game.flat_cast(g: Game, core: physics2d.Core, from: math.DVec3, way: math.DVec3, distance: f64, mask: u32) -> Option<RaycastHit> { if g.flat.world.cast(core, flat(way), distance, g.flat_sees(mask)) is .Some(h) { .Some(g.flat_hit(h, from.z)) } else { .None } }
+priv fn Game.flat_found(g: Game, core: physics2d.Core, mask: u32) -> Vec<GameObject> {
+    let out: Vec<GameObject> = []
+    for s in g.flat.world.at(core, g.flat_sees(mask)) { let o = GameObject { id: g.flat.world.shapes[s].id >> 8 }; if !out.contains(o) { out.push(o) } }
+    out
+}
+
+// 2D physics
+
+/// The first 2D collider that a ray meets. `mask` holds the layers that count; see `layer_mask`. A ray
+/// that starts inside a collider meets that one at once, so give the layers of what you look for.
+pub fn Game.raycast_2d(g: Game, from: math.DVec3, way: math.DVec3, distance: f64 = 1000000.0, mask: u32 = ALL) -> Option<RaycastHit> { g.flat_cast(physics2d.Core.circle(flat(from), 0.0), from, way, distance, mask) }
+/// Everything that it meets, the nearest first.
+pub fn Game.raycast_all_2d(g: Game, from: math.DVec3, way: math.DVec3, distance: f64 = 1000000.0, mask: u32 = ALL) -> Vec<RaycastHit> { [g.flat_hit(h, from.z) for h in g.flat.world.ray_all(flat(from), flat(way), distance, g.flat_sees(mask))] }
+/// Whether a 2D collider is between two points.
+pub fn Game.linecast_2d(g: Game, a: math.DVec3, b: math.DVec3, mask: u32 = ALL) -> bool { g.raycast_2d(a, b.sub(a), flat(a).distance(flat(b)), mask).is_some() }
+/// The first 2D collider that a circle would bump into on its way.
+pub fn Game.circle_cast(g: Game, from: math.DVec3, radius: f64, way: math.DVec3, distance: f64 = 1000000.0, mask: u32 = ALL) -> Option<RaycastHit> { g.flat_cast(physics2d.Core.circle(flat(from), std.f64.max(radius, 0.0)), from, way, distance, mask) }
+/// The same for a box. `size` is how wide and high it is, and `angle` how it is turned.
+pub fn Game.box_cast_2d(g: Game, from: math.DVec3, size: math.DVec3, angle: f64, way: math.DVec3, distance: f64 = 1000000.0, mask: u32 = ALL) -> Option<RaycastHit> { g.flat_cast(physics2d.Core.box(flat(from), flat(size), angle * DEGREE, 0.0), from, way, distance, mask) }
+
+/// The objects with a 2D collider at a point.
+pub fn Game.overlap_point(g: Game, point: math.DVec3, mask: u32 = ALL) -> Vec<GameObject> { g.flat_found(physics2d.Core.circle(flat(point), 0.0), mask) }
+/// The objects with a 2D collider that reaches into a circle.
+pub fn Game.overlap_circle(g: Game, center: math.DVec3, radius: f64, mask: u32 = ALL) -> Vec<GameObject> { g.flat_found(physics2d.Core.circle(flat(center), std.f64.max(radius, 0.0)), mask) }
+/// The same for a box.
+pub fn Game.overlap_box_2d(g: Game, center: math.DVec3, size: math.DVec3, angle: f64 = 0.0, mask: u32 = ALL) -> Vec<GameObject> { g.flat_found(physics2d.Core.box(flat(center), flat(size), angle * DEGREE, 0.0), mask) }
+/// Whether there is any 2D collider in a circle. Good to see whether somebody stands on the ground:
+/// `g.check_circle(feet, 0.1, g.layer_mask("Ground"))`.
+pub fn Game.check_circle(g: Game, center: math.DVec3, radius: f64, mask: u32 = ALL) -> bool { !g.overlap_circle(center, radius, mask).is_empty() }
+pub fn Game.check_box_2d(g: Game, center: math.DVec3, size: math.DVec3, angle: f64 = 0.0, mask: u32 = ALL) -> bool { !g.overlap_box_2d(center, size, angle, mask).is_empty() }
+
+/// Whether the 2D colliders of two objects touched in the last step of physics.
+pub fn Game.is_touching(mut g: Game, other: GameObject, of: GameObject = ME) -> bool {
+    let (a, b) = (g.who(of), g.who(other))
+    if a == 0 || b == 0 { return false }
+    let (one, two) = (g.flat_owner(a), g.flat_owner(b))
+    g.flat.world.touching.any({ p => { let (x, y) = (g.flat_owner_of(p >> 32), g.flat_owner_of(p & 0xffff_ffff)); x == one && y == two || x == two && y == one } })
+}
+/// Whether the object touched a 2D collider on one of these layers in the last step of physics.
+pub fn Game.is_touching_layers(mut g: Game, mask: u32 = ALL, of: GameObject = ME) -> bool {
+    let id = g.who(of)
+    if id == 0 { return false }
+    if g.flat.bodies.get_cloned(g.flat_owner(id)) is .Some(h) { g.flat.world.touches(h.body, mask) } else { false }
+}
+/// The point on the 2D colliders of an object that is nearest to another point.
+pub fn Game.closest_point(mut g: Game, point: math.DVec3, of: GameObject = ME) -> math.DVec3 {
+    let id = g.who(of)
+    let (best, far) = (point, 1.0e300f64)
+    let .Some(h) = g.flat.bodies.get_cloned(g.flat_owner(id)) else { return g.position(of) }
+    for s in g.flat.world.bodies[h.body].shapes.clone() { if g.flat.world.nearest_point(s, flat(point)) is .Some(p) { if p.1 < far { far = p.1; best = p.0.extend(point.z) } } }
+    best
+}
+
+/// The object with a 2D collider that a ray through the picture meets first, and how far away it is.
+fn Game.flat_under(g: Game, ray: Ray) -> Option<(u64, f64)> {
+    let best: Option<(u64, f64)> = .None
+    if std.f64.abs(ray.direction.z) < 1.0e-9 { return .None }
+    for (_, h) in g.flat.bodies.entries() {
+        // Every object lies on its own plane.
+        let far = (h.at.z - ray.origin.z) / ray.direction.z
+        if far < 0.0 { continue }
+        if best is .Some(b) { if b.1 < far { continue } }
+        let p = flat(ray.origin.add(ray.direction.scale(far)))
+        for s in g.flat.world.bodies[h.body].shapes { if g.flat.world.nearest_point(s, p) is .Some(x) { if x.1 <= 0.0 { best = .Some((g.flat.world.shapes[s].id >> 8, far)) } } }
+    }
+    best
+}

@@ -222,6 +222,34 @@ pub fn sprite_outline(k: scene.Kinds, import: scene.Part, path: str, p: (u32, u3
     let unit = std.f64.max(k.number(import, "pixels_per_unit"), 0.01)
     [math.DVec2 { x: (q.x - piece.pivot_x * piece.w.to_f64()) / unit, y: (q.y - piece.pivot_y * piece.h.to_f64()) / unit } for q in scene.trace(p.2, p.0, piece)]
 }
+/// Whether the outline of a sprite is known, and the same at once for somebody who has read its picture.
+pub fn Stage.has_outline(st: Stage, path: str) -> bool { st.outlines.contains_str(path) || !path.contains("/") }
+pub fn Stage.find_outline(mut st: Stage, k: scene.Kinds, path: str, settings: Option<str>, p: (u32, u32, Vec<u8>)) {
+    st.outlines.insert(path.clone(), sprite_outline(k, read_import(k, settings), path, p))
+}
+/// How far a sprite reaches from its pivot, in meters: its lower left and its upper right corner. `w` and `h`
+/// are the size of its picture.
+pub fn sprite_box(k: scene.Kinds, settings: Option<str>, path: str, w: u32, h: u32) -> Option<(math.DVec2, math.DVec2)> {
+    let import = read_import(k, settings)
+    let (name, all) = (scene.sprite_name(path), k.sprites(import))
+    let piece = if name.is_empty() && !k.is_sheet(import) { k.whole_piece(import, w, h) } else if all.is_empty() { return .None } else { all[if name.is_empty() { 0 } else { all.find_index({ s => s.name == name }) ?? 0 }].piece }
+    let unit = std.f64.max(k.number(import, "pixels_per_unit"), 0.01)
+    let low = math.DVec2 { x: -piece.pivot_x * piece.w.to_f64() / unit, y: -piece.pivot_y * piece.h.to_f64() / unit }
+    .Some((low, math.DVec2 { x: low.x + piece.w.to_f64() / unit, y: low.y + piece.h.to_f64() / unit }))
+}
+/// The same for a built-in sprite.
+pub fn plain_box(name: str) -> Option<(math.DVec2, math.DVec2)> {
+    let all = plain_outline(name)
+    if all.is_empty() { return .None }
+    let (low, high) = (all[0], all[0])
+    for p in all { low = math.DVec2 { x: std.f64.min(low.x, p.x), y: std.f64.min(low.y, p.y) }; high = math.DVec2 { x: std.f64.max(high.x, p.x), y: std.f64.max(high.y, p.y) } }
+    .Some((low, high))
+}
+priv fn read_import(k: scene.Kinds, settings: Option<str>) -> scene.Part {
+    let problems: Vec<str> = []
+    if settings is .Some(text) { if (try k.load_part("TextureImporter", text, mut problems)).ok() is .Some(x) { return x } }
+    k.make("TextureImporter")
+}
 priv fn text_of(bytes: Option<Vec<u8>>) -> str fails { scene.Trouble } {
     let .Some(b) = bytes else { fail scene.Trouble { why: "this file is missing" } }
     b.to_str() catch { _ => fail scene.Trouble { why: "this is not a text file" } }

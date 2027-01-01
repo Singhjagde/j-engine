@@ -197,6 +197,8 @@ pub fn Game.sync(mut g: Game, every: f64 = 0.0) {
     if g.due.is_empty() && g.due_moved.is_empty() { return }
     let (touched, moved) = (std.mem.take(mut g.due), std.mem.take(mut g.due_moved))
     g.take_in(touched)
+    g.take_in_flat(touched)
+    g.sync_flat(moved, every)
     let done: Map<u64, bool> = Map.new()
     let again: Vec<u64> = []
     for id in moved {

@@ -269,3 +269,52 @@ test "places, turns and families" {
     let first = [g.random_int(0, 100) for _ in 0..20]
     assert first.any({ x => x != first[0] }) && first.all({ x => x >= 0 && x < 100 })
 }
+
+test "scripts hear about 2D physics, push things and ask what is there" {
+    let k = script_kinds()
+    let s = scene.Scene {}
+    let box = scene.Value.Vector(scene.Four { x: 40.0, y: 1.0 })
+    let ground = flat_thing(k, "Floor", 0.0, -0.5, [("BoxCollider2D", [("size", box)])])
+    ground.layer = 4
+    let _ = s.add(ground)
+    let _ = s.add(flat_thing(k, "Gate", 0.0, 1.8, [("BoxCollider2D", [("is_trigger", .On(true))])]))
+    let ball = s.add(flat_thing(k, "Ball", 0.0, 3.0, [("Rigidbody2D", []), ("CircleCollider2D", []), ("FixedJoint2D", [("break_force", .Number(1.0))]), ("Teller", [("name", .Text("T"))])]))
+    let camera = flat_thing(k, "Camera", 0.0, 0.0, [("Camera", [("projection", .Pick(1))])])
+    camera.place.position.z = -10.0
+    camera.tag = "MainCamera"
+    let _ = s.add(camera)
+    let all = All {}
+    let g = script_game(k, s)
+    g.layers = ["Default", "", "", "", "Ground"]
+    all.go(mut g, 60)
+    let heard: Vec<str> = []
+    for x in all.take().split(", ") { if x.contains("_2d") && !x.contains("stay") { heard.push(x.clone()) } }
+    assert std.text.join(heard, ", ") == "T on_joint_break_2d, T on_trigger_enter_2d Gate, T on_trigger_exit_2d Gate, T on_collision_enter_2d Floor"
+    let me = GameObject { id: ball }
+    assert near(g.position(me).y, 0.5, 0.01) && g.is_touching_layers(g.layer_mask("Ground"), me) && g.check_circle(at(0.0, 0.0, 0.0), 0.1, g.layer_mask("Ground"))
+    // A ray, a circle and a box on their way down.
+    let .Some(hit) = g.raycast_2d(at(3.0, 2.0, 5.0), at(0.0, -1.0, 0.0)) else { assert false; return }
+    assert g.name(hit.object) == "Floor" && near(hit.distance, 2.0, 1.0e-6) && hit.point.z == 5.0 && hit.normal == math.DVec3.Y
+    assert near((g.circle_cast(at(3.0, 2.0, 0.0), 0.5, at(0.0, -1.0, 0.0)) ?? hit).distance, 1.5, 0.01) && near((g.box_cast_2d(at(3.0, 2.0, 0.0), at(1.0, 1.0, 0.0), 90.0, at(0.0, -1.0, 0.0)) ?? hit).distance, 1.5, 0.01)
+    assert g.linecast_2d(at(3.0, 2.0, 0.0), at(3.0, -2.0, 0.0)) && !g.linecast_2d(at(3.0, 2.0, 0.0), at(3.0, 1.0, 0.0)) && g.raycast_all_2d(at(0.0, 5.0, 0.0), at(0.0, -1.0, 0.0)).len() == 3
+    // The mouse finds 2D things too.
+    g.wide = 200.0
+    g.high = 100.0
+    g.input.inside = true
+    g.input.x = 0.5
+    g.input.y = 0.55
+    all.go(mut g, 1)
+    assert all.take().contains("on_mouse_enter")
+    let p = g.screen_to_world_point(g.mouse_position())
+    assert near(p.x, 0.0, 1.0e-5) && near(p.y, 0.5, 1.0e-5)
+    // Jumping, and turning.
+    g.add_force(at(0.0, 5.0, 0.0), .Impulse, me)
+    assert near(g.linear_velocity(me).y, 5.0, 1.0e-6)
+    g.set_linear_velocity(at(1.0, 2.0, 9.0), me)
+    g.set_angular_velocity(at(0.0, 0.0, 3.0), me)
+    assert g.linear_velocity(me) == at(1.0, 2.0, 0.0) && g.angular_velocity(me).z == 3.0
+    g.add_explosion_force(8.0, at(0.0, -0.5, 0.0), 2.0, 0.0, .Impulse, me)
+    assert near(g.linear_velocity(me).y, 6.0, 0.05)
+    g.add_force(at(1.0, 0.0, 0.0), .Force, GameObject { id: 1 })
+    assert g.notes.len() == 1 && g.notes[0].text.contains("Rigidbody")
+}

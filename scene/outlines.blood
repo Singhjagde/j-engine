@@ -45,15 +45,21 @@ priv fn rounded(o: Four, a: f64, b: f64, r: f64) -> Vec<math.DVec2> {
 /// Joins cells that lie side by side to shapes, and returns the points around them: to the left around
 /// what is solid, and to the right around holes. Corners in the middle of a straight side are left out.
 pub fn cell_outlines(l: Lattice, solid: Map<(i32, i32), bool>) -> Vec<Vec<math.DVec2>> {
-    // Every side of a cell that no other cell shares, by the point where it starts.
-    let next: Map<(i64, i64), Vec<(i64, i64)>> = Map.new()
     let keys = solid.keys_view().to_vec()
     keys.sort()
+    join_outlines([l.outline(x, y) for (x, y) in keys])
+}
+
+/// The same for any shapes that share whole sides.
+pub fn join_outlines(shapes: Vec<Vec<math.DVec2>>) -> Vec<Vec<math.DVec2>> {
+    // Every side of a shape that no other one shares, by the point where it starts.
+    let next: Map<(i64, i64), Vec<(i64, i64)>> = Map.new()
     let order: Vec<(i64, i64)> = []
-    for (x, y) in keys {
-        let p = [grain(q) for q in l.outline(x, y)]
+    for shape in shapes {
+        let p = [grain(q) for q in shape]
         for i in 0..p.len() {
             let (a, b) = (p[i], p[(i + 1) % p.len()])
+            if a == b { continue }
             // The neighbor has the same side the other way around.
             let back = next.get_cloned(b) ?? []
             if back.find_index({ q => q == a }) is .Some(n) { let _ = back.try_remove(n); next.insert(b, back); continue }

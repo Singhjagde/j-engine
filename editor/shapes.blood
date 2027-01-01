@@ -1,0 +1,293 @@
+/// The dots in the Scene view that change the shape of colliders, 2D lights and shadows, and the points
+/// that 2D joints hold.
+namespace editor
+
+/// What a dot changes. A side has an axis and an end; a corner has its place in the list.
+@derive(Copy, Eq, Show)
+enum Pull { Nothing, Side(u64, bool), Radius, Inner, Outer, InnerAngle, OuterAngle, Anchor, Other, Corner(u64), New(u64) }
+
+/// `part` is the place of the component in its object. A dot without a way goes anywhere on its plane.
+@derive(Copy, Eq)
+struct Dot { part: u64 = 0, pull: Pull = .Nothing, at: math.DVec3 = math.DVec3 { x: 0.0, y: 0.0, z: 0.0 }, along: math.DVec3 = math.DVec3 { x: 0.0, y: 0.0, z: 0.0 }, square: bool = false, color: gfx.Color = gui.WHITE }
+
+/// The shape that somebody edits: the object, and its component by kind and number.
+@derive(Copy, Eq, std.Default) struct Editing { id: u64 = 0, kind: u64 = 0, n: u64 = 0 }
+
+/// What goes on while somebody drags a dot.
+struct Pulling { dot: Dot = Dot {}, old: scene.Part = scene.Part {}, from: math.DVec3 = math.DVec3 { x: 0.0, y: 0.0, z: 0.0 } }
+
+priv const ZERO: math.DVec3 = math.DVec3 { x: 0.0, y: 0.0, z: 0.0 }
+priv fn blue() -> gfx.Color { gfx.Color { r: 0.42, g: 0.72, b: 1.0, a: 1.0 } }
+fn lamp_color() -> gfx.Color { gfx.Color { r: 1.0, g: 0.93, b: 0.45, a: 0.9 } }
+
+/// The button that turns on the editing of a component's shape, or nothing when it has none.
+fn edit_words(k: scene.Kinds, p: scene.Part) -> str {
+    match k.of(p).name.clone() {
+        "BoxCollider" | "SphereCollider" | "CapsuleCollider" | "BoxCollider2D" | "CircleCollider2D" | "CapsuleCollider2D" | "PolygonCollider2D" | "EdgeCollider2D" => "Edit Collider"
+        "Light2D" => if k.picked(p, "light_type") == "Freeform" { "Edit Shape" } else { "" }
+        "ShadowCaster2D" => if k.picked(p, "casting_source") == "Shape Editor" { "Edit Shape" } else { "" }
+        _ => ""
+    }
+}
+/// The field with the corners of a shape.
+fn corners_of(name: str) -> str { match name { "PolygonCollider2D" | "EdgeCollider2D" => "points", "Light2D" | "ShadowCaster2D" => "shape_path", _ => "" } }
+
+/// Ends the editing when its component is gone or something else is chosen.
+fn App.check_editing(mut a: App) {
+    let e = a.editing
+    if e.id == 0 { return }
+    if a.doc.active() == e.id && a.doc.chosen.len() == 1 { let o = a.doc.scene.copy_of(e.id); if nth_part(o, e.kind, e.n) is .Some(i) { if !edit_words(a.kinds, o.parts[i]).is_empty() { return } } }
+    a.editing = Editing {}
+}
+
+priv struct Frame3 { at: math.DVec3, axes: [math.DVec3; 3], sizes: [f64; 3] }
+priv fn frame_of(m: math.DMat4) -> Frame3 {
+    let (x, y, z) = (m.x_axis.truncate(), m.y_axis.truncate(), m.z_axis.truncate())
+    Frame3 { at: m.w_axis.truncate(), axes: [x.normalize_or_zero(), y.normalize_or_zero(), z.normalize_or_zero()], sizes: [x.length(), y.length(), z.length()] }
+}
+priv fn unit_of(i: u64) -> math.DVec3 { match i { 0 => math.DVec3.X, 1 => math.DVec3.Y, _ => math.DVec3.Z } }
+priv fn of(v: scene.Four, i: u64) -> f64 { match i { 0 => v.x, 1 => v.y, _ => v.z } }
+priv fn with(v: scene.Four, i: u64, x: f64) -> scene.Four { match i { 0 => scene.Four { x, ..v }, 1 => scene.Four { y: x, ..v }, _ => scene.Four { z: x, ..v } } }
+
+/// The direction of a 2D light at an angle from the way that it points.
+priv fn beam_way(f: Frame3, angle: f64) -> math.DVec3 { let (s, c) = std.f64.sin_cos(angle * 0.017_453_292_519_943_295); f.axes[1].scale(c).add(f.axes[0].scale(s)) }
+
+/// The point that a 2D joint holds on the other side: on another object, or in the scene. Nothing while
+/// it works that point out by itself.
+fn App.other_end(a: App, p: scene.Part, z: f64) -> Option<math.DVec3> {
+    let k = a.kinds
+    let name = k.of(p).name.clone()
+    if name == "TargetJoint2D" {
+        if k.on(p, "auto_configure_target") { return .None }
+        let t = k.vector(p, "target")
+        return .Some(math.DVec3 { x: t.x, y: t.y, z })
+    }
+    if name == "RelativeJoint2D" || k.on(p, "auto_configure_connected_anchor") { return .None }
+    let c = k.vector(p, "connected_anchor")
+    let other = k.object(p, "connected_body")
+    if other == 0 || !a.doc.scene.has(other) { return .Some(math.DVec3 { x: c.x, y: c.y, z }) }
+    let q = a.doc.scene.matrix(other).transform_point3(math.DVec3 { x: c.x, y: c.y, z: 0.0 })
+    .Some(math.DVec3 { z, ..q })
+}
+
+/// The dots of the active object.
+fn App.dots(a: App, f: Frame) -> Vec<Dot> {
+    let out: Vec<Dot> = []
+    let id = a.doc.active()
+    if id == 0 || !a.doc.scene.has(id) || !a.doc.scene.is_on(id) || a.is_hidden(id) { return out }
+    let o = a.doc.scene.copy_of(id)
+    let m = a.doc.scene.matrix(id)
+    let b = frame_of(m)
+    let k = a.kinds
+    let green = gui.fade(a.prefs.color("Colors", "collider"), 1.0)
+    let grain = f.grain(b.at.to_f32()).to_f64()
+    for i in 0..o.parts.len() {
+        let p = o.parts[i].clone()
+        if p.kind == 0 || !p.on { continue }
+        let name = k.of(p).name.clone()
+        if name == "Light2D" && k.picked(p, "light_type") == "Spot" {
+            let yellow = lamp_color()
+            let (inner, outer) = (std.f64.max(k.number(p, "inner_radius"), grain * 18.0), std.f64.max(k.number(p, "outer_radius"), grain * 30.0))
+            let (narrow, wide) = (k.number(p, "inner_spot_angle"), k.number(p, "outer_spot_angle"))
+            for angle in [0.0f64, 90.0, -90.0] { if std.f64.abs(angle) * 2.0 < wide - 10.0 || angle == 0.0 { let way = beam_way(b, angle); out.push(Dot { part: i, pull: .Outer, at: b.at.add(way.scale(outer)), along: way, color: yellow }) } }
+            let way = beam_way(b, 0.0)
+            out.push(Dot { part: i, pull: .Inner, at: b.at.add(way.scale(inner)), along: way, color: yellow })
+            for side in [0.5f64, -0.5] {
+                out.push(Dot { part: i, pull: .OuterAngle, at: b.at.add(beam_way(b, wide * side).scale(outer)), square: true, color: yellow })
+                out.push(Dot { part: i, pull: .InnerAngle, at: b.at.add(beam_way(b, narrow * side).scale(outer * 0.6)), square: true, color: gui.fade(yellow, 0.7) })
+            }
+        }
+        if name.ends_with("Joint2D") {
+            if name != "RelativeJoint2D" { let p = k.vector(p, "anchor"); out.push(Dot { part: i, pull: .Anchor, at: m.transform_point3(math.DVec3 { x: p.x, y: p.y, z: 0.0 }), color: blue() }) }
+            if a.other_end(p, b.at.z) is .Some(q) { out.push(Dot { part: i, pull: .Other, at: q, square: true, color: blue() }) }
+        }
+        if a.editing.id != id || a.editing.kind != p.kind || a.editing.n != rank_of(o, i) { continue }
+        let key = corners_of(name)
+        if !key.is_empty() {
+            let color = if name.ends_with("Collider2D") { green } else { lamp_color() }
+            let list = a.corners(p, m)
+            for n in 0..list.len() { out.push(Dot { part: i, pull: .Corner(n), at: list[n], square: true, color }) }
+            continue
+        }
+        let middle = k.vector(p, if name.ends_with("2D") { "offset" } else { "center" })
+        let c = m.transform_point3(math.DVec3 { x: middle.x, y: middle.y, z: middle.z })
+        match name {
+            "BoxCollider2D" | "CapsuleCollider2D" | "BoxCollider" => {
+                let size = k.vector(p, "size")
+                for n in 0..if name.ends_with("2D") { 2u64 } else { 3u64 } { for end in [1.0f64, -1.0] { let way = b.axes[n].scale(end); out.push(Dot { part: i, pull: .Side(n, end > 0.0), at: c.add(way.scale(of(size, n) * b.sizes[n] * 0.5)), along: way, square: true, color: green }) } }
+            }
+            "CircleCollider2D" | "SphereCollider" => {
+                let flat = name.ends_with("2D")
+                let r = k.number(p, "radius") * std.f64.max(b.sizes[0], std.f64.max(b.sizes[1], if flat { 0.0 } else { b.sizes[2] }))
+                for n in 0..if flat { 2u64 } else { 3u64 } { for end in [1.0f64, -1.0] { let way = b.axes[n].scale(end); out.push(Dot { part: i, pull: .Radius, at: c.add(way.scale(r)), along: way, square: true, color: green }) } }
+            }
+            "CapsuleCollider" => {
+                let way = capsule_way(k, p)
+                let r = k.number(p, "radius") * std.f64.max(b.sizes[(way + 1) % 3], b.sizes[(way + 2) % 3])
+                for end in [1.0f64, -1.0] {
+                    out.push(Dot { part: i, pull: .Side(way, end > 0.0), at: c.add(b.axes[way].scale(end * std.f64.max(k.number(p, "height") * b.sizes[way] * 0.5, r))), along: b.axes[way].scale(end), square: true, color: green })
+                    for n in [(way + 1) % 3, (way + 2) % 3] { out.push(Dot { part: i, pull: .Radius, at: c.add(b.axes[n].scale(end * r)), along: b.axes[n].scale(end), square: true, color: green }) }
+                }
+            }
+            _ => {}
+        }
+    }
+    out
+}
+priv fn capsule_way(k: scene.Kinds, p: scene.Part) -> u64 { match k.picked(p, "direction") { "X-Axis" => 0, "Z-Axis" => 2, _ => 1 } }
+
+/// The corners of a shape as places of the scene.
+fn App.corners(a: App, p: scene.Part, m: math.DMat4) -> Vec<math.DVec3> {
+    let name = a.kinds.of(p).name.clone()
+    let off = if name.ends_with("Collider2D") { a.kinds.vector(p, "offset") } else { scene.Four {} }
+    [m.transform_point3(math.DVec3 { x: q.x + off.x, y: q.y + off.y, z: 0.0 }) for q in a.kinds.points(p, corners_of(name))]
+}
+
+/// The dot that the mouse is on. Near a side of a shape that is being edited, a new corner can be made.
+fn App.dot_at(a: App, f: Frame, x: f32, y: f32) -> Option<Dot> {
+    let best: f32 = 9.0
+    let out: Option<Dot> = .None
+    for d in a.dots(f) { if f.point(d.at.to_f32()) is .Some(p) { let far = std.f32.sqrt((p.0 - x) * (p.0 - x) + (p.1 - y) * (p.1 - y)); if far < best { best = far; out = .Some(d) } } }
+    if out.is_some() || a.editing.id == 0 { return out }
+    let o = a.doc.scene.copy_of(a.editing.id)
+    let .Some(i) = nth_part(o, a.editing.kind, a.editing.n) else { return out }
+    let name = a.kinds.of(o.parts[i]).name.clone()
+    if corners_of(name).is_empty() { return out }
+    let list = a.corners(o.parts[i], a.doc.scene.matrix(a.editing.id))
+    for n in 0..list.len() {
+        if n + 1 == list.len() && name == "EdgeCollider2D" { break }
+        let to = list[(n + 1) % list.len()]
+        if f.point(list[n].to_f32()) is .Some(p) { if f.point(to.to_f32()) is .Some(q) {
+            let (far, t) = to_segment(x, y, p, q)
+            if far < best { best = far; out = .Some(Dot { part: i, pull: .New(n + 1), at: list[n].lerp(to, t.to_f64()), square: true, color: if name.ends_with("Collider2D") { a.prefs.color("Colors", "collider") } else { lamp_color() } }) }
+        } }
+    }
+    out
+}
+
+fn App.draw_dots(a: App, f: Frame, over: Option<Dot>, remove: bool, mut help: render.Helpers) {
+    let list = a.dots(f)
+    if over is .Some(d) { if d.pull is .New(_) { list.push(d) } }
+    for d in list {
+        let on = if over is .Some(x) { x.part == d.part && x.pull == d.pull && x.at.distance(d.at) < 0.000001 } else { false }
+        let size = f.grain(d.at.to_f32()) * if d.square { 7.0 } else { 9.0 }
+        let bad = remove && on && d.pull is .Corner(_)
+        let color = if bad { gfx.Color { r: 0.95, g: 0.25, b: 0.2, a: 1.0 } } else if on { a.prefs.color("Colors", "selected_axis") } else { d.color }
+        help.handles.push(render.Solid { shape: a.stage.shape(if d.square { "Cube" } else { "Sphere" }), matrix: math.Mat4.from_scale_rotation_translation(math.Vec3 { x: size, y: size, z: size }, f.eye.turn, d.at.to_f32()), color })
+    }
+}
+
+/// Where the mouse points to on the plane of a dot.
+priv fn on_plane(f: Frame, d: Dot, x: f32, y: f32) -> Option<math.DVec3> {
+    let (from, way) = f.ray(x, y)
+    if meet_plane(from, way, d.at.to_f32(), math.Vec3.Z) is .Some(p) { .Some(math.DVec3.from_f32(p)) } else { .None }
+}
+/// A dot with a way goes along it, and the place says how far.
+priv fn pulled_to(f: Frame, d: Dot, x: f32, y: f32) -> Option<math.DVec3> {
+    if d.along == ZERO { return on_plane(f, d, x, y) }
+    let (from, way) = f.ray(x, y)
+    .Some(d.at.add(d.along.scale(nearest_on_line(d.at.to_f32(), d.along.to_f32(), from, way).to_f64())))
+}
+
+/// A dot is pressed. With Ctrl, a corner goes away.
+fn App.press_dot(mut a: App, n: u64, f: Frame, d: Dot, x: f32, y: f32, remove: bool) {
+    let id = a.doc.active()
+    let o = a.doc.scene.copy_of(id)
+    let old = o.parts[d.part].clone()
+    let name = a.kinds.of(old).name.clone()
+    let key = corners_of(name)
+    let dot = d
+    if d.pull is .Corner(i) {
+        if remove {
+            let list = a.kinds.points(old, key)
+            if list.len() <= if name == "EdgeCollider2D" { 2 } else { 3 } { a.tell(.Message, "A shape needs at least ${if name == "EdgeCollider2D" { "two points" } else { "three corners" }}.") } else { let _ = list.try_remove(i); a.set_corners(id, d.part, key, list) }
+            a.views[n].pull = Pulling {}
+            return
+        }
+    }
+    if d.pull is .New(i) {
+        let list = a.kinds.points(old, key)
+        let list2: Vec<math.DVec2> = []
+        for j in 0..list.len() + 1 { if j == i { list2.push(a.in_shape(id, old, d.at)) }; if j < list.len() { list2.push(list[j]) } }
+        a.set_corners(id, d.part, key, list2)
+        dot.pull = .Corner(i)
+    }
+    a.views[n].dot = .Some(dot)
+    a.views[n].pull = Pulling { dot, old: a.doc.scene.copy_of(id).parts[d.part].clone(), from: pulled_to(f, dot, x, y) ?? dot.at }
+}
+/// A place of the scene as a corner of a shape: seen from the object and its offset.
+priv fn App.in_shape(a: App, id: u64, p: scene.Part, at: math.DVec3) -> math.DVec2 {
+    let q = (a.doc.scene.matrix(id).try_inverse() ?? math.DMat4.IDENTITY).transform_point3(at)
+    let off = if a.kinds.of(p).name.ends_with("Collider2D") { a.kinds.vector(p, "offset") } else { scene.Four {} }
+    math.DVec2 { x: scene.tidy(q.x - off.x), y: scene.tidy(q.y - off.y) }
+}
+priv fn App.set_corners(mut a: App, id: u64, part: u64, key: str, list: Vec<math.DVec2>) {
+    let p = a.doc.scene.copy_of(id).parts[part].clone()
+    a.kinds.set(mut p, key, .List([.Vector(scene.Four { x: q.x, y: q.y }) for q in list]))
+    a.doc.scene.change(id) { mut o => o.parts[part] = p.clone() }
+    a.acting(if key == "points" { "Edit Collider" } else { "Edit Shape" })
+}
+
+priv fn size_in(x: f64, step: f64) -> f64 { scene.tidy(std.f64.max(in_steps(x, step), 0.0)) }
+
+/// Changes what the pressed dot stands for, from how it was when the button went down. `step` rounds it.
+/// With `both`, the other side goes the other way, so that the middle stays.
+fn App.pull_dot(mut a: App, n: u64, f: Frame, x: f32, y: f32, step: f64, both: bool) {
+    let (d, old, from) = (a.views[n].pull.dot, a.views[n].pull.old.clone(), a.views[n].pull.from)
+    let id = a.doc.active()
+    let .Some(to) = pulled_to(f, d, x, y) else { return }
+    if id == 0 || d.part >= a.doc.scene.copy_of(id).parts.len() { return }
+    let m = a.doc.scene.matrix(id)
+    let b = frame_of(m)
+    let by = to.sub(from).dot(d.along)
+    let p = old.clone()
+    let name = a.kinds.of(p).name.clone()
+    let title = "Edit Collider"
+    match d.pull {
+        .Side(i, plus) => {
+            let scale = std.f64.max(b.sizes[i], 0.000001)
+            let middle = if name.ends_with("2D") { "offset" } else { "center" }
+            let c = a.kinds.vector(p, middle)
+            let had = if name == "CapsuleCollider" { a.kinds.number(p, "height") } else { of(a.kinds.vector(p, "size"), i) }
+            let size = size_in(had + by / scale * if both { 2.0 } else { 1.0 }, step)
+            if name == "CapsuleCollider" { a.kinds.set(mut p, "height", .Number(size)) } else { a.kinds.set(mut p, "size", .Vector(with(a.kinds.vector(old, "size"), i, size))) }
+            if !both { a.kinds.set(mut p, middle, .Vector(with(c, i, scene.tidy(of(c, i) + (size - had) * if plus { 0.5 } else { -0.5 })))) }
+        }
+        .Radius => {
+            let way = if name == "CapsuleCollider" { capsule_way(a.kinds, p) } else { 3 }
+            let most = 0.000001f64
+            for i in 0..if name.ends_with("2D") { 2u64 } else { 3u64 } { if i != way { most = std.f64.max(most, b.sizes[i]) } }
+            a.kinds.set(mut p, "radius", .Number(size_in(a.kinds.number(old, "radius") + by / most, step)))
+        }
+        .Inner => { title = "Change Light"; a.kinds.set(mut p, "inner_radius", .Number(std.f64.min(size_in(a.kinds.number(old, "inner_radius") + by, step), a.kinds.number(old, "outer_radius")))) }
+        .Outer => { title = "Change Light"; let r = size_in(a.kinds.number(old, "outer_radius") + by, step); a.kinds.set(mut p, "outer_radius", .Number(r)); a.kinds.set(mut p, "inner_radius", .Number(std.f64.min(a.kinds.number(old, "inner_radius"), r))) }
+        .InnerAngle | .OuterAngle => {
+            title = "Change Light"
+            let way = to.sub(b.at)
+            let angle = std.f64.abs(std.f64.atan2(way.dot(b.axes[0]), way.dot(b.axes[1]))) * 2.0 / 0.017_453_292_519_943_295
+            let angle = std.f64.clamp(std.f64.round(in_steps(angle, if step > 0.0 { a.tools.turn_by } else { 0.0 }) * 10.0) / 10.0, 0.0, 360.0)
+            if d.pull == .InnerAngle { a.kinds.set(mut p, "inner_spot_angle", .Number(std.f64.min(angle, a.kinds.number(old, "outer_spot_angle")))) } else { a.kinds.set(mut p, "outer_spot_angle", .Number(angle)); a.kinds.set(mut p, "inner_spot_angle", .Number(std.f64.min(angle, a.kinds.number(old, "inner_spot_angle")))) }
+        }
+        .Anchor => { title = "Move Anchor"; let q = (m.try_inverse() ?? math.DMat4.IDENTITY).transform_point3(d.at.add(to.sub(from))); a.kinds.set(mut p, "anchor", .Vector(scene.Four { x: scene.tidy(in_steps(q.x, step)), y: scene.tidy(in_steps(q.y, step)) })) }
+        .Other => {
+            title = "Move Anchor"
+            let q = d.at.add(to.sub(from))
+            let other = if name == "TargetJoint2D" { 0 } else { a.kinds.object(p, "connected_body") }
+            if other != 0 && a.doc.scene.has(other) { q = (a.doc.scene.matrix(other).try_inverse() ?? math.DMat4.IDENTITY).transform_point3(q) }
+            a.kinds.set(mut p, if name == "TargetJoint2D" { "target" } else { "connected_anchor" }, .Vector(scene.Four { x: scene.tidy(in_steps(q.x, step)), y: scene.tidy(in_steps(q.y, step)) }))
+        }
+        .Corner(i) => {
+            let list = a.kinds.points(old, corners_of(name))
+            if i >= list.len() { return }
+            let q = a.in_shape(id, old, d.at.add(to.sub(from)))
+            list[i] = math.DVec2 { x: scene.tidy(in_steps(q.x, step)), y: scene.tidy(in_steps(q.y, step)) }
+            a.set_corners(id, d.part, corners_of(name), list)
+            a.ui.again = true
+            return
+        }
+        .New(_) | .Nothing => return
+    }
+    a.doc.scene.change(id) { mut o => o.parts[d.part] = p.clone() }
+    a.acting(title)
+    a.ui.again = true
+}

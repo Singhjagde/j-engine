@@ -84,7 +84,7 @@ priv fn App.order_scene(mut a: App, path: str) needs { Desk } fails { Trouble } 
     if !problem.is_empty() { fail no(problem) }
     a.stop_playing()
     a.leave_prefabs()
-    a.set_doc(blank(a.kinds))
+    a.set_doc(blank(a.kinds, is_flat(a.work.project)))
     a.doc.path = p
     if !a.save_scene() { fail no(a.last_words()) }
 }

@@ -10,7 +10,7 @@ The editor. Each part uses only those below it.
 
 - `apps/desktop/` and `apps/web/` with `host/page/`: the hosts. They open the window or the page, pass on input, and read and write files.
 - `editor/`: everything that people and programs use. `app.blood` holds the state, `window.blood` the window and its menus, `hub.blood` the list of projects, `acts.blood` every command with its shortcut, `commands.blood` what they do, and `book.blood` every setting. `doc.blood` is the open scene with its undo, `prefabs.blood` the prefabs. The windows are `tree.blood` (Hierarchy), `sceneview.blood`, `gameview.blood`, `inspector.blood`, `files.blood` (Project) and `consolewin.blood`. `scripts.blood` lets Blood compile the scripts of a project, `play.blood` runs the game, and `profiler.blood` shows what it costs. `robot.blood` uses the editor from written steps, and `orders.blood` holds the steps that change scenes by words.
-- `play/`: runs a scene as a game, and `physics/` moves its bodies. `source.blood` reads scripts, `scripts.blood` calls them, and `ask.blood` holds all that they can do. A game with scripts is a program of its own, and `talk.blood` is what it and the editor tell each other. `show/` turns a scene into what the renderer draws.
+- `play/`: runs a scene as a game; `physics/` moves its bodies and `physics2d/` those of 2D games, which `bodies2d.blood` makes from the scene. `source.blood` reads scripts, `scripts.blood` calls them, and `ask.blood` and `ask2d.blood` hold all that they can do. A game with scripts is a program of its own, and `talk.blood` is what it and the editor tell each other. `show/` turns a scene into what the renderer draws.
 - `render/`: the 3D renderer: materials, lights, shadows, the grid and the handles.
 - `scene/`: objects, components, prefabs, undo, and the files they are kept in. `table.blood` lists every component with its fields.
 - `gui/`: our own toolkit. Each frame describes the whole window again; `layout.blood` works out the places, `widgets.blood` and `menu.blood` hold the buttons, lists, menus and dialogs, `font.blood` draws the letters.
@@ -48,7 +48,7 @@ node tools/tool_test.mjs bin/bengine.exe
 
 - Stop every running `bengine` and J Engine first, because Windows locks the files.
 - `pictures_test` compares the editor with `tests/pictures`. When the look changes on purpose, run it with `--make`, look at every new picture, and commit them.
-- `scripts_test` plays the small game in `tests/scripts` and compiles every example of `docs/SCRIPTING.md`. After a change in `play/ask.blood`, run `node tools/guide.mjs`, which writes the list of functions in that guide.
+- `scripts_test` plays the small game in `tests/scripts` and compiles every example of `docs/SCRIPTING.md`. After a change in `play/ask.blood` or `play/ask2d.blood`, run `node tools/guide.mjs`, which writes the list of functions in that guide.
 - `page_test --window` also checks the locked mouse and the full screen, which a hidden browser refuses. `--software` draws without a graphics card.
 - After a change in `gfx/vulkan/`, run `tools/vulkan_check.sh blood test gfx/vulkan --show-output`. It needs Vulkan's validation layers and must stay quiet.
 - After a change to a shader (`assets/shaders/*.wgsl`), run `tools/shaders.sh`. `tools/install_naga.sh` fetches what it needs.
@@ -73,7 +73,7 @@ Then try it for real. For the web games, make a game in a temporary folder and r
 - Names of pop-ups count only inside the area where `ui.key` was called, so ask for the key once and keep it.
 - People undo everything they do in a scene. `App.acting` names the step; `App.frame` ends it when no mouse button is down.
 - A new component or field is a line in `scene/table.blood`, the code that uses it, and a test. Without the code it stays gray, with its stage.
-- Something new that scripts can do is a function in `play/ask.blood` with a comment for people who make games, and a test in `play/script_tests.blood`. The program of a game is compiled from the code in `jengine.pack`, so build the editor again before trying it.
+- Something new that scripts can do is a function in `play/ask.blood` or `play/ask2d.blood` with a comment for people who make games, and a test in `play/script_tests.blood`. The program of a game is compiled from the code in `jengine.pack`, so build the editor again before trying it.
 - Both ends of `play/talk.blood` read and write the same things in the same order. What a game gets or tells more needs a line on both sides.
 - A step of a game must be deterministic. The browser and `sim` must give the same numbers, so the engine uses no clock, and random numbers come only from `World.random`.
 - A new scene key needs three things: its entry in `engine/fields.blood` (which feeds `describe scene` and the unknown-key check), its reading code in `engine/scene.blood`, and a test.

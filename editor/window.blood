@@ -35,7 +35,7 @@ pub fn App.open_project(mut a: App, path: str) needs { Desk } {
     a.work = Work { path: p.clone(), name: project_name(project, p), project: move project, recent: [r.clone() for r in state.recent if Desk.exists(join(p, r))], files: move files }
     a.tools = state.tools
     for n in 0..a.views.len() {
-        let l = if n < state.looks.len() { state.looks[n] } else { SavedLook {} }
+        let l = if n < state.looks.len() { state.looks[n] } else { first_look(a.work.project) }
         let at = Look { pivot: math.DVec3 { x: l.x, y: l.y, z: l.z }, yaw: l.yaw, pitch: l.pitch, size: std.f64.clamp(l.size, 0.001, 100000.0) }
         a.views[n].now = at
         a.views[n].goal = at

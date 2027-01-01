@@ -155,7 +155,7 @@ test "tiles bump where their pictures are" {
     outlines.insert("box", [p2(-0.5, -0.5), p2(0.5, -0.5), p2(0.5, 0.5), p2(-0.5, 0.5)])
     outlines.insert("slope", [p2(-0.5, -0.5), p2(0.5, -0.5), p2(-0.5, 0.5)])
     let all = scene.tile_outlines(laid, looks, scene.Lattice {}, scene.Four { x: 0.5, y: 0.5, z: 0.0, w: 0.0 }, outlines)
-    // Three boxes side by side are one shape, and the slope is another.
-    assert all.len() == 2
-    assert all.any({ o => o.len() == 3 && o.any({ q => q.distance(p2(3.0, 1.0)) < 0.001 }) }) && all.any({ o => o.len() == 4 && o.any({ q => q.distance(p2(3.0, 1.0)) < 0.001 }) })
+    // Three boxes side by side and the slope behind them are one shape.
+    assert all.len() == 1 && all[0].len() == 4
+    assert all[0].any({ q => q.distance(p2(3.0, 1.0)) < 0.001 }) && all[0].any({ q => q.distance(p2(4.0, 0.0)) < 0.001 })
 }

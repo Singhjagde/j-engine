@@ -1,0 +1,453 @@
+/// What bodies on a plane do, compared with what paper and pencil say.
+namespace physics2d
+
+priv const STEP: f64 = 0.02
+
+priv fn close(what: str, a: f64, b: f64, by: f64) needs { std.test.Asserts } { if !(std.f64.abs(a - b) <= by) { std.test.fail_msg("${what}: ${a} is not about ${b}") } }
+priv fn free(x: f64, y: f64) -> (Body, math.DVec2) { (Body { moves: .Freely, spin_drag: 0.0 }, v(x, y)) }
+
+/// A body with one shape.
+priv fn World.put_in(mut w: World, body: Body, x: f64, y: f64, cores: Vec<Core>, shape: Shape) -> u64 {
+    let b = w.add(body, v(x, y))
+    let _ = w.give(b, Shape { pieces: [], ..shape.clone() }, cores)
+    w.settle(b)
+    b
+}
+priv fn World.block(mut w: World, x: f64, y: f64, wide: f64, high: f64) -> u64 { w.put_in(Body { moves: .Freely }, x, y, [Core.box(v(0.0, 0.0), v(wide, high), 0.0, 0.0)], Shape {}) }
+priv fn World.ball(mut w: World, x: f64, y: f64, r: f64, rough: Rough) -> u64 { w.put_in(Body { moves: .Freely }, x, y, [Core.circle(v(0.0, 0.0), r)], Shape { rough }) }
+priv fn World.floor(mut w: World, rough: Rough) -> u64 { w.put_in(Body {}, 0.0, -0.5, [Core.box(v(0.0, 0.0), v(200.0, 1.0), 0.0, 0.0)], Shape { rough }) }
+priv fn World.pass(mut w: World, seconds: f64) { for _ in 0..std.f64.round(seconds / STEP).to_u64() { w.step(STEP) } }
+
+test "turns and angles agree with each other" {
+    for i in -40i32..41 {
+        let a = i.to_f64() * 0.37
+        let t = Turn.of(a)
+        close("length", t.c * t.c + t.s * t.s, 1.0, 1.0e-14)
+        let back = angle_of(t.s, t.c)
+        let off = (a - back) / 6.283_185_307_179_586
+        close("angle", off, std.f64.round(off), 1.0e-12)
+    }
+    let q = Turn.of(1.570_796_326_794_896_6)
+    close("quarter", q.c, 0.0, 1.0e-15)
+    close("quarter", q.s, 1.0, 1.0e-15)
+}
+
+test "a falling body goes as far as it should" {
+    let w = World.new()
+    let b = w.ball(0.0, 100.0, 0.5, Rough {})
+    w.pass(2.0)
+    close("height", w.place(b).0.y, 100.0 - 0.5 * 9.81 * 4.0, 0.15)
+    close("speed", w.bodies[b].speed.y, -19.62, 1.0e-6)
+}
+
+test "outlines are cut into convex pieces that cover the same area" {
+    // A comb, a star, and a frame with two holes.
+    let comb: Vec<math.DVec2> = [v(0.0, 0.0), v(7.0, 0.0), v(7.0, 3.0), v(6.0, 3.0), v(6.0, 1.0), v(4.0, 1.0), v(4.0, 3.0), v(3.0, 3.0), v(3.0, 1.0), v(1.0, 1.0), v(1.0, 3.0), v(0.0, 3.0)]
+    let star: Vec<math.DVec2> = []
+    for i in 0..10 { let t = Turn.of(i.to_f64() * 0.628_318_530_717_958_6); star.push(v(t.c, t.s).scale(if i % 2 == 0 { 2.0 } else { 0.8 })) }
+    let frame: Vec<math.DVec2> = [v(0.0, 0.0), v(10.0, 0.0), v(10.0, 4.0), v(0.0, 4.0)]
+    let hole: Vec<math.DVec2> = [v(1.0, 1.0), v(1.0, 3.0), v(4.0, 3.0), v(4.0, 1.0)]
+    let other: Vec<math.DVec2> = [v(6.0, 1.0), v(7.0, 3.0), v(9.0, 2.0)]
+    let cases: Vec<(str, Vec<Vec<math.DVec2>>, f64)> = [("comb", [comb.clone()], area_of(comb)), ("star", [star.clone()], area_of(star)), ("frame", [frame.clone(), hole.clone(), other.clone()], area_of(frame) + area_of(hole) + area_of(other))]
+    for (name, outlines, area) in cases {
+        let all = solids_of(outlines, 0.0)
+        let sum: f64 = 0.0
+        for c in all {
+            sum += area_of(c.points)
+            for i in 0..c.points.len() { let (a, b, d) = (c.points[i], c.points[(i + 1) % c.points.len()], c.points[(i + 2) % c.points.len()]); std.test.assert_msg(cross(b.sub(a), d.sub(b)) > 0.0, name) }
+        }
+        close(name, sum, area, 1.0e-9)
+        std.test.assert_msg(all.len() <= 10, "${name}: ${all.len()} pieces")
+        // Only what lies on the outline is open.
+        let open: f64 = 0.0
+        for c in all { for i in 0..c.points.len() { if c.open[i] { open += c.points[i].distance(c.points[(i + 1) % c.points.len()]) } } }
+        let around: f64 = 0.0
+        for o in outlines { for i in 0..o.len() { around += o[i].distance(o[(i + 1) % o.len()]) } }
+        close("${name}, outline", open, around, 1.0e-9)
+    }
+    // The way around does not matter for a single one.
+    comb.reverse()
+    let sum: f64 = 0.0
+    for c in solids_of([comb], 0.0) { sum += area_of(c.points) }
+    close("turned around", sum, 13.0, 1.0e-9)
+    assert solids_of([[v(0.0, 0.0), v(1.0, 0.0)]], 0.0).len() == 0
+}
+
+test "the bulk of shapes is right" {
+    let b = Core.box(v(2.0, 1.0), v(3.0, 2.0), 0.0, 0.0).bulk()
+    close("area", b.area, 6.0, 1.0e-12)
+    close("middle", b.middle.x, 2.0, 1.0e-12)
+    close("turning", b.turning, 6.0 * (9.0 + 4.0) / 12.0, 1.0e-12)
+    let c = Core.circle(v(0.0, 3.0), 2.0).bulk()
+    close("circle", c.turning, c.area * 2.0, 1.0e-12)
+    // A rod that is nearly a circle, and a long one against many thin slices.
+    close("short rod", Core.rod(v(0.0, 0.0), v(0.000_01, 0.0), 2.0).bulk().turning, c.turning, 0.001)
+    let rod = Core.rod(v(-1.0, 0.0), v(1.0, 0.0), 0.5).bulk()
+    let p = Core.polygon(Core.rod(v(-1.0, 0.0), v(1.0, 0.0), 0.5).outline(), 0.0).bulk()
+    close("rod", rod.turning, p.turning, 0.05)
+    close("rod area", rod.area, p.area, 0.02)
+}
+
+test "boxes come to rest on each other and fall asleep" {
+    let w = World.new()
+    let _ = w.floor(Rough {})
+    let all = [w.block(0.0, 0.5 + i.to_f64() * 1.01, 1.0, 1.0) for i in 0..10]
+    w.pass(6.0)
+    for i in 0..10 {
+        let (at, angle) = w.place(all[i])
+        close("height of ${i}", at.y, 0.5 + i.to_f64(), 0.04)
+        close("place of ${i}", at.x, 0.0, 0.01)
+        close("angle of ${i}", angle, 0.0, 0.01)
+        std.test.assert_msg(w.bodies[all[i]].asleep, "box ${i} is awake")
+    }
+    // A hit wakes them all.
+    w.hit(all[9], v(3.0, 0.0), w.bodies[all[9]].at)
+    w.step(STEP)
+    assert !w.bodies[all[0]].asleep
+}
+
+test "a pyramid of boxes stands" {
+    let w = World.new()
+    let _ = w.floor(Rough {})
+    let all: Vec<(u64, f64, f64)> = []
+    for row in 0..8 { for i in 0..8 - row { let (x, y) = ((i.to_f64() - (7 - row).to_f64() * 0.5) * 1.1, 0.5 + row.to_f64()); all.push((w.block(x, y, 1.0, 1.0), x, y)) } }
+    w.pass(4.0)
+    for (b, x, y) in all { close("x", w.place(b).0.x, x, 0.05); close("y", w.place(b).0.y, y, 0.05) }
+}
+
+test "bouncing gives back as much height as it should" {
+    for (bounce, back) in [(1.0f64, 4.5f64), (0.5, 4.5 * 0.25), (0.0, 0.0)] {
+        let w = World.new()
+        let _ = w.floor(Rough {})
+        let b = w.ball(0.0, 5.0, 0.5, Rough { bounce })
+        let (high, met) = (0.0f64, false)
+        for _ in 0..120 { w.step(STEP); if w.bodies[b].speed.y > 0.0 { met = true }; if met { high = std.f64.max(high, w.place(b).0.y - 0.5) } }
+        close("bounce ${bounce}", high, back, 0.25)
+    }
+}
+
+test "a box slides down a slope only when it is smooth enough" {
+    // tan 20 degrees is 0.364.
+    for (rub, slides) in [(0.3f64, true), (0.45, false)] {
+        let w = World.new()
+        let _ = w.put_in(Body { angle: 20.0 * 0.017_453_292_519_943_295 }, 0.0, 0.0, [Core.box(v(0.0, 0.0), v(60.0, 1.0), 0.0, 0.0)], Shape { rough: Rough { rub } })
+        let t = Turn.of(20.0 * 0.017_453_292_519_943_295)
+        let at = t.mul(v(10.0, 1.0))
+        let b = w.put_in(Body { moves: .Freely, angle: 20.0 * 0.017_453_292_519_943_295 }, at.x, at.y, [Core.box(v(0.0, 0.0), v(1.0, 1.0), 0.0, 0.0)], Shape { rough: Rough { rub } })
+        w.pass(2.0)
+        let went = t.back(w.place(b).0).x - 10.0
+        // With friction 0.3 it goes g (sin - 0.3 cos) t² / 2.
+        if slides { close("slides", went, -0.5 * 9.81 * (t.s - 0.3 * t.c) * 4.0, 0.08) } else { close("stays", went, 0.0, 0.01) }
+    }
+}
+
+test "a ball rolls down a slope without sliding" {
+    let w = World.new()
+    let a = 20.0 * 0.017_453_292_519_943_295
+    let _ = w.put_in(Body { angle: a }, 0.0, 0.0, [Core.box(v(0.0, 0.0), v(60.0, 1.0), 0.0, 0.0)], Shape { rough: Rough { rub: 1.0 } })
+    let t = Turn.of(a)
+    let at = t.mul(v(10.0, 1.0))
+    let b = w.put_in(Body { moves: .Freely, spin_drag: 0.0 }, at.x, at.y, [Core.circle(v(0.0, 0.0), 0.5)], Shape { rough: Rough { rub: 1.0 } })
+    w.pass(2.0)
+    close("way", t.back(w.place(b).0).x - 10.0, -9.81 * t.s * 4.0 / 3.0, 0.08)
+    close("spin", w.bodies[b].spin * 0.5, w.bodies[b].speed.length(), 0.02)
+}
+
+test "nothing catches on the seams between tiles" {
+    // A floor of single tiles as one outline, as a chain, and as one that was cut into pieces.
+    let chain = line_of([v(-20.0 + i.to_f64(), 0.0) for i in 0..41], false, 0.0)
+    let comb: Vec<math.DVec2> = [v(-20.0, -3.0), v(20.0, -3.0), v(20.0, 0.0), v(-20.0, 0.0)]
+    let hollow = solids_of([comb, [v(-15.0, -2.0), v(-15.0, -1.0), v(15.0, -1.0), v(15.0, -2.0)]], 0.0)
+    for (name, cores) in [("chain", chain), ("cut", hollow)] {
+        for round in [false, true] {
+            let w = World.new()
+            let _ = w.put_in(Body {}, 0.0, 0.0, cores, Shape { rough: Rough { rub: 0.0 } })
+            let b = if round { w.ball(-12.0, 0.5, 0.5, Rough { rub: 0.0 }) } else { w.put_in(Body { moves: .Freely }, -12.0, 0.5, [Core.box(v(0.0, 0.0), v(1.0, 1.0), 0.0, 0.0)], Shape { rough: Rough { rub: 0.0 } }) }
+            w.bodies[b].speed = v(8.0, 0.0)
+            let high = 0.0f64
+            for _ in 0..140 { w.step(STEP); high = std.f64.max(high, std.f64.abs(w.place(b).0.y - 0.5)) }
+            close("${name}, speed", w.bodies[b].speed.x, 8.0, 0.01)
+            close("${name}, height", high, 0.0, 0.02)
+        }
+    }
+}
+
+test "hollow corners push out the right way" {
+    // A ball in the corner of an L rests against both sides.
+    let w = World.new()
+    let _ = w.put_in(Body {}, 0.0, 0.0, solids_of([[v(0.0, 0.0), v(6.0, 0.0), v(6.0, 1.0), v(1.0, 1.0), v(1.0, 6.0), v(0.0, 6.0)]], 0.0), Shape {})
+    let b = w.ball(2.2, 3.0, 0.5, Rough {})
+    w.bodies[b].speed = v(-2.0, 0.0)
+    w.pass(4.0)
+    close("x", w.place(b).0.x, 1.5, 0.3)
+    close("y", w.place(b).0.y, 1.5, 0.02)
+}
+
+test "a fast ball does not fly through a thin wall" {
+    for quick in [false, true] {
+        let w = World.new()
+        w.pull = math.DVec2.ZERO
+        let _ = w.put_in(Body {}, 10.0, 0.0, [Core.box(v(0.0, 0.0), v(0.05, 10.0), 0.0, 0.0)], Shape {})
+        let b = w.ball(0.0, 0.0, 0.1, Rough {})
+        w.bodies[b].quick = quick
+        w.bodies[b].speed = v(400.0, 3.0)
+        w.pass(1.0)
+        std.test.assert_msg(w.place(b).0.x < 10.0, "it is at ${w.place(b).0.x}")
+    }
+}
+
+test "events tell when things start and stop to touch" {
+    let w = World.new()
+    let ground = w.floor(Rough {})
+    let zone = w.put_in(Body {}, 0.0, 3.0, [Core.box(v(0.0, 0.0), v(2.0, 1.0), 0.0, 0.0)], Shape { trigger: true })
+    let b = w.ball(0.0, 5.0, 0.25, Rough {})
+    let told: Vec<str> = []
+    for _ in 0..100 {
+        w.step(STEP)
+        for e in w.events { if e.what != .Stays { told.push(sign_of(e, w.shapes[e.one].body + w.shapes[e.two].body)) } }
+    }
+    assert told == ["+t${zone + b}", "-t${zone + b}", "+c${ground + b}"]
+    assert w.touches(b, 1)
+    assert !w.touches(b, 2)
+    // Layers that do not meet pass through each other.
+    w.meets[0] = 0xffff_fffe
+    w.wake(b)
+    w.pass(1.0)
+    assert w.place(b).0.y < -1.0
+}
+
+test "joints hold what they should" {
+    // A pendulum swings in 2 pi sqrt((l + I / l) / g).
+    let w = World.new()
+    let b = w.put_in(Body { moves: .Freely, spin_drag: 0.0 }, 0.3, -3.985, [Core.circle(v(0.0, 0.0), 0.1)], Shape {})
+    let _ = w.hold(Joint { b: .Some(b), on_a: v(0.0, 0.0), on_b: v(-0.3, 3.985) })
+    let (turns, before, first, last) = (0u64, 0.3f64, 0.0f64, 0.0f64)
+    for i in 1..1000 {
+        w.step(STEP)
+        let x = w.place(b).0.x
+        if before > 0.0 && x <= 0.0 { let t = i.to_f64() * STEP; if turns == 0 { first = t }; last = t; turns += 1 }
+        before = x
+        close("length", w.place(b).0.length(), v(0.3, 3.985).length(), 0.01)
+    }
+    close("swing", (last - first) / (turns - 1).to_f64(), 6.283_185_307 * std.f64.sqrt(v(0.3, 3.985).length() / 9.81), 0.04)
+
+    // A rope lets come nearer, a stick does not.
+    for slack in [true, false] {
+        let w = World.new()
+        let b = w.ball(0.0, 1.0, 0.2, Rough {})
+        let _ = w.hold(Joint { holds: .Rope, b: .Some(b), on_a: v(0.0, 2.0), long: 3.0, slack })
+        w.step(STEP)
+        if slack { close("rope, at first", w.place(b).0.y, 1.0, 0.01) }
+        w.pass(3.0)
+        close("rope", w.place(b).0.distance(v(0.0, 2.0)), 3.0, 0.02)
+    }
+
+    // A spring that carries a weight hangs lower by g / w².
+    let w = World.new()
+    let b = w.ball(0.0, -2.0, 0.2, Rough {})
+    let _ = w.hold(Joint { holds: .Rope, b: .Some(b), long: 2.0, beats: 1.0, damping: 0.5 })
+    w.pass(8.0)
+    close("spring", w.place(b).0.y, -2.0 - 9.81 / (6.283_185_307 * 6.283_185_307), 0.01)
+}
+
+test "motors, limits and lines" {
+    // A wheel turns with the speed of its motor.
+    let w = World.new()
+    let b = w.ball(0.0, 0.0, 0.5, Rough {})
+    let _ = w.hold(Joint { b: .Some(b), motor: true, motor_speed: 3.0, motor_force: 100.0 })
+    w.pass(1.0)
+    close("motor", w.bodies[b].spin, 3.0, 0.01)
+
+    // A door stops at its limit.
+    let w = World.new()
+    let b = w.block(1.0, 0.0, 2.0, 0.2)
+    let _ = w.hold(Joint { b: .Some(b), on_b: v(-1.0, 0.0), limits: true, low: -0.5, high: 0.5 })
+    w.pass(3.0)
+    close("limit", w.place(b).1, -0.5, 0.01)
+
+    // A drawer slides along a slope, and no further than it may.
+    let w = World.new()
+    let t = Turn.of(-0.4)
+    let b = w.block(0.0, 0.0, 1.0, 1.0)
+    let _ = w.hold(Joint { holds: .Line, steady: true, b: .Some(b), way: v(t.c, t.s), limits: true, low: 0.0, high: 2.0 })
+    w.pass(1.0)
+    let at = t.back(w.place(b).0)
+    close("across", at.y, 0.0, 0.005)
+    w.pass(3.0)
+    close("end", t.back(w.place(b).0).x, 2.0, 0.01)
+    close("angle", w.place(b).1, 0.0, 0.005)
+
+    // A lift with a motor that is strong enough.
+    let w = World.new()
+    let b = w.block(0.0, 0.0, 1.0, 1.0)
+    let _ = w.hold(Joint { holds: .Line, steady: true, b: .Some(b), way: v(0.0, 1.0), motor: true, motor_speed: 0.5, motor_force: 50.0 })
+    w.pass(2.0)
+    close("lift", w.place(b).0.y, 1.0, 0.03)
+
+    // The body of a car stands on the springs of its wheels.
+    let w = World.new()
+    let _ = w.floor(Rough { rub: 1.0 })
+    let car = w.block(0.0, 1.5, 3.0, 0.5)
+    for x in [-1.0f64, 1.0] { let wheel = w.ball(x, 0.5, 0.5, Rough { rub: 1.0 }); let _ = w.hold(Joint { holds: .Line, a: .Some(car), b: .Some(wheel), on_a: v(x, -1.0), way: v(0.0, 1.0), beats: 3.0, damping: 0.7, motor: true, motor_speed: -6.0, motor_force: 20.0 }) }
+    w.pass(3.0)
+    std.test.assert_msg(w.place(car).0.y > 1.2 && w.place(car).0.y < 1.5, "${w.place(car).0.y}")
+    close("drives", w.bodies[car].speed.x, 3.0, 0.1)
+}
+
+test "glue, brakes, targets and places beside others" {
+    let w = World.new()
+    let (a, b) = (w.block(0.0, 0.0, 1.0, 1.0), w.block(1.5, 0.0, 1.0, 1.0))
+    let _ = w.hold(Joint { on_b: v(-0.5, 0.0), on_a: v(-0.5, 0.0), b: .Some(a), steady: true })
+    let _ = w.hold(Joint { a: .Some(a), b: .Some(b), on_a: v(0.75, 0.0), on_b: v(-0.75, 0.0), steady: true })
+    w.pass(3.0)
+    close("glue", w.place(b).0.y, 0.0, 0.03)
+    close("glue, angle", w.place(b).1, 0.0, 0.02)
+
+    // Brakes of 2 newtons stop 1 kilogram that goes 4 meters in a second within 2 seconds.
+    let w = World.new()
+    w.pull = math.DVec2.ZERO
+    let b = w.ball(0.0, 0.0, 0.5, Rough {})
+    w.bodies[b].speed = v(4.0, 0.0)
+    w.bodies[b].spin = 5.0
+    let _ = w.hold(Joint { b: .Some(b), steady: true, creep: .Some(0.0), most: 2.0, most_turning: 1.0 })
+    w.pass(1.0)
+    close("brakes", w.bodies[b].speed.x, 2.0, 0.05)
+    w.pass(1.2)
+    close("stands", w.place(b).0.x, 4.0, 0.1)
+    close("turns no more", w.bodies[b].spin, 0.0, 0.01)
+
+    // Pulled to a target with a spring.
+    let w = World.new()
+    let b = w.ball(0.0, 0.0, 0.5, Rough {})
+    let _ = w.hold(Joint { b: .Some(b), on_a: v(3.0, 2.0), beats: 5.0, damping: 1.0, most: 10000.0 })
+    w.pass(2.0)
+    close("target", w.place(b).0.distance(v(3.0, 2.0)), 9.81 / (31.4159 * 31.4159), 0.01)
+
+    // Beside another body, a part of the way in each step.
+    let w = World.new()
+    w.pull = math.DVec2.ZERO
+    let b = w.block(0.0, 0.0, 1.0, 1.0)
+    let _ = w.hold(Joint { b: .Some(b), on_a: v(2.0, 0.0), steady: true, angle: 1.0, creep: .Some(0.3), most: 10000.0, most_turning: 10000.0 })
+    w.pass(0.5)
+    close("beside", w.place(b).0.x, 2.0, 0.01)
+    close("turned", w.place(b).1, 1.0, 0.01)
+}
+
+test "joints break when too much pulls them" {
+    for (force, breaks) in [(8.0f64, true), (12.0, false)] {
+        let w = World.new()
+        let b = w.ball(0.0, 0.0, 0.2, Rough {})
+        let _ = w.hold(Joint { b: .Some(b), breaks_at: force })
+        w.pass(1.0)
+        assert w.joints[0].broken == breaks
+    }
+}
+
+test "wind, water and magnets" {
+    let w = World.new()
+    w.pull = math.DVec2.ZERO
+    let _ = w.put_in(Body {}, 0.0, 0.0, [Core.box(v(0.0, 0.0), v(4.0, 4.0), 0.0, 0.0)], zone_of(Effect { kind: .Wind, strength: 2.0, angle: 1.570_796_326_794_896_6 }))
+    let b = w.ball(0.0, -1.0, 0.25, Rough {})
+    w.pass(1.0)
+    close("wind", w.bodies[b].speed.y, 2.0, 0.05)
+    close("wind, across", w.bodies[b].speed.x, 0.0, 1.0e-9)
+
+    // A box of half the weight of water floats with one half below.
+    let w = World.new()
+    let _ = w.put_in(Body {}, 0.0, -5.0, [Core.box(v(0.0, 0.0), v(20.0, 12.0), 0.0, 0.0)], zone_of(Effect { kind: .Water, density: 2.0, level: 5.0, drag: 3.0, spin_drag: 3.0 }))
+    let b = w.block(0.0, 1.0, 1.0, 1.0)
+    let c = w.ball(4.0, 1.0, 0.5, Rough {})
+    w.pass(8.0)
+    close("floats", w.place(b).0.y, 0.0, 0.02)
+    // This one weighs 1 kilogram at 0.785 square meters.
+    close("ball, how much is wet", below(w.pieces[w.shapes[w.bodies[c].shapes[0]].pieces[0]].now, 0.0).0, 0.5, 0.02)
+
+    let w = World.new()
+    w.pull = math.DVec2.ZERO
+    let _ = w.put_in(Body {}, 0.0, 0.0, [Core.circle(v(0.0, 0.0), 5.0)], zone_of(Effect { kind: .Magnet, strength: -4.0, weaker: 2 }))
+    let b = w.ball(2.0, 0.0, 0.1, Rough {})
+    w.step(STEP)
+    close("magnet", w.bodies[b].speed.x, -4.0 / 4.0 * STEP, 1.0e-4)
+}
+
+test "a platform lets through from below and holds from above" {
+    let w = World.new()
+    let _ = w.put_in(Body {}, 0.0, 2.0, [Core.box(v(0.0, 0.0), v(6.0, 0.2), 0.0, 0.0)], Shape { effect: Effect { kind: .Platform, angle: 1.570_796_326_794_896_6 } })
+    let _ = w.floor(Rough {})
+    let b = w.block(0.0, 0.5, 0.8, 1.0)
+    w.pass(0.1)
+    w.hit(b, v(0.0, 9.0), w.bodies[b].at)
+    let high = 0.0f64
+    for _ in 0..100 { w.step(STEP); high = std.f64.max(high, w.place(b).0.y) }
+    close("jumped", high, 0.5 + 81.0 / 19.62, 0.2)
+    w.pass(1.0)
+    close("stands on it", w.place(b).0.y, 2.6, 0.02)
+    assert w.bodies[b].asleep
+    // Turned around, it lets down.
+    w.shapes[0].effect.angle = -1.570_796_326_794_896_6
+    w.wake(b)
+    w.pass(1.5)
+    close("fell down", w.place(b).0.y, 0.5, 0.02)
+}
+
+test "a belt takes along what lies on it" {
+    for grip in [1.0f64, 0.05] {
+        let w = World.new()
+        let _ = w.put_in(Body {}, 0.0, -0.5, [Core.box(v(0.0, 0.0), v(60.0, 1.0), 0.0, 0.0)], Shape { effect: Effect { kind: .Belt, strength: 2.0, grip, rubs: false } })
+        let b = w.block(0.0, 0.5, 1.0, 1.0)
+        w.pass(0.1)
+        if grip < 1.0 { std.test.assert_msg(w.bodies[b].speed.x > 0.1 && w.bodies[b].speed.x < 1.0, "${w.bodies[b].speed.x}") }
+        w.pass(3.0)
+        close("belt", w.bodies[b].speed.x, 2.0, 0.05)
+    }
+}
+
+test "rays, sweeps and what is at a place" {
+    let w = World.new()
+    let a = w.put_in(Body {}, 5.0, 0.0, [Core.box(v(0.0, 0.0), v(2.0, 2.0), 0.0, 0.0)], Shape { id: 7 })
+    let b = w.put_in(Body {}, 9.0, 0.0, [Core.circle(v(0.0, 0.0), 1.0)], Shape { layer: 3, trigger: true })
+    let .Some(hit) = w.ray(v(0.0, 0.5), v(2.0, 0.0), 100.0, Sees {}) else { assert false; return }
+    assert hit.body == a
+    close("far", hit.far, 4.0, 1.0e-4)
+    close("normal", hit.normal.x, -1.0, 1.0e-6)
+    assert w.ray_all(v(0.0, 0.5), v(1.0, 0.0), 100.0, Sees {}).len() == 2
+    assert w.ray_all(v(0.0, 0.5), v(1.0, 0.0), 100.0, Sees { triggers: false }).len() == 1
+    assert w.ray(v(0.0, 0.5), v(1.0, 0.0), 3.9, Sees {}) is .None
+    assert w.ray(v(0.0, 1.5), v(1.0, 0.0), 100.0, Sees {}) is .None
+    let .Some(only) = w.ray(v(0.0, 0.0), v(1.0, 0.0), 100.0, Sees { layers: 8 }) else { assert false; return }
+    assert only.body == b
+    close("circle", only.far, 8.0, 1.0e-4)
+    // From inside it counts at once, unless nobody wants that.
+    assert (w.ray(v(5.0, 0.0), v(1.0, 0.0), 100.0, Sees {}) ?? Hit { shape: 9, body: 9, at: v(0.0, 0.0), normal: v(0.0, 0.0), far: 9.0 }).far == 0.0
+    assert (w.ray(v(5.0, 0.0), v(1.0, 0.0), 100.0, Sees { inside: false }) ?? Hit { shape: 9, body: 9, at: v(0.0, 0.0), normal: v(0.0, 0.0), far: 9.0 }).body == b
+    let .Some(box) = w.cast(Core.box(v(0.0, 1.4), v(1.0, 1.0), 0.0, 0.0), v(1.0, 0.0), 100.0, Sees {}) else { assert false; return }
+    close("box", box.far, 3.5, 1.0e-4)
+    assert w.at(Core.circle(v(4.1, 0.0), 0.2), Sees {}).len() == 1
+    assert w.at(Core.circle(v(7.0, 0.0), 1.1), Sees {}).len() == 2
+    assert w.at(Core.circle(v(0.0, 0.0), 1.0), Sees {}).len() == 0
+    close("between", w.between_bodies(a, b), 2.0, 1.0e-9)
+}
+
+test "the same start always leads to the same end" {
+    let (one, heights) = heap()
+    assert one == heap().0
+    // And nothing fell through the floor.
+    for y in heights { assert y > -0.51 }
+}
+
+/// A heap of boxes and balls that fell. Returns one number for where everything is.
+priv fn heap() -> (u64, Vec<f64>) {
+    let w = World.new()
+    let _ = w.floor(Rough {})
+    for i in 0..40 { let x = (i % 7).to_f64() * 0.9 - 3.0 + (i / 7).to_f64() * 0.13; let y = 1.0 + (i / 7).to_f64() * 1.2; let _ = if i % 3 == 0 { w.ball(x, y, 0.4, Rough { bounce: 0.3 }) } else { w.block(x, y, 0.8, 0.6) } }
+    w.pass(3.0)
+    let sum: u64 = 0
+    for b in w.bodies { sum = (sum ^ b.at.x.to_bits()).rotate_left(7) ^ b.at.y.to_bits() ^ b.angle.to_bits() }
+    (sum, [b.at.y for b in w.bodies])
+}
+
+priv fn sign_of(e: Event, bodies: u64) -> str {
+    let (sign, kind) = (if e.what == .Starts { "+" } else { "-" }, if e.trigger { "t" } else { "c" })
+    "${sign}${kind}${bodies}"
+}
+priv fn zone_of(effect: Effect) -> Shape { Shape { trigger: true, effect } }

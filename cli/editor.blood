@@ -2,11 +2,11 @@
 namespace bengine
 
 /// The folders that the editor is made of.
-priv const EDITOR_PARTS: [str; 13] = ["apps", "assets", "editor", "gfx", "gui", "host/glfw", "host/page", "pack", "physics", "play", "render", "scene", "show"]
+priv const EDITOR_PARTS: [str; 14] = ["apps", "assets", "editor", "gfx", "gui", "host/glfw", "host/page", "pack", "physics", "physics2d", "play", "render", "scene", "show"]
 
 /// The packages that the scripts of a game are compiled with, and what those get from Blood. The editor
 /// for computers carries their code with it.
-priv const GAME_PARTS: [str; 7] = ["gfx", "pack", "physics", "play", "render", "scene", "show"]
+priv const GAME_PARTS: [str; 8] = ["gfx", "pack", "physics", "physics2d", "play", "render", "scene", "show"]
 priv const GAME_NEEDS: [str; 2] = ["image", "math"]
 
 /// How to build and open the editor.

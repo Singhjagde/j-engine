@@ -1,0 +1,83 @@
+/// Lines in the Scene view for everything flat: 2D colliders, joints, effectors, lights and shadows.
+namespace editor
+
+priv fn loop_of(mut out: Vec<render.Line>, points: Vec<math.DVec2>, m: math.DMat4, closed: bool, color: gfx.Color) {
+    let at = [m.transform_point3(p.extend(0.0)).to_f32() for p in points]
+    for i in 0..at.len() { if i + 1 < at.len() || closed { out.push(render.Line { a: at[i], b: at[(i + 1) % at.len()], color, width: 1.4 }) } }
+}
+priv fn arrow(mut out: Vec<render.Line>, from: math.DVec3, way: math.DVec3, size: f64, color: gfx.Color) {
+    let to = from.add(way)
+    let long = way.normalize_or_zero()
+    let side = math.DVec3 { x: -long.y, y: long.x, z: 0.0 }
+    out.push(render.Line { a: from.to_f32(), b: to.to_f32(), color, width: 1.8 })
+    for s in [1.0f64, -1.0] { out.push(render.Line { a: to.to_f32(), b: to.sub(long.scale(size)).add(side.scale(size * 0.5 * s)).to_f32(), color, width: 1.8 }) }
+}
+/// A part of a circle around the way up, `angle` degrees to the right and as much to the left.
+priv fn arc(mut out: Vec<render.Line>, at: math.DVec3, up: math.DVec3, right: math.DVec3, r: f64, angle: f64, legs: bool, color: gfx.Color) {
+    let half = std.f64.min(angle, 360.0) / 720.0
+    add_circle(mut out, at.to_f32(), up.scale(r).to_f32(), right.scale(r).to_f32(), color, (-half).to_f32(), half.to_f32())
+    if legs { for s in [half, -half] { let (x, y) = std.f64.sin_cos(s * std.f64.TAU); out.push(render.Line { a: at.to_f32(), b: at.add(up.scale(y * r)).add(right.scale(x * r)).to_f32(), color, width: 1.4 }) } }
+}
+
+/// The lines of one component of a chosen object. `grain` is how long a point on the screen is there.
+fn App.add_flat(a: App, mut out: Vec<render.Line>, o: scene.Object, p: scene.Part, m: math.DMat4, grain: f64) {
+    let k = a.kinds
+    let name = k.of(p).name.clone()
+    let green = a.prefs.color("Colors", "collider")
+    let at = m.w_axis.truncate()
+    let (right, up) = (m.x_axis.truncate().normalize_or_zero(), m.y_axis.truncate().normalize_or_zero())
+    if name.ends_with("Collider2D") {
+        if name == "EdgeCollider2D" { let off = k.vector(p, "offset"); loop_of(mut out, [math.DVec2 { x: q.x + off.x, y: q.y + off.y } for q in k.points(p, "points")], m, false, green); return }
+        if name == "TilemapCollider2D" { let lies = m.mul(a.doc.scene.lattice(k, o.id).lies()); for x in a.stage.ground_of(o.id) { loop_of(mut out, x, lies, true, green) }; return }
+        // A circle stays round, however its object is stretched.
+        if name == "CircleCollider2D" { let c = k.vector(p, "offset"); let r = k.number(p, "radius") * std.f64.max(m.x_axis.truncate().length(), m.y_axis.truncate().length()); add_circle(mut out, m.transform_point3(math.DVec3 { x: c.x, y: c.y, z: 0.0 }).to_f32(), right.scale(r).to_f32(), up.scale(r).to_f32(), green); return }
+        for x in scene.flat_outlines(k, p) { loop_of(mut out, x, m, true, green) }
+        return
+    }
+    if name.ends_with("Joint2D") {
+        let blue = gfx.Color { r: 0.42, g: 0.72, b: 1.0, a: 0.9 }
+        let from = at
+        if name != "RelativeJoint2D" { let c = k.vector(p, "anchor"); from = m.transform_point3(math.DVec3 { x: c.x, y: c.y, z: 0.0 }) }
+        let other = if name == "TargetJoint2D" { 0 } else { k.object(p, "connected_body") }
+        if a.other_end(p, at.z) is .Some(q) { out.push(render.Line { a: from.to_f32(), b: q.to_f32(), color: blue, width: 1.6 }) } else if other != 0 && a.doc.scene.has(other) { out.push(render.Line { a: from.to_f32(), b: a.doc.scene.position(other).to_f32(), color: gui.fade(blue, 0.6), width: 1.6 }) }
+        if name == "SliderJoint2D" || name == "WheelJoint2D" {
+            let (s, c) = std.f64.sin_cos(k.number(p, "angle") * 0.017_453_292_519_943_295)
+            let way = math.DVec3 { x: c, y: s, z: 0.0 }
+            let limits = name == "SliderJoint2D" && k.on(p, "use_limits")
+            let (low, high) = if limits { (k.number(p, "lower_translation"), k.number(p, "upper_translation")) } else { (-grain * 40.0, grain * 40.0) }
+            out.push(render.Line { a: from.add(way.scale(low)).to_f32(), b: from.add(way.scale(high)).to_f32(), color: blue, width: 1.6 })
+            if limits { let side = math.DVec3 { x: -s, y: c, z: 0.0 }.scale(grain * 7.0); for x in [low, high] { out.push(render.Line { a: from.add(way.scale(x)).add(side).to_f32(), b: from.add(way.scale(x)).sub(side).to_f32(), color: blue, width: 1.6 }) } }
+        }
+        if name == "HingeJoint2D" && k.on(p, "use_limits") {
+            for key in ["lower_angle", "upper_angle"] { let (s, c) = std.f64.sin_cos(-k.number(p, key) * 0.017_453_292_519_943_295); out.push(render.Line { a: from.to_f32(), b: from.add(right.scale(c * grain * 34.0)).add(up.scale(s * grain * 34.0)).to_f32(), color: blue, width: 1.6 }) }
+        }
+        return
+    }
+    let pale = gfx.Color { r: 0.62, g: 0.86, b: 1.0, a: 0.9 }
+    match name {
+        "Light2D" => {
+            let yellow = lamp_color()
+            match k.picked(p, "light_type") {
+                "Spot" => {
+                    let (r, wide) = (k.number(p, "outer_radius"), k.number(p, "outer_spot_angle"))
+                    arc(mut out, at, up, right, r, wide, wide < 360.0, yellow)
+                    if k.number(p, "inner_radius") > 0.0 { arc(mut out, at, up, right, k.number(p, "inner_radius"), wide, false, gui.fade(yellow, 0.5)) }
+                    if k.number(p, "inner_spot_angle") < wide { arc(mut out, at, up, right, r, k.number(p, "inner_spot_angle"), true, gui.fade(yellow, 0.4)) }
+                }
+                "Freeform" => loop_of(mut out, k.points(p, "shape_path"), m, true, yellow)
+                _ => {}
+            }
+        }
+        "ShadowCaster2D" => { if k.picked(p, "casting_source") == "Shape Editor" { loop_of(mut out, k.points(p, "shape_path"), m, true, gfx.Color { r: 0.75, g: 0.65, b: 1.0, a: 0.9 }) } }
+        "AreaEffector2D" => {
+            let (s, c) = std.f64.sin_cos(k.number(p, "force_angle") * 0.017_453_292_519_943_295)
+            let way = if k.on(p, "use_global_angle") { math.DVec3 { x: c, y: s, z: 0.0 } } else { right.scale(c).add(up.scale(s)) }
+            arrow(mut out, at, way.scale(grain * 60.0 * if k.number(p, "force_magnitude") < 0.0 { -1.0 } else { 1.0 }), grain * 12.0, pale)
+        }
+        "BuoyancyEffector2D" => { let y = k.number(p, "surface_level") * m.y_axis.truncate().length(); let c = at.add(math.DVec3 { x: 0.0, y, z: 0.0 }); for s in [1.0f64, -1.0] { out.push(render.Line { a: c.to_f32(), b: c.add(math.DVec3 { x: s * grain * 120.0, y: 0.0, z: 0.0 }).to_f32(), color: pale, width: 1.8 }) } }
+        "PlatformEffector2D" => { if k.on(p, "use_one_way") { let (s, c) = std.f64.sin_cos(-k.number(p, "rotational_offset") * 0.017_453_292_519_943_295); arc(mut out, at, up.scale(c).add(right.scale(s)), right.scale(c).sub(up.scale(s)), grain * 42.0, k.number(p, "surface_arc"), true, pale) } }
+        "PointEffector2D" => { let inward = k.number(p, "force_magnitude") < 0.0; for i in 0..4 { let (s, c) = std.f64.sin_cos(i.to_f64() * std.f64.PI * 0.5); let way = math.DVec3 { x: c, y: s, z: 0.0 }; arrow(mut out, at.add(way.scale(grain * if inward { 46.0 } else { 14.0 })), way.scale(grain * if inward { -32.0 } else { 32.0 }), grain * 9.0, pale) } }
+        "SurfaceEffector2D" => arrow(mut out, at, right.scale(grain * 60.0 * if k.number(p, "speed") < 0.0 { -1.0 } else { 1.0 }), grain * 12.0, pale)
+        _ => {}
+    }
+}

@@ -66,6 +66,8 @@ pub struct App {
     draw: render.Renderer
     views: Vec<View>
     last_view: u64 = 0
+    /// The shape that is being edited in the Scene view.
+    editing: Editing = Editing {}
     tools: Tools = Tools {}
     /// What the chosen camera sees, shown small in the Scene view.
     preview: render.Screen = render.Screen {}
