@@ -1,0 +1,258 @@
+/// The scene that is open, what is chosen in it, and what people do with it: choose, copy, move,
+/// undo, save.
+namespace editor
+
+pub const SCENE_END: str = ".scene"
+
+pub struct Doc {
+    scene: scene.Scene
+    history: scene.History = scene.History {}
+    /// The chosen objects; the last one leads, for handles and the Inspector.
+    chosen: Vec<u64> = []
+    /// The file in the project, such as `Assets/Scenes/Level 1.scene`. Empty for a scene without one.
+    path: str = ""
+    /// The objects whose children show in the Hierarchy.
+    open: Map<u64, bool> = Map.new()
+    /// Hidden in the Scene view only, and not to be chosen by clicking there.
+    hidden: Map<u64, bool> = Map.new()
+    locked: Map<u64, bool> = Map.new()
+    /// What people are doing, as the undo history calls it.
+    action: str = ""
+    /// The step at which the file was written; `None` when that step is gone.
+    saved_at: Option<u64> = .Some(0)
+    /// Grows with every change that is done, so that others can tell scenes apart.
+    opened: u64 = 0
+}
+
+pub fn Doc.name(d: Doc) -> str { if d.path.is_empty() { "Untitled" } else { stem(base_name(d.path)) } }
+
+priv fn is_real(s: scene.Step) -> bool { s.changes.len() > 0 || s.roots.is_some() || s.light.is_some() }
+
+/// Whether the file does not hold the latest changes.
+pub fn Doc.is_dirty(d: Doc) -> bool {
+    if d.scene.is_changed() { return true }
+    let .Some(saved) = d.saved_at else { return true }
+    for i in std.num.min(saved, d.history.at)..std.num.min(std.num.max(saved, d.history.at), d.history.steps.len()) { if is_real(d.history.steps[i]) { return true } }
+    false
+}
+
+/// Ends the step that goes on, so that it can be undone.
+pub fn Doc.commit(mut d: Doc) {
+    let (at, len) = (d.history.at, d.history.steps.len())
+    let name = if d.action.is_empty() { if d.scene.is_changed() { "Change" } else if d.chosen.is_empty() { "Clear Selection" } else { "Select ${d.chosen_words()}" } } else { d.action.clone() }
+    let _ = d.history.commit(mut d.scene, name, d.chosen)
+    d.action = ""
+    if d.history.at == at && d.history.steps.len() == len { return }
+    if d.saved_at is .Some(saved) {
+        // Steps that were undone are gone now, and with them maybe the one that was saved.
+        if saved > at { d.saved_at = .None } else if len == d.history.steps.len() && at == len { d.saved_at = if saved == 0 { .None } else { .Some(saved - 1) } }
+    }
+}
+
+/// `Cube`, or `3 Objects`.
+pub fn Doc.chosen_words(d: Doc) -> str {
+    if d.chosen.len() == 1 { d.scene.name(d.chosen[0]) } else { "${d.chosen.len()} Objects" }
+}
+/// The object chosen last, or 0.
+pub fn Doc.active(d: Doc) -> u64 { if d.chosen.is_empty() { 0 } else { d.chosen[d.chosen.len() - 1] } }
+
+/// Shows an object in the Hierarchy by opening everything above it.
+pub fn Doc.reveal(mut d: Doc, id: u64) { let at = d.scene.parent(id); while at != 0 { d.open.insert(at, true); at = d.scene.parent(at) } }
+/// Forgets what was chosen and is gone.
+priv fn Doc.mend(mut d: Doc) { d.chosen = [id for id in d.chosen if d.scene.has(id)] }
+
+priv fn blank(k: scene.Kinds) -> Doc { Doc { scene: scene.Scene.start(k) } }
+
+/// Chooses objects of the scene. Files that were chosen are let go, because the Inspector shows one kind
+/// of thing at a time.
+fn App.choose(mut a: App, ids: Vec<u64>) {
+    a.doc.chosen = ids.clone()
+    a.work.files.chosen = []
+    for id in ids { a.doc.reveal(id) }
+    a.show_chosen = true
+    a.ui.again = true
+}
+
+/// Ctrl adds or takes away one object.
+fn App.flip_choice(mut a: App, id: u64) {
+    if a.doc.chosen.contains(id) { a.doc.chosen.retain({ x => x != id }) } else { a.doc.chosen.push(id) }
+    a.work.files.chosen = []
+    a.ui.again = true
+}
+
+/// Starts to change something: gives the step its name.
+fn App.acting(mut a: App, name: str) { a.doc.action = name.clone(); a.ui.again = true }
+
+fn App.undo(mut a: App) {
+    if a.playing() { return }
+    a.doc.commit()
+    if !a.doc.history.can_undo() { return }
+    a.doc.chosen = a.doc.history.undo(mut a.doc.scene)
+    a.after_undo()
+}
+fn App.redo(mut a: App) {
+    if a.playing() { return }
+    a.doc.commit()
+    if !a.doc.history.can_redo() { return }
+    a.doc.chosen = a.doc.history.redo(mut a.doc.scene)
+    a.after_undo()
+}
+fn App.after_undo(mut a: App) { a.doc.mend(); for id in a.doc.chosen.clone() { a.doc.reveal(id) }; if !a.doc.chosen.is_empty() { a.work.files.chosen = [] }; a.ui.again = true }
+
+/// What was copied, as text that other programs can keep too.
+fn App.copy_objects(mut a: App) -> bool {
+    let tops = a.doc.scene.tops(a.doc.chosen)
+    if tops.is_empty() { return false }
+    a.clip = a.doc.scene.save_some(a.kinds, tops)
+    let text = a.clip.clone()
+    a.to_clipboard(text)
+    true
+}
+
+/// Puts the copied objects into the scene, beside the chosen object or inside it.
+fn App.paste_objects(mut a: App, text: str, inside: bool) {
+    let active = a.doc.active()
+    let parent = if inside { active } else { a.doc.scene.parent(active) }
+    let problems: Vec<str> = []
+    let new = match try a.doc.scene.load_some(a.kinds, text, parent, mut problems) { .Ok(ids) => ids, .Err(e) => { a.say(.Warning, "The clipboard holds no objects of a scene: ${e.why}"); return } }
+    if new.is_empty() { return }
+    for id in new { let name = a.doc.scene.name(id); let others = [a.doc.scene.name(k) for k in a.doc.scene.kids(parent) if k != id]; if others.contains(name) { let free = a.free_name_beside(id); a.doc.scene.change(id) { mut o => o.name = free.clone() } } }
+    a.acting(if new.len() == 1 { "Paste ${a.doc.scene.name(new[0])}" } else { "Paste ${new.len()} Objects" })
+    if inside { a.doc.open.insert(parent, true) }
+    a.choose(new)
+}
+
+/// A name that no other object beside this one has.
+priv fn App.free_name_beside(a: App, id: u64) -> str {
+    let parent = a.doc.scene.parent(id)
+    let taken = [a.doc.scene.name(k) for k in a.doc.scene.kids(parent) if k != id]
+    let name = a.doc.scene.name(id)
+    if !taken.contains(name) { return name }
+    let base = name.clone()
+    if name.ends_with(")") { if (try std.text.rfind(name, " (")) is .Ok(i) { if (std.num.parse_u64(name[i + 2..name.len() - 1]) ?? 0) > 0 { base = name[0..i].clone() } } }
+    let n: u64 = 1
+    while taken.contains("$base ($n)") { n += 1 }
+    "$base ($n)"
+}
+
+/// Copies the chosen objects right after themselves.
+fn App.duplicate_objects(mut a: App) {
+    let tops = a.doc.scene.tops(a.doc.chosen)
+    if tops.is_empty() { return }
+    let out: Vec<u64> = []
+    let problems: Vec<str> = []
+    for id in tops {
+        let parent = a.doc.scene.parent(id)
+        let text = a.doc.scene.save_some(a.kinds, [id])
+        let new = a.doc.scene.load_some(a.kinds, text, parent, mut problems) ?? []
+        if new.is_empty() { continue }
+        let name = a.free_name_beside(new[0])
+        a.doc.scene.change(new[0]) { mut o => o.name = name.clone() }
+        out.push(new[0])
+    }
+    // Together they come after the last original, in their own order.
+    let last = tops[tops.len() - 1]
+    let (parent, at) = (a.doc.scene.parent(last), a.doc.scene.rank(last) + 1)
+    if !out.any({ id => a.doc.scene.parent(id) != parent }) { let _ = a.doc.scene.move_to(out, parent, at, keep: false) }
+    a.acting("Duplicate ${a.doc.chosen_words()}")
+    a.choose(out)
+}
+
+fn App.delete_objects(mut a: App) {
+    let tops = a.doc.scene.tops(a.doc.chosen)
+    if tops.is_empty() { return }
+    let words = a.doc.chosen_words()
+    for id in tops { a.doc.scene.remove(id) }
+    a.acting("Delete $words")
+    a.choose([])
+}
+
+/// Changes one thing about every chosen object.
+fn App.change_chosen(mut a: App, name: str, f: (mut scene.Object) -> ()) {
+    for id in a.doc.chosen.clone() { a.doc.scene.change(id, { mut o => f(mut o) }) }
+    a.acting(name)
+}
+
+/// What goes on after the question about changes that are not saved.
+@derive(Eq, Show) pub enum Then { Nothing, NewScene, OpenScene(str), CloseProject, OpenProject(str), Quit }
+
+/// Does something that closes the scene. With unsaved changes, people are asked first.
+fn App.leave_scene(mut a: App, move then: Then) needs { Desk } {
+    a.stop_playing()
+    a.doc.commit()
+    if !a.doc.is_dirty() { a.go_on(then); return }
+    a.then = then
+    a.ask(Question { what: .SaveFirst, title: "Scene Has Been Modified", text: "Do you want to save the changes you made in \"${a.doc.name()}\"?\n\nYour changes will be lost if you don't save them.", yes: "Save", no: "Don't Save" })
+}
+
+fn App.go_on(mut a: App, then: Then) needs { Desk } {
+    a.then = .Nothing
+    match then {
+        .Nothing => {}
+        .NewScene => { a.set_doc(blank(a.kinds)); a.log.add(.Message, "New scene") }
+        .OpenScene(path) => a.load_scene(path)
+        .CloseProject => a.close_project()
+        .OpenProject(path) => a.open_project(path)
+        .Quit => a.quit = true
+    }
+}
+
+fn App.set_doc(mut a: App, move d: Doc) {
+    d.opened = a.doc.opened + 1
+    a.doc = d
+    a.tree.renaming = 0
+    a.stage.dirty = true
+    a.ui.again = true
+}
+
+/// Opens a scene file of the project.
+fn App.load_scene(mut a: App, path: str) needs { Desk } {
+    let problems: Vec<str> = []
+    let done = try { scene.Scene.load(a.kinds, read_text(join(a.work.path, path))?, mut problems) catch { e => fail Trouble { why: e.why } } }
+    match move done {
+        .Ok(s) => {
+            a.set_doc(Doc { scene: s, path: path.clone() })
+            for p in problems { a.log.add(.Warning, "$path: $p") }
+            if problems.len() > 0 { a.say(.Warning, "${base_name(path)} has ${problems.len()} ${if problems.len() == 1 { "problem" } else { "problems" }}. The Console lists ${if problems.len() == 1 { "it" } else { "them" }}.") }
+            a.work.recent.retain({ x => x != path })
+            let _ = try a.work.recent.insert(0, path.clone())
+            a.work.recent.truncate(10)
+            a.changed()
+        }
+        .Err(e) => a.say(.Error, "${base_name(path)} cannot be opened: ${e.why}")
+    }
+}
+
+/// Writes the scene into its file. A new scene needs a name first. Returns whether it is saved.
+fn App.save_scene(mut a: App) -> bool needs { Desk } {
+    if a.playing() { a.say(.Warning, "Changes in play mode are not kept, so there is nothing to save. Stop the game first."); return false }
+    a.doc.commit()
+    if a.doc.path.is_empty() { a.start_save_as(); return false }
+    let path = join(a.work.path, a.doc.path)
+    let done = try { Desk.make_folder(folder_of(path))?; write_text(path, a.doc.scene.save(a.kinds, VERSION))? }
+    if done is .Err(e) { a.say(.Error, "${base_name(path)} could not be saved: ${e.why}"); return false }
+    a.doc.saved_at = .Some(a.doc.history.at)
+    a.work.files.next_look = 0.0
+    a.ui.again = true
+    true
+}
+
+/// Writes the scene into another file. Returns why it did not work, or nothing.
+fn App.save_scene_as(mut a: App, name: str) -> str needs { Desk } {
+    let words = if name.ends_with(SCENE_END) { name[0..name.len() - SCENE_END.len()].clone() } else { name.clone() }
+    let problem = name_problem(words)
+    if !problem.is_empty() { return problem }
+    let folder = a.scene_folder()
+    let path = join(folder, "$words$SCENE_END")
+    if Desk.exists(join(a.work.path, path)) && path != a.doc.path { return "There is a scene with this name already." }
+    a.doc.path = path.clone()
+    if !a.save_scene() { return "The scene could not be saved." }
+    a.work.recent.retain({ x => x != path })
+    let _ = try a.work.recent.insert(0, path)
+    ""
+}
+
+/// The folder for a new scene: where the open one lies, or `Assets/Scenes`.
+fn App.scene_folder(a: App) -> str { if a.doc.path.is_empty() { "$ASSETS/Scenes" } else { parent(a.doc.path) } }
+
+priv fn App.start_save_as(mut a: App) { a.text = if a.doc.path.is_empty() { "New Scene" } else { a.doc.name() }; a.show(.SaveScene) }

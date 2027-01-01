@@ -61,7 +61,7 @@ pub struct World { things: Vec<Thing> = [], lamps: Vec<Lamp> = [], air: Air = Ai
 @derive(Copy, Eq) pub struct Grid { axis: u32 = 1, at: f32 = 0.0, step: f32 = 1.0, grown: f32 = 0.0, reach: f32 = 100.0, strength: f32 = 0.5, color: gfx.Color = gfx.Color { r: 0.5, g: 0.5, b: 0.5, a: 1.0 } }
 
 /// What the editor draws on top.
-@derive(std.Default)
+@derive(Eq, std.Default)
 pub struct Helpers {
     grid: Option<Grid> = .None
     /// Lines that things can cover, and lines that always show.
@@ -71,6 +71,14 @@ pub struct Helpers {
     /// The edges of all meshes, without or with their surfaces.
     wires: bool = false
     only_wires: bool = false
+    /// The lines around chosen things, and around what is inside them.
+    edge: gfx.Color = gfx.Color { r: 1.0, g: 0.4, b: 0.0, a: 1.0 }
+    inner_edge: gfx.Color = gfx.Color { r: 0.37, g: 0.47, b: 0.98, a: 1.0 }
+    /// A small picture of its own in front of everything, with its own camera: the sign that shows where
+    /// the axes point. Its place is in pixels from the top left corner.
+    corner: Vec<Solid> = []
+    corner_eye: Eye = Eye {}
+    corner_at: (f32, f32, f32, f32) = (0.0, 0.0, 0.0, 0.0)
 }
 
 struct Held {
@@ -125,6 +133,7 @@ priv const MOST_LAMPS: u64 = 32
 priv const GLOWS: u64 = 5
 priv const FRAME_BYTES: u32 = 3408
 priv const ONE_BYTES: u32 = 80
+priv const HELPER_BYTES: u32 = 208
 
 /// The shaders are `kind` files: `spv` for Vulkan, `wgsl` for browsers.
 pub fn Renderer.open(p: pack.Pack, kind: str) -> Renderer fails { Missing } {
@@ -284,11 +293,13 @@ pub struct Screen {
     lights: gfx.Buffer = gfx.Buffer {}
     post: gfx.Buffer = gfx.Buffer {}
     helper: gfx.Buffer = gfx.Buffer {}
+    corner: gfx.Buffer = gfx.Buffer {}
     frame_group: gfx.Group = gfx.Group {}
     light_group: gfx.Group = gfx.Group {}
     /// For the brightest parts, each smaller copy, each larger one, and the end.
     post_groups: Vec<gfx.Group> = []
     helper_group: gfx.Group = gfx.Group {}
+    corner_group: gfx.Group = gfx.Group {}
     ones: Room = Room {}
     lines: Room = Room {}
 }
@@ -299,8 +310,8 @@ pub fn Screen.needs(s: Screen, width: u32, height: u32) -> bool { (width != s.wi
 pub fn Screen.free(mut s: Screen, mut g: gfx.Gpu) {
     for t in [s.picture, s.light, s.depth, s.flat, s.smooth, s.mask, s.sun, s.lamps] { if t.id != 0 { g.free_texture(t) } }
     for t in s.glows { g.free_texture(t) }
-    for b in [s.frame, s.lights, s.post, s.helper, s.ones.buffer, s.lines.buffer] { if b.id != 0 { g.free_buffer(b) } }
-    for x in [s.frame_group, s.light_group, s.helper_group] { if x.id != 0 { g.free_group(x) } }
+    for b in [s.frame, s.lights, s.post, s.helper, s.corner, s.ones.buffer, s.lines.buffer] { if b.id != 0 { g.free_buffer(b) } }
+    for x in [s.frame_group, s.light_group, s.helper_group, s.corner_group] { if x.id != 0 { g.free_group(x) } }
     for x in s.post_groups { g.free_group(x) }
     s = Screen {}
 }
@@ -313,13 +324,14 @@ pub fn Screen.fit(mut s: Screen, mut r: Renderer, mut g: gfx.Gpu, width: u32, he
         s.frame = g.buffer(.Uniform, FRAME_BYTES)
         s.lights = g.buffer(.Uniform, 256 * 16)
         s.post = g.buffer(.Uniform, 32)
-        s.helper = g.buffer(.Uniform, 176)
+        s.helper = g.buffer(.Uniform, HELPER_BYTES)
+        s.corner = g.buffer(.Uniform, HELPER_BYTES)
         s.light_group = g.group(r.light_layout, [.Buffer { buffer: s.lights, at: 0, size: 64 }])
     }
     for t in [s.picture, s.light, s.depth, s.flat, s.smooth, s.mask] { if t.id != 0 { g.free_texture(t) } }
     for t in s.glows { g.free_texture(t) }
     for x in s.post_groups { g.free_group(x) }
-    if s.helper_group.id != 0 { g.free_group(s.helper_group) }
+    if s.helper_group.id != 0 { g.free_group(s.helper_group); g.free_group(s.corner_group) }
     s.width = width
     s.height = height
     let info = gfx.TextureInfo { width, height, target: true }
@@ -337,7 +349,8 @@ pub fn Screen.fit(mut s: Screen, mut r: Renderer, mut g: gfx.Gpu, width: u32, he
     s.post_groups.push(post_group(r, mut g, s.post, s.flat, blank))
     for i in 0..GLOWS { s.post_groups.push(post_group(r, mut g, s.post, s.glows[i], blank)) }
     s.post_groups.push(post_group(r, mut g, s.post, s.flat, s.glows[0]))
-    s.helper_group = g.group(r.helper_layout, [.Buffer { buffer: s.helper, at: 0, size: 176 }, .Texture(s.mask)])
+    s.helper_group = g.group(r.helper_layout, [.Buffer { buffer: s.helper, at: 0, size: HELPER_BYTES }, .Texture(s.mask)])
+    s.corner_group = g.group(r.helper_layout, [.Buffer { buffer: s.corner, at: 0, size: HELPER_BYTES }, .Texture(s.mask)])
 }
 priv fn post_group(r: Renderer, mut g: gfx.Gpu, post: gfx.Buffer, a: gfx.Texture, b: gfx.Texture) -> gfx.Group { g.group(r.post_layout, [.Buffer { buffer: post, at: 0, size: 32 }, .Texture(a), .Texture(b), .Sampler(r.clamps)]) }
 
@@ -493,9 +506,10 @@ pub fn Renderer.draw(mut r: Renderer, mut g: gfx.Gpu, mut s: Screen, eye: Eye, w
     let n: u32 = 0
     let (solid_batches, clear_batches, shadow_batches, mark_batches) = (r.batch(mut g, w, solid, LIT, mut n), r.batch(mut g, w, clear, LIT, mut n), r.batch(mut g, w, throwers, SHADOW, mut n), r.batch(mut g, w, marked, MASK, mut n))
     let handles_from = n
-    for h in help.handles { put_one(mut g, h.matrix, math.Vec3 { x: h.color.r, y: h.color.g, z: h.color.b }, h.color.a, [0.0, 0.0, 0.0, 0.0]) }
-    s.ones.fit(mut g, (n + help.handles.len().to_u32()) * ONE_BYTES)
-    if n > 0 || help.handles.len() > 0 { g.write_since(s.ones.buffer, 0, from) }
+    for list in [help.handles.view_of(), help.corner.view_of()] { for h in list { put_one(mut g, h.matrix, math.Vec3 { x: h.color.r, y: h.color.g, z: h.color.b }, h.color.a, [0.0, 0.0, 0.0, 0.0]) } }
+    let solids = (help.handles.len() + help.corner.len()).to_u32()
+    s.ones.fit(mut g, (n + solids) * ONE_BYTES)
+    if n + solids > 0 { g.write_since(s.ones.buffer, 0, from) }
     let lines_from = g.start()
     for l in help.lines { put3(mut g, l.a); put3(mut g, l.b); put_color(mut g, l.color); put(mut g, l.width) }
     for l in help.top_lines { put3(mut g, l.a); put3(mut g, l.b); put_color(mut g, l.color); put(mut g, l.width) }
@@ -542,7 +556,7 @@ pub fn Renderer.draw(mut r: Renderer, mut g: gfx.Gpu, mut s: Screen, eye: Eye, w
         r.draw_batches(mut g, s, mark_batches)
         g.end()
     }
-    let plain = help.grid.is_none() && mark_batches.is_empty() && line_count + top_count == 0 && help.handles.is_empty()
+    let plain = help.grid.is_none() && mark_batches.is_empty() && line_count + top_count == 0 && solids == 0
     let last = s.post_groups[GLOWS + 1]
     if plain {
         let p = r.pipeline(mut g, POST | 4)
@@ -553,8 +567,8 @@ pub fn Renderer.draw(mut r: Renderer, mut g: gfx.Gpu, mut s: Screen, eye: Eye, w
         g.end()
         return
     }
-    r.write_helper(mut g, s, eye, see, help.grid ?? Grid {})
-    let more = help.handles.len() > 0
+    r.write_helper(mut g, s.helper, (s.width.to_f32(), s.height.to_f32()), eye, help.grid ?? Grid {}, help)
+    let more = solids > 0
     let to_picture: Option<gfx.Texture> = if more { .None } else { .Some(s.picture) }
     g.begin(gfx.Pass { color: .Some(gfx.Target { texture: s.smooth, clear: .Some(gfx.Color {}), resolve: to_picture }), depth: .Some(gfx.DepthTarget { texture: s.depth }) })
     let p = r.pipeline(mut g, POST | 3)
@@ -570,17 +584,28 @@ pub fn Renderer.draw(mut r: Renderer, mut g: gfx.Gpu, mut s: Screen, eye: Eye, w
     // Handles cover each other, but nothing in the scene covers them.
     g.begin(gfx.Pass { color: .Some(gfx.Target { texture: s.smooth, resolve: .Some(s.picture) }), depth: .Some(gfx.DepthTarget { texture: s.depth, clear: .Some(0.0) }) })
     r.use_helper(mut g, s, SOLID | BOTH)
-    for i in 0..help.handles.len() {
-        let h = r.shapes[help.handles[i].shape]
-        g.use_vertices(0, h.points, 0)
-        g.use_vertices(1, s.ones.buffer, (handles_from + i.to_u32()) * ONE_BYTES)
-        g.use_indices(h.corners, 0)
-        g.draw_indexed(h.shape.corners.len().to_u32(), 1, 0, 0, 0)
+    r.draw_solids(mut g, s, help.handles, handles_from)
+    if help.corner.len() > 0 {
+        let (x, y, w, h) = help.corner_at
+        r.write_helper(mut g, s.corner, (w, h), help.corner_eye, Grid {}, help)
+        g.viewport(x, y, w, h)
+        g.use_group(0, s.corner_group)
+        r.draw_solids(mut g, s, help.corner, handles_from + help.handles.len().to_u32())
     }
     g.end()
 }
 
 priv fn Renderer.use_helper(mut r: Renderer, mut g: gfx.Gpu, s: Screen, what: u32) { let p = r.pipeline(mut g, what); g.use_pipeline(p); g.use_group(0, s.helper_group) }
+
+priv fn Renderer.draw_solids(r: Renderer, mut g: gfx.Gpu, s: Screen, list: Vec<Solid>, first: u32) {
+    for i in 0..list.len() {
+        let h = r.shapes[list[i].shape]
+        g.use_vertices(0, h.points, 0)
+        g.use_vertices(1, s.ones.buffer, (first + i.to_u32()) * ONE_BYTES)
+        g.use_indices(h.corners, 0)
+        g.draw_indexed(h.shape.corners.len().to_u32(), 1, 0, 0, 0)
+    }
+}
 
 /// Makes the pictures for shadows when they are missing or too small.
 priv fn Renderer.fit_shadows(mut r: Renderer, mut g: gfx.Gpu, mut s: Screen, layers: u32) {
@@ -752,30 +777,37 @@ priv fn Renderer.write_frame(r: Renderer, mut g: gfx.Gpu, s: Screen, e: Eye, a: 
     for list in [parts.clone(), lamp_parts.clone()] { for m in list { let to = g.start(); put_matrix(mut g, m); g.write_since(s.lights, n * 256, to); n += 1 } }
 }
 
-priv fn Renderer.write_helper(r: Renderer, mut g: gfx.Gpu, s: Screen, e: Eye, see: math.Mat4, grid: Grid) {
-    let (wide, k) = (s.width.to_f32() / s.height.to_f32(), e.reach())
+priv fn Renderer.write_helper(r: Renderer, mut g: gfx.Gpu, to: gfx.Buffer, size: (f32, f32), e: Eye, grid: Grid, help: Helpers) {
+    let (wide, k) = (size.0 / size.1, e.reach())
     let at = g.start()
-    put_matrix(mut g, see)
+    put_matrix(mut g, e.matrix(wide))
     put4(mut g, e.position, if e.flat { 1.0 } else { 0.0 })
-    put4(mut g, e.right().scale(k * wide), s.width.to_f32())
-    put4(mut g, e.up().scale(k), s.height.to_f32())
+    put4(mut g, e.right().scale(k * wide), size.0)
+    put4(mut g, e.up().scale(k), size.1)
     put4(mut g, e.ahead(), 0.0)
     for x in [grid.strength, grid.step, grid.grown, grid.reach] { put(mut g, x) }
     put4(mut g, match grid.axis { 0 => math.Vec3.X, 1 => math.Vec3.Y, _ => math.Vec3.Z }, grid.at)
-    for x in [grid.color.r, grid.color.g, grid.color.b, 1.0f32] { put(mut g, x) }
-    g.write_since(s.helper, 0, at)
+    for c in [grid.color, help.edge, help.inner_edge] { for x in [c.r, c.g, c.b, c.a] { put(mut g, x) } }
+    g.write_since(to, 0, at)
 }
 
 /// The thing that a ray meets first: its place in the list, and how many times `way` it is away.
 pub fn Renderer.pick(r: Renderer, w: World, from: math.Vec3, way: math.Vec3, mask: u32 = 0xffffffff) -> Option<(u64, f32)> {
-    let best: Option<(u64, f32)> = .None
+    let all = r.pick_all(w, from, way, mask)
+    if all.is_empty() { .None } else { .Some(all[0]) }
+}
+
+/// Everything that a ray meets, the nearest first.
+pub fn Renderer.pick_all(r: Renderer, w: World, from: math.Vec3, way: math.Vec3, mask: u32 = 0xffffffff) -> Vec<(u64, f32)> {
+    let out: Vec<(u64, f32)> = []
     for i in 0..w.things.len() {
         let t = w.things[i]
         if !t.shows || (mask >> t.layer) & 1 == 0 { continue }
         let .Some(back) = t.matrix.try_inverse() else { continue }
         let h = r.shapes[t.shape]
         let span = h.shape.spans[std.num.min(t.span, h.shape.spans.len() - 1)]
-        if h.shape.hit(back.transform_point3(from), back.transform_vector3(way), .Some(span)) is .Some(d) { if best is .Some(old) { if d < old.1 { best = .Some((i, d)) } } else { best = .Some((i, d)) } }
+        if h.shape.hit(back.transform_point3(from), back.transform_vector3(way), .Some(span)) is .Some(d) { out.push((i, d)) }
     }
-    best
+    out.sort_by_key({ x => (x.1 * 100000.0).to_i64() })
+    out
 }

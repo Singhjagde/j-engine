@@ -1,189 +1,302 @@
-/// The docks around the middle of the window: their tabs, sizes, and moving them by dragging.
+/// The windows inside the editor: beside each other, behind each other as tabs, or floating; and
+/// moving them by dragging their tabs.
 namespace editor
 
-/// A dock on its way to another place.
-@derive(Copy) struct DockDrag { dock: Option<Dock> = .None, x: f32 = 0.0, y: f32 = 0.0, to: Option<u64> = .None }
+/// The least that a window gets, in points at the usual text size.
+priv const LEAST_W: f32 = 96.0
+priv const LEAST_H: f32 = 64.0
 
-/// The least that a column of docks and the middle need, in points at the usual text size.
-priv const COLUMN: f32 = 150.0
-priv const MIDDLE: f32 = 320.0
+/// A window keeps its number wherever it is drawn, so that what is inside keeps its state.
+fn win_id(t: Tab) -> u64 { 0x9_0000 + (all_wins().find_index({ w => w == t.win }) ?? 0) * 8 + t.n }
+priv fn group_id(node: u64) -> u64 { 0xa_0000 + node }
+priv fn part_id(node: u64) -> u64 { 0xb_0000 + node }
+priv const AREA: u64 = 0xc_0000
 
-/// How many times larger than usual the text is.
-fn App.text_part(a: App) -> f32 { a.ui.text_size / 14.0 }
+/// The size of the area of windows.
+fn App.dock_room(a: App) -> (f32, f32) { let r = a.ui.rect(AREA); if r.w > 0.0 { (r.w, r.h) } else { (a.ui.width, std.f32.max(a.ui.height - 90.0, 100.0)) } }
 
-/// The window's width in points at the usual text size: how much fits beside each other.
-fn App.room(a: App) -> f32 { a.ui.width / a.text_part() }
-
-/// Whether the columns in use would leave too little for the middle. Then one column holds all docks.
-fn App.is_small(a: App) -> bool {
-    let columns = 0.0f32
-    for c in 0..4u64 { if a.layout.places[c * 2].docks.len() + a.layout.places[c * 2 + 1].docks.len() > 0 { columns += 1.0 } }
-    columns > 1.0 && a.room() < MIDDLE + COLUMN * columns
+/// Large windows and small ones have arrangements of their own.
+priv fn App.fit_layout(mut a: App) {
+    let small = a.room() < 700.0
+    if small == a.is_small { return }
+    a.is_small = small
+    let now = std.mem.replace(mut a.layout_else, Layout {})
+    a.layout_else = std.mem.replace(mut a.layout, now)
 }
 
-/// The docks that a place shows now, and which of them is in front.
-fn App.docks_at(a: App, place: u64) -> (Vec<Dock>, u64) {
-    if !a.is_small() { let p = a.layout.places[place]; return (p.docks.clone(), if p.chosen < p.docks.len() { p.chosen } else { 0 }) }
-    let docks: Vec<Dock> = []
-    if place < 2 { for c in 0..4u64 { for d in a.layout.places[c * 2 + place].docks { docks.push(d) } } }
-    let front = 0u64
-    for d in a.fronts { if docks.contains(d) { front = docks.index_of(d) ?? 0 } }
-    (docks, front)
+/// Brings a window to the front, opening it when it is closed, and gives it the keyboard.
+fn App.open_win(mut a: App, w: Win) {
+    a.layout.open(w, a.dock_room())
+    let tab = if a.layout.find_win(w) is .Some(at) { a.layout.nodes[at.0].tabs[at.1] } else { Tab { win: w } }
+    a.focus_win(tab)
+    a.changed()
+    a.ui.again = true
+}
+fn App.focus_win(mut a: App, tab: Tab) { a.focused = .Some(tab); a.ui.keys_for = [win_id(tab)]; a.ui.again = true }
+
+/// Whether commands and keys are meant for a window of this kind.
+fn App.has_focus(a: App, w: Win) -> bool { if a.focused is .Some(t) { t.win == w && a.layout.shows(t) } else { false } }
+
+fn App.show_docks(mut a: App, mut g: gfx.Gpu) needs { Desk } {
+    a.fit_layout()
+    let t = a.ui.theme
+    a.ui.open(AREA, w: gui.GROW, h: gui.GROW, clip: true, fill: t.outside)
+    let big: Option<u64> = if a.layout.big is .Some(tab) { if a.layout.find(tab) is .Some(at) { .Some(at.0) } else { .None } } else { .None }
+    if big is .Some(i) { a.show_group(mut g, i, a.layout.big, .None) } else { let root = a.layout.root; a.show_node(mut g, root) }
+    a.ui.close()
+    if big.is_none() {
+        // The last one in the list is in front, so a press in one moves it there.
+        let press = a.ui.input.pressed[0] || a.ui.input.pressed[1] || a.ui.input.pressed[2]
+        let front: Option<u64> = .None
+        for i in 0..a.layout.floats.len() { if press && !a.ui.is_covered() && a.ui.path.contains(group_id(a.layout.floats[i].node)) { front = .Some(i) } }
+        if front is .Some(i) && i + 1 < a.layout.floats.len() { let f = a.layout.floats[i]; let _ = a.layout.floats.try_remove(i); a.layout.floats.push(f); a.ui.again = true }
+        for i in 0..a.layout.floats.len() { if i < a.layout.floats.len() { a.show_float(mut g, i) } }
+    }
+    a.drag_tab()
 }
 
-/// Shows a dock in front of the others in its place.
-fn App.to_front(mut a: App, d: Dock) {
-    a.layout.show(d)
-    a.fronts.retain { x => x != d }
-    a.fronts.push(d)
+/// A group of tabs, or parts beside or below each other with gaps that can be dragged.
+priv fn App.show_node(mut a: App, mut g: gfx.Gpu, i: u64) needs { Desk } {
+    if i >= a.layout.nodes.len() { return }
+    let n = a.layout.nodes[i].clone()
+    if n.way == .Tabs { a.show_group(mut g, i, .None, .None); return }
+    let beside = n.way == .Row
+    a.ui.group(dir: if beside { .Row } else { .Column }, w: gui.GROW, h: gui.GROW)
+    for k in 0..n.parts.len() {
+        let p = n.parts[k]
+        if k > 0 { a.split(n.parts, k, beside) }
+        let share = a.layout.nodes[p].share.to_f32()
+        let z = a.text_part()
+        a.ui.open(part_id(p), dir: .Column, w: if beside { .Grow(share) } else { gui.GROW }, h: if beside { gui.GROW } else { .Grow(share) }, min_w: LEAST_W * z, min_h: LEAST_H * z)
+        a.show_node(mut g, p)
+        a.ui.close()
+    }
+    a.ui.close()
 }
 
-fn App.column_shows(a: App, c: u64) -> bool { !a.work.wide && (a.docks_at(c * 2).0.len() > 0 || a.docks_at(c * 2 + 1).0.len() > 0) }
-
-/// How wide a column is now: less than people chose while the middle would get too little.
-priv fn App.column_width(a: App, c: u64) -> f32 {
-    let all = 0.0f32
-    for i in 0..4u64 { if a.column_shows(i) { all += a.layout.widths[i] } }
-    let room = a.ui.width - MIDDLE * a.text_part()
-    std.f32.max(a.layout.widths[c] * (if all > room { room / all } else { 1.0 }), COLUMN * a.text_part())
-}
-
-/// The bar beside a column, which changes its width.
-priv fn App.column_bar(mut a: App, c: u64, way: f32) {
-    let now = [a.column_width(i) for i in 0..4u64]
-    let width = now[c]
-    let least = COLUMN * a.text_part()
-    let most = a.ui.width - MIDDLE * a.text_part()
-    for i in 0..4u64 { if i != c && a.column_shows(i) { most -= now[i] } }
-    if !a.ui.splitter("side $c", true, mut width, least, std.f32.max(most, least), way) { return }
-    // The others stay as wide as they look.
-    for i in 0..4u64 { if a.column_shows(i) { a.layout.widths[i] = now[i] } }
-    a.layout.widths[c] = width
+/// The gap in front of part `k`, which shares the room anew between it and the one before.
+priv fn App.split(mut a: App, parts: Vec<u64>, k: u64, beside: bool) {
+    let sizes = [if beside { a.ui.rect(part_id(p)).w } else { a.ui.rect(part_id(p)).h } for p in parts]
+    let both = sizes[k - 1] + sizes[k]
+    let least = if beside { LEAST_W } else { LEAST_H } * a.text_part()
+    let size = sizes[k - 1]
+    if !a.ui.splitter("gap ${parts[k]}", beside, mut size, least, std.f32.max(both - least, least)) || both <= 0.0 { return }
+    // The others stay as large as they look.
+    for j in 0..parts.len() { a.layout.nodes[parts[j]].share = std.f64.max((if j + 1 == k { size } else if j == k { both - size } else { sizes[j] }).to_f64(), 1.0) }
     a.changed()
 }
 
-/// One of the four columns: 0 and 1 at the left, 2 and 3 at the right.
-fn App.show_column(mut a: App, c: u64) needs { Desk } {
-    if !a.column_shows(c) { return }
-    let left = c < 2
-    let width = a.column_width(c)
-    if !left { a.column_bar(c, -1.0) }
-    let id = a.ui.key_at("column", c)
-    let r = a.ui.rect(id)
-    a.ui.open(id, dir: .Column, w: .Px(width), h: gui.GROW)
-    let (top, bottom) = (a.docks_at(c * 2).0.len() > 0, a.docks_at(c * 2 + 1).0.len() > 0)
-    if top && bottom {
-        let height = r.h * a.layout.splits[c]
-        a.show_place(c * 2, if r.h > 0.0 { .Px(std.f32.round(height)) } else { gui.GROW })
-        if a.ui.splitter("split", false, mut height, 80.0, std.f32.max(r.h - 85.0, 80.0), 1.0) { if r.h > 0.0 { a.layout.splits[c] = std.f32.clamp(height / r.h, 0.1, 0.9); a.changed() } }
-        a.show_place(c * 2 + 1, gui.GROW)
-    } else { a.show_place(if top { c * 2 } else { c * 2 + 1 }, gui.GROW) }
+/// A floating group: its strip moves it, its edges change its size.
+priv fn App.show_float(mut a: App, mut g: gfx.Gpu, i: u64) needs { Desk } {
+    let t = a.ui.theme
+    let (wide, high) = a.dock_room()
+    let top = a.ui.rect(AREA).y
+    let f = a.layout.floats[i]
+    // Whatever size the window has now, the strip stays where the mouse can reach it.
+    let w = std.f32.clamp(f.w, 200.0, std.f32.max(wide - 4.0, 200.0))
+    let h = std.f32.clamp(f.h, 120.0, std.f32.max(high - 4.0, 120.0))
+    let x = std.f32.clamp(f.x, 60.0 - w, std.f32.max(wide - 60.0, 0.0))
+    let y = std.f32.clamp(f.y, 0.0, std.f32.max(high - 28.0, 0.0))
+    a.ui.group(dir: .Stack, w: .Px(w), h: .Px(h), fill: t.panel, border: t.popup_line, shadow: 16.0, radius: gui.corners(3.0), pad: gui.edges(1.0), float: .Some(gui.Float { dx: x, dy: top + y, layer: 10 + std.num.min(i, 60).to_i32(), window: true, keep_inside: false }))
+    a.show_group(mut g, f.node, .None, .Some(i))
+    for (k, edge) in [(0u64, "left"), (1, "right"), (2, "bottom"), (3, "corner")] {
+        let id = a.ui.key(edge)
+        let m = a.ui.touch(id)
+        if m.over || m.held { a.ui.cursor = match k { 0 | 1 => .SizeX, 2 => .SizeY, _ => .SizeDown } }
+        let (bw, bh): (gui.Size, gui.Size) = match k { 0 | 1 => (.Px(5.0), .Part(1.0)), 2 => (.Part(1.0), .Px(5.0)), _ => (.Px(12.0), .Px(12.0)) }
+        a.ui.open(id, w: bw, h: bh, solid: true, float: .Some(gui.Float { on_x: if k == 0 { 0.0 } else if k == 2 { 0.0 } else { 1.0 }, on_y: if k < 2 { 0.0 } else { 1.0 }, at_x: if k == 0 { 0.5 } else if k == 2 { 0.0 } else { 0.5 }, at_y: if k < 2 { 0.0 } else { 0.5 }, layer: 1, keep_inside: false }))
+        a.ui.close()
+        if m.held && (m.dx != 0.0 || m.dy != 0.0) && i < a.layout.floats.len() {
+            let now = gui.Rect { x, y, w, h }
+            if k == 0 { let by = std.f32.min(m.dx, w - 200.0); now.x += by; now.w -= by }
+            if k == 1 || k == 3 { now.w = std.f32.max(w + m.dx, 200.0) }
+            if k >= 2 { now.h = std.f32.max(h + m.dy, 120.0) }
+            a.layout.floats[i] = Floating { x: now.x, y: now.y, w: now.w, h: now.h, ..f }
+            a.changed()
+        }
+    }
     a.ui.close()
-    if left { a.column_bar(c, 1.0) }
 }
 
-/// A place keeps its number wherever it is drawn, so that others can ask for its rectangle.
-fn place_id(place: u64) -> u64 { 0x9_0000 + place }
-
-priv fn App.show_place(mut a: App, place: u64, h: gui.Size) needs { Desk } {
+/// Tabs and the window in front of them. `only` shows a single tab, when one window fills everything.
+priv fn App.show_group(mut a: App, mut g: gfx.Gpu, i: u64, only: Option<Tab>, float: Option<u64>) needs { Desk } {
     let t = a.ui.theme
-    let (docks, chosen) = a.docks_at(place)
-    a.ui.open(place_id(place), dir: .Column, w: gui.GROW, h: h, clip: true, radius: gui.corners(t.radius + 1.0), fill: t.panel)
-    a.ui.group(w: gui.GROW, fill: t.strip, y: .End)
-    let tabs = [gui.Tab { name: d.title() } for d in docks]
-    let e = a.ui.tabs("dock", tabs, chosen)
+    let tabs: Vec<Tab> = if only is .Some(x) { [x] } else { a.layout.nodes[i].tabs.clone() }
+    let front = if only.is_some() { 0 } else { std.num.min(a.layout.nodes[i].front, std.num.max(tabs.len(), 1) - 1) }
+    let id = group_id(i)
+    if tabs.is_empty() { a.ui.open(id, w: gui.GROW, h: gui.GROW, fill: t.panel); a.ui.close(); return }
+    let tab = tabs[front]
+    let press = a.ui.input.pressed[0] || a.ui.input.pressed[1] || a.ui.input.pressed[2]
+    if press && !a.ui.is_covered() && a.ui.path.contains(id) { a.focused = .Some(tab) }
+    a.ui.open(id, dir: .Column, w: gui.GROW, h: gui.GROW, clip: true, solid: true, fill: t.panel)
+    let strip = a.ui.key("strip")
+    let m = a.ui.touch(strip)
+    a.ui.open(strip, w: gui.GROW, h: .Px(a.ui.tab_height()), y: .End, fill: t.strip, solid: true, clip: true)
+    let several = [x for x in tabs if x.win == .Scene].len() > 1
+    let heads = [gui.Tab { name: if x.win == .Scene && (several || x.n > 0) { "Scene ${x.n + 1}" } else { x.win.title() }, icon: x.win.icon() } for x in tabs]
+    let e = a.ui.tabs("tabs", heads, front, a.focused == .Some(tab))
     a.ui.fill()
-    let menu = a.ui.key("dock menu")
-    if a.ui.button("", icon: "more", flat: true, tip: "Move or hide this dock") { let r = a.ui.rect(a.ui.button_id("", "more")); a.ui.show_popup(menu, r.x, r.bottom() + 2.0) }
-    a.ui.close()
-    if e.picked is .Some(i) { a.to_front(docks[i]); a.changed(); a.ui.again = true }
-    if e.dragged is .Some(i) && !a.is_small() { let (x, y) = a.ui.mouse(); a.dock_drag = DockDrag { dock: .Some(docks[i]), x, y } }
-    if e.right is .Some(i) { a.to_front(docks[i]); let (x, y) = a.ui.mouse(); a.ui.show_popup(menu, x, y) }
-    a.dock_menu(menu, docks[chosen], a.layout.find(docks[chosen]) ?? place)
-    a.ui.open(a.ui.key(docks[chosen].title()), dir: .Column, w: gui.GROW, h: gui.GROW, clip: true)
-    a.show_dock(docks[chosen])
+    a.ui.group(h: gui.GROW, y: .Middle, pad: gui.Edges { r: 3.0 }, gap: 1.0)
+    if tab.win == .Inspector { if a.ui.button("lock", face: .Flat, tight: true, icon: if a.look.locked { "lock" } else { "unlock" }, small: true, on: a.look.locked, tip: if a.look.locked { "Follow what is chosen again" } else { "Keep showing this, whatever is chosen" }) { a.lock_inspector() } }
+    let menu = a.ui.key("window menu")
+    if a.ui.button("window", face: .Flat, tight: true, icon: "more", small: true, tip: "Options of this window") { let r = a.ui.rect(a.ui.button_id("window", "more")); a.ui.show_popup(menu, r.x - 120.0, r.bottom() + 2.0) }
     a.ui.close()
     a.ui.close()
+    if e.picked is .Some(k) { if only.is_none() { a.layout.nodes[i].front = k }; a.focus_win(tabs[k]); a.changed() }
+    if e.right is .Some(k) { if only.is_none() { a.layout.nodes[i].front = k }; let (x, y) = a.ui.mouse(); a.ui.show_popup(menu, x, y) }
+    if e.dragged is .Some(k) && only.is_none() && a.tab_drag.is_none() { a.tab_drag = .Some(tabs[k]) }
+    if m.double && !a.ui.path.is_empty() && a.ui.path[0] == strip { a.run(.Maximize) }
+    if float is .Some(f) { if m.held && (m.dx != 0.0 || m.dy != 0.0) { let w = a.layout.floats[f]; a.layout.floats[f].x = w.x + m.dx; a.layout.floats[f].y = w.y + m.dy; a.changed() } }
+
+    a.ui.open(win_id(tab), dir: .Column, w: gui.GROW, h: gui.GROW, clip: true)
+    a.show_win(mut g, tab)
+    a.ui.close()
+    a.ui.close()
+    let closed: Option<Tab> = if e.closed is .Some(k) { .Some(tabs[k]) } else { .None }
+    let picked = { a.ui.open(id + 0x8_0000); let p = a.window_menu(menu, tab); a.ui.close(); p }
+    if picked is .Some(x) { closed = x }
+    if closed is .Some(x) { if only.is_none() || a.layout.big == .Some(x) { a.layout.close(x); a.focused = .None; a.changed(); a.ui.again = true } }
 }
 
-/// The small map that moves a dock with one click.
-priv fn App.dock_menu(mut a: App, menu: u64, dock: Dock, place: u64) {
-    if !a.ui.popup(menu, dir: .Column, pad: gui.edges(10.0), gap: 8.0) { return }
-    let t = a.ui.theme
-    a.ui.text("Move \"${dock.title()}\" to:", color: .Some(t.text_dim))
-    let to: Option<u64> = .None
-    a.ui.group(gap: 4.0, h: .Px(84.0))
-    for c in 0..5u64 {
-        if c == 2 {
-            // The view in the middle is not a place for docks.
-            a.ui.group(w: .Px(64.0), h: gui.GROW, radius: gui.corners(2.0), fill: t.strip)
-            a.ui.close()
-            continue
+@derive(Copy, Eq, Show) enum TabAct { Close, Maximize, Add(Win), AddScene, Own(u64) }
+
+/// The menu of a window: its own lines first. Returns the tab that should close.
+priv fn App.window_menu(mut a: App, menu: u64, tab: Tab) -> Option<Option<Tab>> needs { Desk } {
+    if !a.ui.popup_shows(menu) { return .None }
+    let items: Vec<gui.Item<TabAct>> = []
+    for (k, x) in a.own_lines(tab.win).enumerate() { items.push(gui.Item { text: x.0.clone(), on: x.1, act: .Some(.Own(k)), off: !x.2.is_empty(), tip: x.2.clone() }) }
+    if items.len() > 0 { items.push(gui.Item { line: true }) }
+    items.push(gui.Item { text: "Maximize", act: .Some(.Maximize), on: .Some(a.layout.big.is_some()), keys: a.acts[a.info(.Maximize)].now })
+    items.push(gui.Item { text: "Close Tab", act: .Some(.Close) })
+    let more: Vec<gui.Item<TabAct>> = []
+    for w in all_wins() { if w == .Scene { more.push(gui.Item { text: w.title(), icon: w.icon(), act: .Some(.AddScene) }) } else { more.push(gui.Item { text: w.title(), icon: w.icon(), act: .Some(.Add(w)), off: a.layout.find_win(w).is_some() }) } }
+    items.push(gui.Item { text: "Add Tab", more: move more })
+    let .Some(act) = a.ui.menu(menu, move items) else { return .None }
+    match act {
+        .Close => return .Some(.Some(tab))
+        .Maximize => { a.focus_win(tab); a.run(.Maximize) }
+        .Own(k) => a.own_line(tab.win, k)
+        .Add(w) => a.add_tab(tab, Tab { win: w })
+        .AddScene => {
+            let free: Option<u64> = [n for n in 0..4 if a.layout.find(Tab { win: .Scene, n }).is_none()].get(0).ok()
+            if free is .Some(n) { a.views[n].goal = a.views[a.view_at()].goal; a.views[n].now = a.views[n].goal; a.add_tab(tab, Tab { win: .Scene, n }) } else { a.tell(.Message, "Four Scene views are open already.") }
         }
-        let column = if c > 2 { c - 1 } else { c }
-        a.ui.group(dir: .Column, gap: 4.0, w: .Px(26.0), h: gui.GROW)
-        for n in 0..2u64 {
-            let p = column * 2 + n
-            let id = a.ui.key_at("place", p)
-            let m = a.ui.touch(id)
-            a.ui.open(id, w: gui.GROW, h: gui.GROW, solid: true, radius: gui.corners(2.0), fill: if p == place { t.accent } else if m.over { gui.fade(t.accent, 0.5) } else { t.button_hover })
-            a.ui.close()
-            a.ui.tip(id, "${["Far left", "Left", "Right", "Far right"][column]}, ${if n == 0 { "top" } else { "bottom" }}")
-            if m.clicked { to = .Some(p) }
-        }
-        a.ui.close()
     }
-    a.ui.close()
-    let hide = a.ui.button("Hide", icon: "close", w: gui.GROW, tip: "The Editor menu brings it back")
-    a.ui.close()
-    if to is .Some(p) { a.layout.move_to(dock, p) }
-    if hide { a.layout.hide(dock) }
-    if to.is_some() || hide { a.ui.hide_popups(); a.changed() }
+    .None
 }
 
-/// While a dock is dragged: where it would go, and putting it there.
-fn App.drag_dock(mut a: App, middle: u64) {
-    let .Some(dock) = a.dock_drag.dock else { return }
-    let t = a.ui.theme
-    let (x, y) = a.ui.mouse()
-    let to: Option<(u64, gui.Rect)> = .None
-    for c in 0..4u64 {
-        if a.column_shows(c) {
-            for n in 0..2u64 {
-                let p = c * 2 + n
-                if a.layout.places[p].docks.is_empty() { continue }
-                let r = a.ui.rect(place_id(p))
-                if !r.contains(x, y) { continue }
-                // The other half of a column that has only one place in use.
-                let other = c * 2 + 1 - n
-                if a.layout.places[other].docks.is_empty() && !(a.layout.places[p].docks.len() == 1 && a.layout.places[p].docks[0] == dock) {
-                    if n == 0 && y > r.y + r.h * 0.65 { to = .Some((other, gui.Rect { y: r.y + r.h * 0.5, h: r.h * 0.5, ..r })); continue }
-                    if n == 1 && y < r.y + r.h * 0.35 { to = .Some((other, gui.Rect { h: r.h * 0.5, ..r })); continue }
-                }
-                to = .Some((p, r))
-            }
-        }
+/// Puts a new tab beside another one.
+priv fn App.add_tab(mut a: App, beside: Tab, new: Tab) {
+    a.layout.big = .None
+    if a.layout.find(beside) is .Some(at) { a.layout.dock(new, at.0, .Inside) } else { a.layout.open(new.win, a.dock_room()) }
+    a.focus_win(new)
+    a.changed()
+}
+
+/// What only some windows have in their menus: a name, whether it is ticked, and why it is off.
+priv fn App.own_lines(a: App, w: Win) -> Vec<(str, Option<bool>, str)> {
+    match w {
+        .Inspector => [("Normal", .Some(!a.look.raw), ""), ("Debug", .Some(a.look.raw), ""), ("Lock", .Some(a.look.locked), "")]
+        .Project => [("One Column Layout", .Some(!a.work.files.two), ""), ("Two Column Layout", .Some(a.work.files.two), "")]
+        .Console => [("Copy All Messages", .None, ""), ("Clear on Play", .Some(a.log.clear_on_play), "")]
+        .Hierarchy => [("Expand All", .None, ""), ("Collapse All", .None, "")]
+        _ => []
     }
-    if to.is_none() {
-        // An unused column opens at the edges of the middle.
-        let m = a.ui.rect(middle)
-        let wide = 90.0f32
-        if m.contains(x, y) {
-            if x < m.x + wide { let c: u64 = if a.column_shows(1) { 0 } else { 1 }; if !a.column_shows(c) { to = .Some((c * 2, gui.Rect { w: wide * 1.6, ..m })) } }
-            if x > m.right() - wide { let c: u64 = if a.column_shows(2) { 3 } else { 2 }; if !a.column_shows(c) { to = .Some((c * 2, gui.Rect { x: m.right() - wide * 1.6, w: wide * 1.6, ..m })) } }
-        }
+}
+priv fn App.own_line(mut a: App, w: Win, k: u64) {
+    match w {
+        .Inspector => { if k == 2 { a.lock_inspector() } else { a.look.raw = k == 1 } }
+        .Project => { a.work.files.two = k == 1; a.changed() }
+        .Console => { if k == 0 { let text = a.log.text(); a.to_clipboard(text) } else { a.log.clear_on_play = !a.log.clear_on_play } }
+        .Hierarchy => { a.doc.open.clear(); if k == 0 { for (id, _) in a.doc.scene.order({ _ => true }) { a.doc.open.insert(id, true) } } }
+        _ => {}
     }
-    if to is .Some((_, r)) {
-        a.ui.group(w: .Px(r.w), h: .Px(r.h), radius: gui.corners(t.radius + 1.0), fill: gui.fade(t.accent, 0.22), border: t.accent, border_w: 2.0, float: .Some(gui.Float { dx: r.x, dy: r.y, layer: 7000, window: true }))
-        a.ui.close()
-    }
-    a.ui.group(pad: gui.sides(10.0, 6.0), gap: 6.0, y: .Middle, fill: t.popup, border: t.accent, radius: gui.corners(t.radius), shadow: 10.0, float: .Some(gui.Float { dx: x + 12.0, dy: y + 10.0, layer: 7001, window: true }))
-    a.ui.icon(dock.icon(), t.text)
-    a.ui.text(dock.title())
-    a.ui.close()
-    a.ui.cursor = if to.is_some() { .Move } else { .No }
-    if a.ui.input.down[0] { return }
-    a.dock_drag = DockDrag {}
-    if to is .Some((p, _)) { if a.layout.find(dock) != .Some(p) { a.layout.move_to(dock, p); a.changed() } }
     a.ui.again = true
+}
+
+priv fn App.show_win(mut a: App, mut g: gfx.Gpu, tab: Tab) needs { Desk } {
+    a.ui.label_width = std.f32.max(a.ui.rect(win_id(tab)).w * 0.45 - 40.0, 100.0 * a.text_part())
+    match tab.win {
+        .Hierarchy => a.show_tree()
+        .Scene => a.show_scene(mut g, tab.n)
+        .Game => a.show_game(mut g)
+        .Inspector => a.show_inspector()
+        .Project => a.show_files()
+        .Console => a.show_console()
+        .ProjectSettings => a.show_book(true)
+        .Preferences => a.show_book(false)
+        .Shortcuts => a.show_shortcuts()
+        .History => a.show_history()
+        .Lighting => a.show_lighting()
+        .Statistics => a.show_statistics()
+    }
+}
+
+/// Where a tab would go if it were let go now: the group, its side and its place, and the rectangle to
+/// show. Without a group it floats.
+priv struct Landing { node: Option<u64> = .None, side: Side = .Inside, at: u64 = 1000, r: gui.Rect, root: bool = false }
+
+priv fn App.landing(a: App, tab: Tab) -> Landing {
+    let (x, y) = a.ui.mouse()
+    let all = a.ui.rect(AREA)
+    let float = Landing { r: gui.Rect { x: x - 60.0, y: y - 12.0, w: 320.0, h: 220.0 } }
+    if !all.contains(x, y) { return float }
+    // The windows in front come first.
+    let groups: Vec<u64> = []
+    let k = a.layout.floats.len()
+    while k > 0 { k -= 1; groups.push(a.layout.floats[k].node) }
+    for i in a.layout.used() { if a.layout.nodes[i].way == .Tabs && !groups.contains(i) { groups.push(i) } }
+    let floating = a.layout.floats.len()
+    for n in 0..groups.len() {
+        let i = groups[n]
+        let r = a.ui.rect(group_id(i))
+        if !r.contains(x, y) { continue }
+        let alone = a.layout.nodes[i].tabs.len() == 1 && a.layout.nodes[i].tabs[0] == tab
+        if y < r.y + a.ui.tab_height() {
+            // Among the tabs, in front of the first one whose middle is right of the mouse.
+            let at = a.layout.nodes[i].tabs.len()
+            return Landing { node: .Some(i), side: .Inside, at: if alone { 0 } else { at }, r: gui.Rect { h: a.ui.tab_height(), ..r } }
+        }
+        if n < floating { return float }
+        // The edges of the whole area.
+        let near = 16.0f32
+        let root = a.layout.root
+        if a.layout.nodes[root].way != .Tabs {
+            let (w, h) = (all.w * 0.25, all.h * 0.25)
+            if x < all.x + near { return Landing { node: .Some(root), side: .Left, r: gui.Rect { w, ..all }, root: true } }
+            if x > all.right() - near { return Landing { node: .Some(root), side: .Right, r: gui.Rect { x: all.right() - w, w, ..all }, root: true } }
+            if y > all.bottom() - near { return Landing { node: .Some(root), side: .Below, r: gui.Rect { y: all.bottom() - h, h, ..all }, root: true } }
+        }
+        if alone { return float }
+        let (u, v) = ((x - r.x) / std.f32.max(r.w, 1.0), (y - r.y) / std.f32.max(r.h, 1.0))
+        let edges: Vec<(f32, Side)> = [(u, .Left), (1.0 - u, .Right), (v, .Above), (1.0 - v, .Below)]
+        let best = edges[0]
+        for e in edges { if e.0 < best.0 { best = e } }
+        if best.0 > 0.28 { return float }
+        let (w, h) = (r.w * 0.3, r.h * 0.3)
+        let place = match best.1 { .Left => gui.Rect { w, ..r }, .Right => gui.Rect { x: r.right() - w, w, ..r }, .Above => gui.Rect { h, ..r }, _ => gui.Rect { y: r.bottom() - h, h, ..r } }
+        return Landing { node: .Some(i), side: best.1, r: place }
+    }
+    float
+}
+
+/// While a tab is dragged: shows where it would go, and puts it there in the end.
+priv fn App.drag_tab(mut a: App) {
+    let .Some(tab) = a.tab_drag else { return }
+    let t = a.ui.theme
+    let l = a.landing(tab)
+    let (x, y) = a.ui.mouse()
+    a.ui.group(w: .Px(l.r.w), h: .Px(l.r.h), radius: gui.corners(2.0), fill: gui.fade(t.accent, 0.25), border: gui.fade(t.accent, 0.9), border_w: 1.0, float: .Some(gui.Float { dx: l.r.x, dy: l.r.y, layer: 7000, window: true, keep_inside: false }))
+    a.ui.close()
+    a.ui.group(pad: gui.sides(9.0, 4.0), gap: 5.0, y: .Middle, fill: t.bar, border: t.popup_line, radius: gui.corners(2.0), shadow: 8.0, float: .Some(gui.Float { dx: x + 10.0, dy: y + 8.0, layer: 7001, window: true }))
+    a.ui.icon(tab.win.icon(), t.text_strong)
+    a.ui.text(tab.win.title(), color: .Some(t.text_strong))
+    a.ui.close()
+    if a.ui.input.take_key(gui.ESCAPE).is_some() { a.tab_drag = .None; a.ui.again = true; return }
+    if a.ui.input.down[0] { return }
+    a.tab_drag = .None
+    let all = a.ui.rect(AREA)
+    if l.node is .Some(i) { a.layout.dock(tab, i, l.side, l.at) } else { a.layout.undock(tab, l.r.x - all.x, l.r.y - all.y, l.r.w * 1.3, l.r.h * 1.4) }
+    a.focus_win(tab)
+    a.changed()
 }

@@ -1,0 +1,357 @@
+/// The handles that move, turn and size objects in the Scene view: where they are, which part of them
+/// the mouse is on, and what dragging it does. Everything here is plain geometry.
+namespace editor
+
+@derive(Copy, Eq, Show) pub enum Tool { View, Move, Rotate, Scale, Rect, Transform }
+
+pub fn all_tools() -> Vec<Tool> { [.View, .Move, .Rotate, .Scale, .Rect, .Transform] }
+
+/// A part of a handle. The numbers are axes: 0 for X, 1 for Y, 2 for Z. A flat part is named after the
+/// axis that stands on it.
+@derive(Copy, Eq, Show)
+enum Grip { Nothing, Arrow(u64), Flat(u64), Free, Ring(u64), ViewRing, Ball, Size(u64), SizeAll, Edge(u64), Corner(u64), Middle }
+
+/// What the handles are drawn for.
+@derive(Copy, Eq)
+struct Frame {
+    eye: render.Eye
+    /// The size of the picture in points.
+    w: f32
+    h: f32
+    /// Where the handles stand, and how their axes lie.
+    at: math.Vec3
+    turn: math.Quat
+}
+
+/// What goes on while somebody drags a handle.
+@derive(std.Default)
+struct Drag {
+    grip: Grip = .Nothing
+    /// The place of the mouse when it began, and its way since then.
+    x: f32 = 0.0
+    y: f32 = 0.0
+    frame: Option<Frame> = .None
+    /// Where the ray of the mouse met the handle when it began.
+    start: math.Vec3 = math.Vec3 { x: 0.0, y: 0.0, z: 0.0 }
+    /// The way on the screen that turns a ring.
+    way: (f32, f32) = (1.0, 0.0)
+    /// The places of the chosen objects when it began.
+    old: Vec<(u64, math.DMat4, scene.Place)> = []
+    /// Words beside the mouse, such as the angle.
+    note: str = ""
+    moved: bool = false
+}
+
+fn axis(i: u64) -> math.Vec3 { match i { 0 => math.Vec3.X, 1 => math.Vec3.Y, _ => math.Vec3.Z } }
+fn Frame.axis(f: Frame, i: u64) -> math.Vec3 { f.turn.mul_vec3(axis(i)) }
+fn Frame.wide(f: Frame) -> f32 { f.w / std.f32.max(f.h, 1.0) }
+
+/// Where a place of the scene is, in points from the top left corner of the picture.
+fn Frame.point(f: Frame, p: math.Vec3) -> Option<(f32, f32)> { if f.eye.place(p, f.wide()) is .Some(x) { .Some((x.0 * f.w, x.1 * f.h)) } else { .None } }
+fn Frame.ray(f: Frame, x: f32, y: f32) -> (math.Vec3, math.Vec3) { f.eye.ray(x / f.w, y / f.h, f.wide()) }
+
+/// How long a point on the screen is at a place, in meters.
+fn Frame.grain(f: Frame, p: math.Vec3) -> f32 {
+    let deep = if f.eye.flat { 1.0 } else { std.f32.max(p.sub(f.eye.position).dot(f.eye.ahead()), 0.01) }
+    f.eye.reach() * deep * 2.0 / std.f32.max(f.h, 1.0)
+}
+/// The length of an arrow in meters, so that it is always as long on the screen.
+fn Frame.size(f: Frame) -> f32 { f.grain(f.at) * 82.0 }
+
+/// Where a ray meets a plane.
+pub fn meet_plane(from: math.Vec3, way: math.Vec3, at: math.Vec3, normal: math.Vec3) -> Option<math.Vec3> {
+    let speed = way.dot(normal)
+    if std.f32.abs(speed) < 0.000001 { return .None }
+    let t = at.sub(from).dot(normal) / speed
+    if t < 0.0 { .None } else { .Some(from.add(way.scale(t))) }
+}
+/// The place on a line that is nearest to a ray, in lengths of `along`.
+pub fn nearest_on_line(at: math.Vec3, along: math.Vec3, from: math.Vec3, way: math.Vec3) -> f32 {
+    let w = at.sub(from)
+    let (a, b, c, d, e) = (along.dot(along), along.dot(way), way.dot(way), along.dot(w), way.dot(w))
+    let n = a * c - b * b
+    if std.f32.abs(n) < 0.0000001 { 0.0 } else { (b * e - c * d) / n }
+}
+
+/// How far a place on the screen is from a line, and where on the line it is nearest, from 0 to 1.
+pub fn to_segment(px: f32, py: f32, a: (f32, f32), b: (f32, f32)) -> (f32, f32) {
+    let (dx, dy) = (b.0 - a.0, b.1 - a.1)
+    let long = dx * dx + dy * dy
+    let t = if long < 0.0001 { 0.0 } else { std.f32.clamp(((px - a.0) * dx + (py - a.1) * dy) / long, 0.0, 1.0) }
+    let (x, y) = (a.0 + dx * t - px, a.1 + dy * t - py)
+    (std.f32.sqrt(x * x + y * y), t)
+}
+
+/// The side of each axis that looks toward the camera, for the flat parts.
+priv fn Frame.sides(f: Frame) -> [f32; 3] {
+    let to = if f.eye.flat { f.eye.ahead().neg() } else { f.eye.position.sub(f.at) }
+    let out: [f32; 3] = [1.0, 1.0, 1.0]
+    for i in 0..3 { if f.axis(i).dot(to) < 0.0 { out[i] = -1.0 } }
+    out
+}
+/// An axis that points straight at the camera cannot be dragged, so it fades away.
+priv fn Frame.slant(f: Frame, i: u64) -> f32 {
+    let to = if f.eye.flat { f.eye.ahead() } else { f.at.sub(f.eye.position).normalize_or_zero() }
+    let d = std.f32.abs(f.axis(i).dot(to))
+    std.f32.clamp((0.995 - d) / 0.03, 0.0, 1.0)
+}
+priv fn ring_point(f: Frame, normal: math.Vec3, a: math.Vec3, size: f32, angle: f32) -> math.Vec3 { f.at.add(a.scale(std.f32.cos(angle) * size)).add(normal.cross(a).scale(std.f32.sin(angle) * size)) }
+
+/// The part of the handles that the mouse is on. `corners` belong to the Rect tool.
+fn Frame.over(f: Frame, tool: Tool, x: f32, y: f32, corners: Vec<math.Vec3>) -> Grip {
+    let size = f.size()
+    let .Some(middle) = f.point(f.at) else { return .Nothing }
+    let (mx, my) = (x - middle.0, y - middle.1)
+    let far = std.f32.sqrt(mx * mx + my * my)
+    let (moves, turns, sizes) = (tool == .Move || tool == .Transform, tool == .Rotate || tool == .Transform, tool == .Scale || tool == .Transform)
+    if sizes && far < 8.0 { return .SizeAll }
+    if tool == .Rect {
+        for i in 0..corners.len() { if f.point(corners[i]) is .Some(p) { if std.f32.abs(p.0 - x) < 7.0 && std.f32.abs(p.1 - y) < 7.0 { return .Corner(i) } } }
+        if far < 7.0 { return .Middle }
+        for i in 0..corners.len() { if f.point(corners[i]) is .Some(a) { if f.point(corners[(i + 1) % corners.len()]) is .Some(b) { if to_segment(x, y, a, b).0 < 5.0 { return .Edge(i) } } } }
+        return .Nothing
+    }
+    // The flat squares lie in front of the arrows.
+    if moves {
+        let s = f.sides()
+        let (from, way) = f.ray(x, y)
+        for i in 0..3 {
+            let (b, c) = ((i + 1) % 3, (i + 2) % 3)
+            if f.slant(b) < 0.3 && f.slant(c) < 0.3 { continue }
+            if meet_plane(from, way, f.at, f.axis(i)) is .Some(p) {
+                let d = p.sub(f.at)
+                let (u, v) = (d.dot(f.axis(b)) * s[b] / size, d.dot(f.axis(c)) * s[c] / size)
+                if u > 0.0 && v > 0.0 && u < 0.24 && v < 0.24 && std.f32.abs(f.axis(i).dot(way.normalize_or_zero())) > 0.08 { return .Flat(i) }
+            }
+        }
+    }
+    let best: f32 = 8.0
+    let out: Grip = .Nothing
+    for i in 0..3 {
+        if f.slant(i) < 0.3 { continue }
+        let long = if tool == .Transform { 1.25 } else { 1.17 }
+        if moves || tool == .Scale { if f.point(f.at.add(f.axis(i).scale(size * long))) is .Some(tip) {
+            let (d, t) = to_segment(x, y, middle, tip)
+            if d < best && t > 0.16 { best = d; out = if moves { .Arrow(i) } else { .Size(i) } }
+        } }
+    }
+    if turns {
+        let ring = if tool == .Transform { size * 0.82 } else { size }
+        for i in 0..3 {
+            let normal = f.axis(i)
+            let a = f.axis((i + 1) % 3)
+            let last: Option<(f32, f32)> = .None
+            for n in 0..49u32 {
+                let p = ring_point(f, normal, a, ring, n.to_f32() / 48.0 * 6.283_185_5)
+                let here = if f.behind(p) { .None } else { f.point(p) }
+                if last is .Some(q) { if here is .Some(h) { let (d, _) = to_segment(x, y, q, h); if d < best { best = d; out = .Ring(i) } } }
+                last = here
+            }
+        }
+        if tool == .Rotate && out == .Nothing { if std.f32.abs(far - 82.0 * 1.12) < 6.0 { out = .ViewRing } else if far < 82.0 { out = .Ball } }
+    }
+    out
+}
+
+/// The half of a ring that lies behind the middle does not show.
+priv fn Frame.behind(f: Frame, p: math.Vec3) -> bool {
+    let to = if f.eye.flat { f.eye.ahead() } else { f.at.sub(f.eye.position) }
+    p.sub(f.at).dot(to.normalize_or_zero()) > 0.02 * f.size()
+}
+
+/// The colors of handles, from the Preferences.
+@derive(Copy, Eq) struct HandleColors { axes: [gfx.Color; 3], chosen: gfx.Color }
+
+/// Draws the handles into `help`. `over` is the part that the mouse is on or that is being dragged.
+fn Frame.draw(f: Frame, tool: Tool, over: Grip, colors: HandleColors, st: Stage, corners: Vec<math.Vec3>, mut help: render.Helpers) {
+    let size = f.size()
+    let gray = gfx.Color { r: 0.85, g: 0.85, b: 0.85, a: 0.9 }
+    let (moves, turns, sizes) = (tool == .Move || tool == .Transform, tool == .Rotate || tool == .Transform, tool == .Scale || tool == .Transform)
+    if turns {
+        let ring = if tool == .Transform { size * 0.82 } else { size }
+        if over is .Ring(i) { f.draw_sector(i, ring, colors, mut help) }
+        for i in 0..3 {
+            let normal = f.axis(i)
+            let a = f.axis((i + 1) % 3)
+            let color = if over == .Ring(i) { colors.chosen } else { colors.axes[i] }
+            for n in 0..72u32 {
+                let (p, q) = (ring_point(f, normal, a, ring, n.to_f32() / 72.0 * 6.283_185_5), ring_point(f, normal, a, ring, (n + 1).to_f32() / 72.0 * 6.283_185_5))
+                if f.behind(p) || f.behind(q) { continue }
+                help.top_lines.push(render.Line { a: p, b: q, color, width: 2.0 })
+            }
+        }
+        let ahead = if f.eye.flat { f.eye.ahead() } else { f.at.sub(f.eye.position).normalize_or_zero() }
+        let side = f.eye.up().cross(ahead).normalize_or_zero()
+        for (r, color) in [(ring, gui.fade(gray, 0.35)), (size * 1.12, if over == .ViewRing { colors.chosen } else { gui.fade(gray, 0.8) })] {
+            if tool == .Transform && r > ring { continue }
+            for n in 0..72u32 { help.top_lines.push(render.Line { a: ring_point(f, ahead, side, r, n.to_f32() / 72.0 * 6.283_185_5), b: ring_point(f, ahead, side, r, (n + 1).to_f32() / 72.0 * 6.283_185_5), color, width: 1.5 }) }
+        }
+    }
+    if moves {
+        let s = f.sides()
+        for i in 0..3 {
+            let (b, c) = ((i + 1) % 3, (i + 2) % 3)
+            if f.slant(b) < 0.3 && f.slant(c) < 0.3 { continue }
+            let color = if over == .Flat(i) { colors.chosen } else { colors.axes[i] }
+            let (u, v) = (f.axis(b).scale(s[b] * size * 0.24), f.axis(c).scale(s[c] * size * 0.24))
+            // A flat square is a quad: its own x and y become the two sides.
+            help.handles.push(render.Solid { shape: st.shape("Quad"), matrix: math.Mat4.from_cols(u.extend(0.0), v.extend(0.0), f.axis(i).scale(size * 0.01).extend(0.0), f.at.add(u.add(v).scale(0.5)).extend(1.0)), color: gui.fade(color, if over == .Flat(i) { 0.55 } else { 0.22 }) })
+            for (p, q) in [(u, u.add(v)), (v, u.add(v))] { help.top_lines.push(render.Line { a: f.at.add(p), b: f.at.add(q), color: gui.fade(color, 0.9), width: 1.2 }) }
+        }
+    }
+    if moves || tool == .Scale {
+        for i in 0..3 {
+            let slant = f.slant(i)
+            if slant <= 0.0 { continue }
+            let color = gui.fade(if over == .Arrow(i) || over == .Size(i) { colors.chosen } else { colors.axes[i] }, slant)
+            let from = if tool == .Transform { 1.05 } else { 0.0f32 }
+            let long = if tool == .Transform { 1.1 } else { 1.0f32 }
+            help.top_lines.push(render.Line { a: f.at.add(f.axis(i).scale(size * from)), b: f.at.add(f.axis(i).scale(size * long)), color, width: 2.4 })
+            let tip = f.at.add(f.axis(i).scale(size * long))
+            if moves {
+                let wide = size * 0.15
+                help.handles.push(render.Solid { shape: st.shape("cone"), matrix: math.Mat4.from_scale_rotation_translation(math.Vec3 { x: wide, y: size * 0.24, z: wide }, math.Quat.from_rotation_arc(math.Vec3.Y, f.axis(i)), tip.sub(f.axis(i).scale(size * 0.05))), color })
+            } else { help.handles.push(render.Solid { shape: st.shape("Cube"), matrix: math.Mat4.from_scale_rotation_translation(math.Vec3 { x: 0.12, y: 0.12, z: 0.12 }.scale(size), f.turn, tip), color }) }
+        }
+    }
+    if sizes { help.handles.push(render.Solid { shape: st.shape("Cube"), matrix: math.Mat4.from_scale_rotation_translation(math.Vec3 { x: 0.14, y: 0.14, z: 0.14 }.scale(size), f.turn, f.at), color: if over == .SizeAll { colors.chosen } else { gray } }) }
+    if tool == .Rect && corners.len() == 4 {
+        let blue = gfx.Color { r: 0.42, g: 0.62, b: 0.95, a: 1.0 }
+        for i in 0..4 {
+            let on = over == .Edge(i)
+            help.top_lines.push(render.Line { a: corners[i], b: corners[(i + 1) % 4], color: if on { colors.chosen } else { gfx.Color { r: 0.9, g: 0.9, b: 0.9, a: 0.85 } }, width: if on { 2.5 } else { 1.4 } })
+            let g = f.grain(corners[i])
+            help.handles.push(render.Solid { shape: st.shape("Sphere"), matrix: math.Mat4.from_scale_rotation_translation(math.Vec3 { x: 1.0, y: 1.0, z: 1.0 }.scale(g * 9.0), math.Quat.IDENTITY, corners[i]), color: if over == .Corner(i) { colors.chosen } else { blue } })
+        }
+        let g = f.grain(f.at)
+        help.handles.push(render.Solid { shape: st.shape("Sphere"), matrix: math.Mat4.from_scale_rotation_translation(math.Vec3 { x: 1.0, y: 1.0, z: 1.0 }.scale(g * 8.0), math.Quat.IDENTITY, f.at), color: if over == .Middle { colors.chosen } else { blue } })
+    }
+}
+
+/// Fills the ring that the mouse is on very lightly, which shows the plane that it turns in.
+priv fn Frame.draw_sector(f: Frame, i: u64, ring: f32, colors: HandleColors, mut help: render.Helpers) {
+    let normal = f.axis(i)
+    let a = f.axis((i + 1) % 3)
+    for n in 0..36u32 {
+        let p = ring_point(f, normal, a, ring, n.to_f32() / 36.0 * 6.283_185_5)
+        help.top_lines.push(render.Line { a: f.at, b: p, color: gui.fade(colors.axes[i], 0.10), width: 5.0 })
+    }
+}
+
+/// Rounds to steps, when there are any.
+pub fn in_steps(x: f64, step: f64) -> f64 { if step > 0.0 { std.f64.round(x / step) * step } else { x } }
+
+/// The snapping that counts while something is dragged: the grid, or steps from where it began.
+@derive(Copy, Eq, Show) struct Snap { grid: f64 = 0.0, move_by: f64 = 0.0, turn_by: f64 = 0.0, size_by: f64 = 0.0 }
+
+/// How far the handle was dragged, in meters along the axes of the scene.
+fn Drag.moved_by(d: Drag, x: f32, y: f32, snap: Snap) -> math.DVec3 {
+    let zero = math.DVec3 { x: 0.0, y: 0.0, z: 0.0 }
+    let .Some(f) = d.frame else { return zero }
+    let (from, way) = f.ray(x, y)
+    match d.grip {
+        .Arrow(i) => {
+            let along = f.axis(i)
+            let (from0, way0) = f.ray(d.x, d.y)
+            let long = (nearest_on_line(f.at, along, from, way) - nearest_on_line(f.at, along, from0, way0)).to_f64()
+            let way64 = math.DVec3.from_f32(along)
+            if snap.grid > 0.0 {
+                // On the grid: the place itself is round, as far as it lies along this axis.
+                let here = math.DVec3.from_f32(f.at).dot(way64)
+                return way64.scale(in_steps(here + long, snap.grid) - here)
+            }
+            way64.scale(in_steps(long, snap.move_by))
+        }
+        .Flat(_) | .Free | .Middle => {
+            let normal = if d.grip is .Flat(i) { f.axis(i) } else { f.eye.ahead() }
+            let .Some(to) = meet_plane(from, way, d.start, normal) else { return zero }
+            let long = math.DVec3.from_f32(to.sub(d.start))
+            let out = zero
+            if d.grip is .Flat(i) {
+                for n in [(i + 1) % 3, (i + 2) % 3] {
+                    let along = math.DVec3.from_f32(f.axis(n))
+                    let here = math.DVec3.from_f32(f.at).dot(along)
+                    let go = long.dot(along)
+                    out = out.add(along.scale(if snap.grid > 0.0 { in_steps(here + go, snap.grid) - here } else { in_steps(go, snap.move_by) }))
+                }
+                return out
+            }
+            if snap.grid > 0.0 || snap.move_by > 0.0 {
+                let by = if snap.grid > 0.0 { snap.grid } else { snap.move_by }
+                let here = if snap.grid > 0.0 { math.DVec3.from_f32(f.at) } else { zero }
+                return math.DVec3 { x: in_steps(here.x + long.x, by) - here.x, y: in_steps(here.y + long.y, by) - here.y, z: in_steps(here.z + long.z, by) - here.z }
+            }
+            long
+        }
+        _ => zero
+    }
+}
+
+/// How far the handle was turned: the axis in the scene and the angle in degrees.
+fn Drag.turned_by(d: Drag, x: f32, y: f32, snap: Snap) -> (math.DVec3, f64) {
+    let .Some(f) = d.frame else { return (math.DVec3.Y, 0.0) }
+    let ahead = if f.eye.flat { f.eye.ahead() } else { f.at.sub(f.eye.position).normalize_or_zero() }
+    if d.grip == .Ball {
+        // The mouse rolls a ball: to the right turns around up, down turns around right.
+        let (dx, dy) = ((x - d.x).to_f64(), (y - d.y).to_f64())
+        let long = std.f64.sqrt(dx * dx + dy * dy)
+        if long < 0.0001 { return (math.DVec3.Y, 0.0) }
+        let around = f.eye.up().scale((-dx / long).to_f32()).add(f.eye.right().scale((-dy / long).to_f32())).normalize_or_zero()
+        return (math.DVec3.from_f32(around), in_steps(long * 0.7, snap.turn_by))
+    }
+    let around = if d.grip is .Ring(i) { f.axis(i) } else { ahead }
+    let long = ((x - d.x) * d.way.0 + (y - d.y) * d.way.1).to_f64()
+    (math.DVec3.from_f32(around), in_steps(long / 82.0 * 57.295_779_513, snap.turn_by))
+}
+
+/// How much larger the handle was dragged, along each of its axes.
+fn Drag.sized_by(d: Drag, x: f32, y: f32, snap: Snap) -> math.DVec3 {
+    let one = math.DVec3 { x: 1.0, y: 1.0, z: 1.0 }
+    let .Some(f) = d.frame else { return one }
+    if d.grip == .SizeAll {
+        let by = std.f64.max(in_steps(1.0 + ((x - d.x) - (y - d.y)).to_f64() / 100.0, snap.size_by), -1000.0)
+        return one.scale(by)
+    }
+    if d.grip is .Size(i) {
+        let along = f.axis(i)
+        let (from, way) = f.ray(x, y)
+        let (from0, way0) = f.ray(d.x, d.y)
+        let long = (nearest_on_line(f.at, along, from, way) - nearest_on_line(f.at, along, from0, way0)) / f.size()
+        let by = in_steps(1.0 + long.to_f64(), snap.size_by)
+        return match i { 0 => math.DVec3 { x: by, ..one }, 1 => math.DVec3 { y: by, ..one }, _ => math.DVec3 { z: by, ..one } }
+    }
+    one
+}
+
+/// Begins to drag: keeps what matters from the moment when the button went down.
+fn Drag.begin(f: Frame, grip: Grip, x: f32, y: f32) -> Drag {
+    let d = Drag { grip, x, y, frame: .Some(f), start: f.at }
+    let (from, way) = f.ray(x, y)
+    if grip is .Flat(i) { d.start = meet_plane(from, way, f.at, f.axis(i)) ?? f.at }
+    if grip == .Free || grip == .Middle { d.start = meet_plane(from, way, f.at, f.eye.ahead()) ?? f.at }
+    if grip is .Ring(i) {
+        // The mouse goes along the ring as it lies on the screen where it was pressed.
+        let normal = f.axis(i)
+        let p = meet_ring(f, normal, from, way)
+        let along = normal.cross(p.sub(f.at)).normalize_or_zero()
+        if f.point(p) is .Some(a) { if f.point(p.add(along.scale(f.size() * 0.1))) is .Some(b) { d.way = unit((b.0 - a.0, b.1 - a.1)) } }
+    }
+    if grip == .ViewRing { if f.point(f.at) is .Some(m) { d.way = unit((y - m.1, m.0 - x)) } }
+    d
+}
+priv fn unit(v: (f32, f32)) -> (f32, f32) { let long = std.f32.sqrt(v.0 * v.0 + v.1 * v.1); if long < 0.0001 { (1.0, 0.0) } else { (v.0 / long, v.1 / long) } }
+
+/// The place on a ring that is nearest to a ray.
+priv fn meet_ring(f: Frame, normal: math.Vec3, from: math.Vec3, way: math.Vec3) -> math.Vec3 {
+    let a = if std.f32.abs(normal.y) > 0.9 { math.Vec3.X } else { math.Vec3.Y }
+    let side = a.sub(normal.scale(a.dot(normal))).normalize_or_zero()
+    let best = f.at
+    let near: f32 = 3.0e38
+    for n in 0..72u32 {
+        let p = ring_point(f, normal, side, f.size(), n.to_f32() / 72.0 * 6.283_185_5)
+        let t = p.sub(from).dot(way) / std.f32.max(way.length_sq(), 0.0000001)
+        let d = from.add(way.scale(t)).sub(p).length_sq()
+        if d < near && !f.behind(p) { near = d; best = p }
+    }
+    best
+}

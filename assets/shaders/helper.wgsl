@@ -14,6 +14,9 @@ struct View {
     // Which plane holds the grid: 1 at x, y or z. w is where it cuts that axis.
     plane: vec4f,
     grid_color: vec4f,
+    // The lines around chosen things, and around what is inside them.
+    edge: vec4f,
+    inner_edge: vec4f,
 }
 
 @group(0) @binding(0) var<uniform> view: View;
@@ -67,7 +70,7 @@ struct Drawn {
     return Drawn(vec4f(view.grid_color.rgb * a, a), clamp(p.z / max(p.w, 0.00001), 0.0, 1.0) * shows);
 }
 
-// The edge around chosen things: orange, and blue around what is inside them.
+// The edge around chosen things, and around what is inside them.
 @fragment fn fs_edge(r: Ray) -> @location(0) vec4f {
     let at = vec2i(r.screen.xy);
     let last = vec2i(textureDimensions(mask)) - 1;
@@ -81,8 +84,8 @@ struct Drawn {
     } }
     // Only around the whole, not between its parts.
     let edge = max(most - max(here.r, here.g), vec2f(0.0));
-    if (edge.r >= edge.g) { return vec4f(vec3f(1.0, 0.4, 0.0) * edge.r, edge.r); }
-    return vec4f(vec3f(0.37, 0.55, 0.85) * edge.g, edge.g);
+    if (edge.r >= edge.g) { return vec4f(view.edge.rgb, 1.0) * edge.r * view.edge.a; }
+    return vec4f(view.inner_edge.rgb, 1.0) * edge.g * view.inner_edge.a;
 }
 
 struct Painted {

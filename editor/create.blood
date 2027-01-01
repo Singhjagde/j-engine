@@ -1,0 +1,137 @@
+/// New objects for the GameObject menu, and what the menu does with the chosen ones.
+namespace editor
+
+@derive(Copy, Eq, Show)
+pub enum New { Empty, EmptyChild, Cube, Sphere, Capsule, Cylinder, Plane, Quad, Sprite, LineShape, Sun, Point, Spot, Camera }
+
+pub fn New.title(n: New) -> str {
+    match n { .Empty => "Create Empty", .EmptyChild => "Create Empty Child", .Sun => "Directional Light", .Point => "Point Light", .Spot => "Spotlight", .Cube => "Cube", .Sphere => "Sphere", .Capsule => "Capsule", .Cylinder => "Cylinder", .Plane => "Plane", .Quad => "Quad", .Sprite => "Square", .LineShape => "Line", .Camera => "Camera" }
+}
+pub fn New.icon(n: New) -> str {
+    match n { .Empty | .EmptyChild => "object", .Sun => "c-sun", .Point => "c-light", .Spot => "c-spot", .Camera => "c-camera", .Sprite => "c-sprite", .LineShape => "c-line", _ => "c-mesh" }
+}
+
+/// An object as the menu makes it.
+pub fn new_object(k: scene.Kinds, n: New) -> scene.Object {
+    let shape: (str, str) = match n {
+        .Cube => ("Cube", "BoxCollider"), .Sphere => ("Sphere", "SphereCollider"), .Capsule => ("Capsule", "CapsuleCollider"), .Cylinder => ("Cylinder", "CapsuleCollider")
+        .Plane => ("Plane", "MeshCollider"), .Quad => ("Quad", "MeshCollider"), _ => ("", "")
+    }
+    if !shape.0.is_empty() {
+        let mesh = k.make("MeshFilter")
+        k.set(mut mesh, "mesh", .Asset(shape.0.clone()))
+        return scene.Object { name: shape.0.clone(), parts: [mesh, k.make("MeshRenderer"), k.make(shape.1)] }
+    }
+    match n {
+        .Sun | .Point | .Spot => {
+            let light = k.make("Light")
+            k.set(mut light, "type", .Pick(match n { .Sun => 0, .Spot => 1, _ => 2 }))
+            if n == .Sun { k.set(mut light, "shadows", .Pick(2)); k.set(mut light, "color", .Color(scene.color_from("#fff4d6") ?? scene.Four {})) }
+            let o = scene.Object { name: match n { .Sun => "Directional Light", .Spot => "Spot Light", _ => "Point Light" }, parts: [light] }
+            if n == .Sun { o.place.set_euler(math.DVec3 { x: 50.0, y: -30.0, z: 0.0 }) }
+            if n == .Spot { o.place.set_euler(math.DVec3 { x: 90.0, y: 0.0, z: 0.0 }) }
+            o
+        }
+        .Camera => scene.Object { name: "Camera", parts: [k.make("Camera"), k.make("AudioListener")] }
+        .Sprite => scene.Object { name: "Square", parts: [k.make("SpriteRenderer")] }
+        .LineShape => scene.Object { name: "Line", parts: [k.make("LineRenderer")] }
+        _ => scene.Object {}
+    }
+}
+
+/// Puts a new object into the scene: inside `parent`, or where the Scene view looks.
+fn App.make(mut a: App, n: New, parent: u64) {
+    let up = if n == .EmptyChild && parent == 0 { a.doc.active() } else { parent }
+    let o = new_object(a.kinds, n)
+    o.name = a.doc.scene.free_name(o.name, up)
+    if up == 0 { o.place.position = a.place_for_new() }
+    let name = o.name.clone()
+    let id = a.doc.scene.add(o, up)
+    a.acting("Create $name")
+    a.choose([id])
+    a.rename_object(id)
+}
+
+/// The middle of what the Scene view looks at, in round numbers.
+priv fn App.place_for_new(a: App) -> math.DVec3 {
+    let p = a.views[a.view_at()].now.pivot
+    math.DVec3 { x: std.f64.round(p.x * 2.0) / 2.0, y: std.f64.round(p.y * 2.0) / 2.0, z: std.f64.round(p.z * 2.0) / 2.0 }
+}
+
+/// Puts the chosen objects into a new empty one.
+fn App.make_parent(mut a: App) {
+    let tops = a.doc.scene.tops(a.doc.chosen)
+    if tops.is_empty() { return }
+    let parent = a.doc.scene.parent(tops[0])
+    let at = a.doc.scene.rank(tops[0])
+    let middle = math.DVec3 { x: 0.0, y: 0.0, z: 0.0 }
+    for id in tops { middle = middle.add(a.doc.scene.position(id)) }
+    let id = a.doc.scene.add(scene.Object { name: a.doc.scene.free_name("GameObject", parent) }, parent)
+    a.doc.scene.set_position(id, scene.tidy3(middle.scale(1.0 / tops.len().to_f64())))
+    let _ = a.doc.scene.move_to([id], parent, at)
+    let _ = a.doc.scene.move_to(tops, id, 0)
+    a.doc.open.insert(id, true)
+    a.acting("Create Empty Parent")
+    a.choose([id])
+    a.rename_object(id)
+}
+
+/// Moves the parent to the middle of its children, which stay where they are.
+fn App.center_on_children(mut a: App) {
+    for id in a.doc.chosen.clone() {
+        let kids = a.doc.scene.kids(id)
+        if kids.is_empty() { continue }
+        let middle = math.DVec3 { x: 0.0, y: 0.0, z: 0.0 }
+        for k in kids { middle = middle.add(a.doc.scene.position(k)) }
+        let old = [(k, a.doc.scene.position(k)) for k in kids]
+        a.doc.scene.set_position(id, scene.tidy3(middle.scale(1.0 / kids.len().to_f64())))
+        for (k, p) in old { a.doc.scene.set_position(k, scene.tidy3(p)) }
+    }
+    a.acting("Center On Children")
+}
+
+/// Moves the chosen objects among their brothers and sisters, to the front or the end.
+fn App.to_end(mut a: App, first: bool) {
+    let tops = a.doc.scene.tops(a.doc.chosen)
+    for i in 0..tops.len() { let id = tops[if first { tops.len() - 1 - i } else { i }]; let parent = a.doc.scene.parent(id); let _ = a.doc.scene.move_to([id], parent, if first { 0 } else { a.doc.scene.kids(parent).len() }) }
+    a.acting(if first { "Set as First Sibling" } else { "Set as Last Sibling" })
+}
+
+/// Adds a component to every chosen object, with those that it needs. `kind` is its place in the table.
+fn App.add_part(mut a: App, kind: u64) {
+    let k = a.kinds.list[kind]
+    let (name, label) = (k.name.clone(), k.label.clone())
+    for id in a.doc.chosen.clone() {
+        for n in a.kinds.list[kind].needs.clone() {
+            let need = a.kinds.find(n) ?? 0
+            if a.doc.scene.copy_of(id).part(need).is_none() { let p = a.kinds.make_at(need); a.doc.scene.change(id) { mut o => o.parts.push(p.clone()) } }
+        }
+        if a.kinds.list[kind].single && a.doc.scene.copy_of(id).part(kind).is_some() {
+            a.say(.Warning, "Can't add $label to ${a.doc.scene.name(id)}: an object can only have one.")
+            continue
+        }
+        let p = a.kinds.make_at(kind)
+        a.fit_part(id, mut p, name)
+        a.doc.scene.change(id) { mut o => o.parts.push(p.clone()) }
+    }
+    a.acting("Add $label")
+}
+
+/// A new collider takes the size of the shape that its object shows.
+fn App.fit_part(mut a: App, id: u64, mut p: scene.Part, name: str) {
+    if !name.ends_with("Collider") && name != "CharacterController" { return }
+    let filter = a.kinds.find("MeshFilter") ?? 0
+    let o = a.doc.scene.copy_of(id)
+    let .Some(at) = o.part(filter) else { return }
+    let mesh = a.kinds.text(o.parts[at], "mesh")
+    let .Some((low, high)) = a.stage.mesh_box(a.draw, mesh) else { return }
+    let size = high.sub(low)
+    let middle = high.add(low).scale(0.5)
+    a.kinds.set(mut p, "center", .Vector(scene.four(scene.tidy3(math.DVec3.from_f32(middle)))))
+    match name {
+        "BoxCollider" => a.kinds.set(mut p, "size", .Vector(scene.four(scene.tidy3(math.DVec3.from_f32(size)))))
+        "SphereCollider" => a.kinds.set(mut p, "radius", .Number(scene.tidy(std.f32.max(size.x, std.f32.max(size.y, size.z)).to_f64() * 0.5)))
+        "CapsuleCollider" | "CharacterController" => { a.kinds.set(mut p, "radius", .Number(scene.tidy(std.f32.max(size.x, size.z).to_f64() * 0.5))); a.kinds.set(mut p, "height", .Number(scene.tidy(size.y.to_f64()))) }
+        _ => {}
+    }
+}

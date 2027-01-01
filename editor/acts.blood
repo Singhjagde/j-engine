@@ -1,16 +1,17 @@
-/// Everything that menus, buttons, shortcuts and the command palette can start.
+/// Everything that menus, buttons and shortcuts can start.
 namespace editor
 
 @derive(Copy, Eq, Show)
 pub enum Act {
-    NewScene, InheritScene, OpenScene, ReopenScene, CloseScene, SaveScene, SaveSceneAs, SaveAll, QuickOpen, Undo, Redo, Revert, Quit
-    ProjectSettings, FindInFiles, Export, ShowProject, Reload, ToProjects
-    ShowShapes, ShowPaths, SyncScenes, SyncScripts
-    EditorSettings, Palette, SaveLayout, DeleteLayout, DefaultLayout, Shot, FullScreen, SettingsFolder
-    SearchHelp, Docs, CopyInfo, ReportBug, Suggest, About
-    To(View), Wide
-    Play, Pause, Stop, PlayScene, PlayOther
-    FlipDock(Dock), FlipBottom(Bottom), UseLayout(u64), DropLayout(u64)
+    NewScene, OpenScene, Recent(u64), Save, SaveAs, SaveTemplate, NewProject, OpenProject, SaveProject, Build, BuildRun, Exit
+    Undo, Redo, SelectAll, DeselectAll, SelectChildren, SelectRoot, Invert, Cut, Copy, Paste, PasteInside, Duplicate, Rename, Delete
+    Frame, LockView, Search, Play, Pause, Step
+    NewFolder, NewScript, NewSceneFile, NewMaterial, NewPhysics, NewPrefab, ShowInExplorer, OpenFile, CopyPath, Import, Dependencies, Refresh, Properties
+    Make(New), MakeParent, Later(u64), Center, ClearParent, First, Last, MoveToView, AlignWithView, AlignView, FlipActive
+    AddPart, AddKind(u64)
+    NextWin, LastWin, Show(Win), Use(u64), UseOwn(u64), SaveLayout, DropLayout(u64), ResetLayouts, Maximize, FullScreen, Shot
+    Manual, Scripting, ReportBug, Suggest, CopyInfo, SettingsFolder, Licenses, About
+    Tool(u64), Pivot, Space, FlipSnap, GridLess, GridMore, GridPush, GridReset, Flat2D
 }
 
 /// One line of the list of commands.
@@ -30,7 +31,7 @@ pub struct ActInfo {
 /// What each stage of the plan is called.
 pub fn stage_name(stage: u64) -> str {
     match stage {
-        2 => "building a scene", 3 => "code in Blood", 4 => "3D", 5 => "2D", 6 => "animation, sound and game menus", 7 => "easy mode", 8 => "export and share"
+        2 => "scenes", 3 => "scripts in Blood", 4 => "3D worlds", 5 => "2D", 6 => "animation, sound and game menus", 7 => "easy mode", 8 => "build and share"
         _ => "a later stage"
     }
 }
@@ -42,70 +43,128 @@ pub fn ActInfo.not_yet(x: ActInfo) -> str { "${x.name.replace("…", "")} is not
 priv fn key(k: u32) -> Option<gui.Shortcut> { .Some(gui.Shortcut { key: k }) }
 priv fn ctrl(k: u32) -> Option<gui.Shortcut> { .Some(gui.Shortcut { key: k, ctrl: true }) }
 priv fn ctrl_shift(k: u32) -> Option<gui.Shortcut> { .Some(gui.Shortcut { key: k, ctrl: true, shift: true }) }
+priv fn ctrl_alt(k: u32) -> Option<gui.Shortcut> { .Some(gui.Shortcut { key: k, ctrl: true, alt: true }) }
+priv fn alt_shift(k: u32) -> Option<gui.Shortcut> { .Some(gui.Shortcut { key: k, alt: true, shift: true }) }
 priv fn shift(k: u32) -> Option<gui.Shortcut> { .Some(gui.Shortcut { key: k, shift: true }) }
 
 priv fn row(mut out: Vec<ActInfo>, act: Act, id: str, group: str, name: str, icon: str, stage: u64, start: Option<gui.Shortcut>) {
     out.push(ActInfo { act, id: id.clone(), name: name.clone(), group: group.clone(), icon: icon.clone(), stage, start, now: start })
 }
 
+/// The things that a later stage adds to the GameObject menu: their menu, name, icon and stage.
+pub fn later_objects() -> Vec<(str, str, str, u64)> {
+    [
+        ("3D Object", "Text - TextMeshPro", "c-text", 6), ("3D Object", "Ragdoll…", "c-character", 4), ("3D Object", "Terrain", "c-terrain", 4), ("3D Object", "Tree", "c-terrain", 4), ("3D Object", "Wind Zone", "c-wind", 4)
+        ("Effects", "Particle System", "c-particles", 4), ("Effects", "Trail", "c-trail", 4)
+        ("Light", "Area Light", "c-area", 4), ("Light", "Reflection Probe", "c-probe", 4), ("Light", "Light Probe Group", "c-probe", 4)
+        ("Audio", "Audio Source", "c-audio", 6), ("Audio", "Audio Reverb Zone", "c-reverb", 6)
+        ("Video", "Video Player", "c-video", 6)
+        ("UI (Canvas)", "Image", "c-image", 6), ("UI (Canvas)", "Text - TextMeshPro", "c-text", 6), ("UI (Canvas)", "Button - TextMeshPro", "c-button", 6), ("UI (Canvas)", "Toggle", "c-toggle", 6), ("UI (Canvas)", "Slider", "c-slider", 6), ("UI (Canvas)", "Panel", "c-image", 6), ("UI (Canvas)", "Canvas", "c-canvas", 6), ("UI (Canvas)", "Event System", "c-event", 6)
+        ("Rendering", "Global Volume", "c-volume", 4)
+    ]
+}
+
 pub fn all_acts() -> Vec<ActInfo> {
     let a: Vec<ActInfo> = []
-    row(mut a, .NewScene, "new_scene", "Scene", "New Scene", "plus", 2, ctrl('N'))
-    row(mut a, .InheritScene, "new_inherited_scene", "Scene", "New Inherited Scene…", "", 2, ctrl_shift('N'))
-    row(mut a, .OpenScene, "open_scene", "Scene", "Open Scene…", "folder-open", 2, ctrl('O'))
-    row(mut a, .ReopenScene, "reopen_scene", "Scene", "Reopen Closed Scene", "", 2, ctrl_shift('T'))
-    row(mut a, .CloseScene, "close_scene", "Scene", "Close Scene", "close", 2, ctrl_shift('W'))
-    row(mut a, .SaveScene, "save_scene", "Scene", "Save Scene", "save", 2, ctrl('S'))
-    row(mut a, .SaveSceneAs, "save_scene_as", "Scene", "Save Scene As…", "", 2, ctrl_shift('S'))
-    row(mut a, .SaveAll, "save_all", "Scene", "Save All Scenes", "", 2, .None)
-    row(mut a, .QuickOpen, "quick_open", "Scene", "Quick Open…", "search", 0, .Some(gui.Shortcut { key: 'O', shift: true, alt: true }))
-    row(mut a, .Undo, "undo", "Scene", "Undo", "undo", 2, ctrl('Z'))
-    row(mut a, .Redo, "redo", "Scene", "Redo", "redo", 2, ctrl_shift('Z'))
-    row(mut a, .Revert, "revert_scene", "Scene", "Revert Scene", "", 2, .None)
-    row(mut a, .Quit, "quit", "Scene", "Quit", "quit", 0, ctrl('Q'))
+    row(mut a, .NewScene, "new_scene", "File", "New Scene", "c-scene", 0, ctrl('N'))
+    row(mut a, .OpenScene, "open_scene", "File", "Open Scene", "folder-open", 0, ctrl('O'))
+    row(mut a, .Save, "save", "File", "Save", "save", 0, ctrl('S'))
+    row(mut a, .SaveAs, "save_as", "File", "Save As…", "", 0, ctrl_shift('S'))
+    row(mut a, .SaveTemplate, "save_template", "File", "Save As Scene Template…", "", 7, .None)
+    row(mut a, .NewProject, "new_project", "File", "New Project…", "", 0, .None)
+    row(mut a, .OpenProject, "open_project", "File", "Open Project…", "", 0, .None)
+    row(mut a, .SaveProject, "save_project", "File", "Save Project", "", 0, .None)
+    row(mut a, .Build, "build_profiles", "File", "Build Profiles", "export", 8, ctrl_shift('B'))
+    row(mut a, .BuildRun, "build_and_run", "File", "Build And Run", "", 8, ctrl('B'))
+    row(mut a, .Exit, "exit", "File", "Exit", "quit", 0, .None)
 
-    row(mut a, .ProjectSettings, "project_settings", "Project", "Project Settings…", "settings", 0, .None)
-    row(mut a, .FindInFiles, "find_in_files", "Project", "Find in Files…", "search", 3, ctrl_shift('F'))
-    row(mut a, .Export, "export", "Project", "Export…", "export", 8, .None)
-    row(mut a, .ShowProject, "show_project", "Project", "Show Project in File Manager", "folder-open", 0, .None)
-    row(mut a, .Reload, "reload_project", "Project", "Reload Current Project", "refresh", 0, .None)
-    row(mut a, .ToProjects, "to_projects", "Project", "Quit to Project List", "list", 0, ctrl_shift('Q'))
+    row(mut a, .Undo, "undo", "Edit", "Undo", "undo", 0, ctrl('Z'))
+    row(mut a, .Redo, "redo", "Edit", "Redo", "redo", 0, ctrl('Y'))
+    row(mut a, .Show(.History), "undo_history", "Edit", "Undo History", "history", 0, ctrl('U'))
+    row(mut a, .SelectAll, "select_all", "Edit", "Select All", "", 0, ctrl('A'))
+    row(mut a, .DeselectAll, "deselect_all", "Edit", "Deselect All", "", 0, shift('D'))
+    row(mut a, .SelectChildren, "select_children", "Edit", "Select Children", "", 0, shift('C'))
+    row(mut a, .SelectRoot, "select_prefab_root", "Edit", "Select Prefab Root", "", 4, ctrl_shift('R'))
+    row(mut a, .Invert, "invert_selection", "Edit", "Invert Selection", "", 0, ctrl('I'))
+    row(mut a, .Cut, "cut", "Edit", "Cut", "", 0, ctrl('X'))
+    row(mut a, .Copy, "copy", "Edit", "Copy", "copy", 0, ctrl('C'))
+    row(mut a, .Paste, "paste", "Edit", "Paste", "", 0, ctrl('V'))
+    row(mut a, .PasteInside, "paste_as_child", "Edit", "Paste As Child", "", 0, ctrl_shift('V'))
+    row(mut a, .Duplicate, "duplicate", "Edit", "Duplicate", "", 0, ctrl('D'))
+    row(mut a, .Rename, "rename", "Edit", "Rename", "", 0, key(gui.F1 + 1))
+    row(mut a, .Delete, "delete", "Edit", "Delete", "trash", 0, key(gui.DELETE))
+    row(mut a, .Frame, "frame_selected", "Edit", "Frame Selected in Scene", "", 0, key('F'))
+    row(mut a, .LockView, "lock_view", "Edit", "Lock View to Selected", "", 0, shift('F'))
+    row(mut a, .Search, "search_all", "Edit", "Search All…", "search", 0, ctrl('K'))
+    row(mut a, .Play, "play", "Edit", "Play", "play", 0, ctrl('P'))
+    row(mut a, .Pause, "pause", "Edit", "Pause", "pause", 0, ctrl_shift('P'))
+    row(mut a, .Step, "step", "Edit", "Step", "step", 0, ctrl_alt('P'))
+    row(mut a, .Show(.ProjectSettings), "project_settings", "Edit", "Project Settings…", "settings", 0, .None)
+    row(mut a, .Show(.Preferences), "preferences", "Edit", "Preferences…", "settings", 0, .None)
+    row(mut a, .Show(.Shortcuts), "shortcuts", "Edit", "Shortcuts…", "keyboard", 0, .None)
 
-    row(mut a, .ShowShapes, "show_collision_shapes", "Debug", "Visible Collision Shapes", "", 2, .None)
-    row(mut a, .ShowPaths, "show_paths", "Debug", "Visible Paths", "", 6, .None)
-    row(mut a, .SyncScenes, "sync_scenes", "Debug", "Synchronize Scene Changes", "", 2, .None)
-    row(mut a, .SyncScripts, "sync_scripts", "Debug", "Synchronize Script Changes", "", 3, .None)
+    row(mut a, .NewFolder, "create_folder", "Assets", "Folder", "folder", 0, .None)
+    row(mut a, .NewSceneFile, "create_scene", "Assets", "Scene", "c-scene", 0, .None)
+    row(mut a, .NewScript, "create_script", "Assets", "Blood Script", "c-script", 3, .None)
+    row(mut a, .NewPrefab, "create_prefab", "Assets", "Prefab", "prefab", 4, .None)
+    row(mut a, .NewMaterial, "create_material", "Assets", "Material", "material", 0, .None)
+    row(mut a, .NewPhysics, "create_physics_material", "Assets", "Physics Material", "c-physic", 0, .None)
+    row(mut a, .ShowInExplorer, "show_in_explorer", "Assets", "Show in Explorer", "", 0, .None)
+    row(mut a, .OpenFile, "open_asset", "Assets", "Open", "", 0, .None)
+    row(mut a, .CopyPath, "copy_path", "Assets", "Copy Path", "", 0, ctrl_alt('C'))
+    row(mut a, .Import, "import_asset", "Assets", "Import New Asset…", "import", 0, .None)
+    row(mut a, .Dependencies, "find_references", "Assets", "Find References In Scene", "", 0, .None)
+    row(mut a, .Refresh, "refresh", "Assets", "Refresh", "refresh", 0, ctrl('R'))
+    row(mut a, .Properties, "properties", "Assets", "Properties…", "", 0, .Some(gui.Shortcut { key: 'P', alt: true }))
 
-    row(mut a, .EditorSettings, "editor_settings", "Editor", "Editor Settings…", "settings", 0, .None)
-    row(mut a, .Palette, "command_palette", "Editor", "Command Palette…", "search", 0, ctrl_shift('P'))
-    row(mut a, .SaveLayout, "save_layout", "Editor", "Save Layout…", "layout", 0, .None)
-    row(mut a, .DeleteLayout, "delete_layout", "Editor", "Delete Layout…", "trash", 0, .None)
-    row(mut a, .DefaultLayout, "default_layout", "Editor", "Default Layout", "layout", 0, .None)
-    row(mut a, .Shot, "take_screenshot", "Editor", "Take Screenshot", "camera", 0, ctrl(gui.F1 + 11))
-    row(mut a, .FullScreen, "full_screen", "Editor", "Toggle Full Screen", "maximize", 0, shift(gui.F1 + 10))
-    row(mut a, .SettingsFolder, "settings_folder", "Editor", "Open Editor Settings Folder", "folder-open", 0, .None)
+    for (n, keys) in [(New.Empty, ctrl_shift('N')), (.EmptyChild, alt_shift('N')), (.Cube, .None), (.Sphere, .None), (.Capsule, .None), (.Cylinder, .None), (.Plane, .None), (.Quad, .None), (.Sprite, .None), (.LineShape, .None), (.Sun, .None), (.Point, .None), (.Spot, .None), (.Camera, .None)] {
+        row(mut a, .Make(n), "make_${n.title().replace(" ", "_")}", "GameObject", n.title(), n.icon(), 0, keys)
+    }
+    row(mut a, .MakeParent, "create_empty_parent", "GameObject", "Create Empty Parent", "object", 0, ctrl_shift('G'))
+    let more = later_objects()
+    for i in 0..more.len() { row(mut a, .Later(i), "later_${more[i].0}_${more[i].1}", "GameObject", more[i].1, more[i].2, more[i].3, .None) }
+    row(mut a, .Center, "center_on_children", "GameObject", "Center On Children", "", 0, .None)
+    row(mut a, .ClearParent, "clear_parent", "GameObject", "Clear Parent", "", 0, .None)
+    row(mut a, .First, "first_sibling", "GameObject", "Set as first sibling", "", 0, ctrl('='))
+    row(mut a, .Last, "last_sibling", "GameObject", "Set as last sibling", "", 0, ctrl('-'))
+    row(mut a, .MoveToView, "move_to_view", "GameObject", "Move To View", "", 0, ctrl_alt('F'))
+    row(mut a, .AlignWithView, "align_with_view", "GameObject", "Align With View", "", 0, ctrl_shift('F'))
+    row(mut a, .AlignView, "align_view_to_selected", "GameObject", "Align View to Selected", "", 0, .None)
+    row(mut a, .FlipActive, "toggle_active", "GameObject", "Toggle Active State", "", 0, alt_shift('A'))
 
-    row(mut a, .SearchHelp, "search_help", "Help", "Search Help…", "help", 3, key(gui.F1))
-    row(mut a, .Docs, "online_docs", "Help", "Online Documentation", "external", 0, .None)
+    row(mut a, .AddPart, "add_component", "Component", "Add…", "plus", 0, ctrl_shift('A'))
+
+    row(mut a, .NextWin, "next_window", "Window", "Next Window", "", 0, ctrl(gui.TAB))
+    row(mut a, .LastWin, "previous_window", "Window", "Previous Window", "", 0, ctrl_shift(gui.TAB))
+    for (w, keys) in [(Win.Scene, ctrl('1')), (.Game, ctrl('2')), (.Inspector, ctrl('3')), (.Hierarchy, ctrl('4')), (.Project, ctrl('5')), (.Console, ctrl_shift('C')), (.Lighting, ctrl('9')), (.Statistics, .None)] {
+        row(mut a, .Show(w), "window_${w.title()}", "Window", w.title(), w.icon(), 0, keys)
+    }
+    let names = layout_names()
+    for i in 0..names.len() { row(mut a, .Use(i), "layout_${names[i]}", "Window", names[i], "layout", 0, .None) }
+    row(mut a, .SaveLayout, "save_layout", "Window", "Save Layout…", "", 0, .None)
+    row(mut a, .ResetLayouts, "reset_layouts", "Window", "Reset All Layouts", "", 0, .None)
+    row(mut a, .Maximize, "maximize", "Window", "Maximize", "maximize", 0, shift(gui.SPACE))
+    row(mut a, .FullScreen, "full_screen", "Window", "Full Screen", "", 0, key(gui.F1 + 10))
+    row(mut a, .Shot, "take_screenshot", "Window", "Take Screenshot", "camera", 0, ctrl(gui.F1 + 11))
+
+    row(mut a, .About, "about", "Help", "About J Engine", "info", 0, .None)
+    row(mut a, .Manual, "manual", "Help", "J Engine Manual", "help", 0, .None)
+    row(mut a, .Scripting, "scripting_reference", "Help", "Scripting Reference", "", 3, .None)
+    row(mut a, .ReportBug, "report_bug", "Help", "Report a Bug…", "bug", 0, .None)
+    row(mut a, .Suggest, "suggest", "Help", "Suggest a Feature…", "", 0, .None)
     row(mut a, .CopyInfo, "copy_system_info", "Help", "Copy System Info", "copy", 0, .None)
-    row(mut a, .ReportBug, "report_bug", "Help", "Report a Bug", "bug", 0, .None)
-    row(mut a, .Suggest, "suggest", "Help", "Suggest a Feature", "star", 0, .None)
-    row(mut a, .About, "about", "Help", "About J Engine…", "info", 0, .None)
+    row(mut a, .SettingsFolder, "settings_folder", "Help", "Open Editor Settings Folder", "", 0, .None)
+    row(mut a, .Licenses, "licenses", "Help", "Software Licenses", "", 0, .None)
 
-    row(mut a, .To(.D2), "view_2d", "Views", "Switch to 2D", "node-2d", 0, ctrl(gui.F1))
-    row(mut a, .To(.D3), "view_3d", "Views", "Switch to 3D", "node-3d", 0, ctrl(gui.F1 + 1))
-    row(mut a, .To(.Script), "view_script", "Views", "Switch to Script", "script", 0, ctrl(gui.F1 + 2))
-    row(mut a, .To(.Game), "view_game", "Views", "Switch to Game", "game", 0, ctrl(gui.F1 + 3))
-    row(mut a, .To(.Assets), "view_assets", "Views", "Switch to Assets", "assets", 0, ctrl(gui.F1 + 4))
-    row(mut a, .Wide, "wide", "Views", "Hide or Show the Docks", "maximize", 0, ctrl_shift(gui.F1 + 10))
-
-    row(mut a, .Play, "play", "Run", "Run Project", "play", 2, key(gui.F1 + 4))
-    row(mut a, .Pause, "pause", "Run", "Pause Running Project", "pause", 2, key(gui.F1 + 6))
-    row(mut a, .Stop, "stop", "Run", "Stop Running Project", "stop", 2, key(gui.F1 + 7))
-    row(mut a, .PlayScene, "play_scene", "Run", "Run Current Scene", "play-scene", 2, key(gui.F1 + 5))
-    row(mut a, .PlayOther, "play_other", "Run", "Run Specific Scene…", "scene", 2, ctrl_shift(gui.F1 + 4))
-    for d in all_docks() { row(mut a, .FlipDock(d), "dock_${d.title()}", "Docks", "${d.title()} Dock", d.icon(), 0, .None) }
-    for b in all_bottoms() { row(mut a, .FlipBottom(b), "panel_${b.title()}", "Docks", "${b.title()} Panel", b.icon(), 0, .None) }
+    for (i, name, k) in [(0u64, "View Tool", 'Q'), (1, "Move Tool", 'W'), (2, "Rotate Tool", 'E'), (3, "Scale Tool", 'R'), (4, "Rect Tool", 'T'), (5, "Transform Tool", 'Y')] { row(mut a, .Tool(i), "tool_$i", "Scene View", name, ["hand", "move", "rotate", "scale", "tool-rect", "tool-transform"][i], 0, key(k.to_u32())) }
+    row(mut a, .Pivot, "toggle_pivot", "Scene View", "Toggle Pivot or Center", "pivot", 0, key('Z'))
+    row(mut a, .Space, "toggle_space", "Scene View", "Toggle Local or Global", "local", 0, key('X'))
+    row(mut a, .Flat2D, "toggle_2d", "Scene View", "Toggle 2D Mode", "", 0, key('2'))
+    row(mut a, .FlipSnap, "grid_snapping", "Scene View", "Toggle Grid Snapping", "snap", 0, key('\\'))
+    row(mut a, .GridLess, "grid_smaller", "Scene View", "Decrease Grid Size", "", 0, ctrl('['))
+    row(mut a, .GridMore, "grid_larger", "Scene View", "Increase Grid Size", "", 0, ctrl(']'))
+    row(mut a, .GridPush, "push_to_grid", "Scene View", "Push To Grid", "", 0, ctrl('\\'))
+    row(mut a, .GridReset, "reset_grid", "Scene View", "Reset Grid", "", 0, ctrl('/'))
     a
 }
 

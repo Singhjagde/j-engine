@@ -1,0 +1,493 @@
+/// The Inspector: everything about what is chosen, and changing it.
+namespace editor
+
+@derive(std.Default)
+struct Inspect {
+    /// It keeps showing these, whatever is chosen.
+    locked: bool = false
+    objects: Vec<u64> = []
+    file: str = ""
+    /// Shows every value, also those that do not count now.
+    raw: bool = false
+    /// Scales all three axes together.
+    even: bool = false
+    /// The pop-up that adds components.
+    add: u64 = 0
+    search: str = ""
+    group: str = ""
+    at: u64 = 0
+    fresh: bool = false
+    /// A copied component: its kind and its values.
+    copied: Option<scene.Part> = .None
+    /// The component whose menu is open, and its object.
+    menu: (u64, u64) = (0, 0)
+}
+
+/// What the Inspector shows: objects or one file.
+priv fn App.inspected(a: App) -> (Vec<u64>, str) {
+    if a.look.locked { return ([id for id in a.look.objects if a.doc.scene.has(id)], a.look.file.clone()) }
+    let files = a.work.files.chosen
+    (a.doc.chosen.clone(), if files.is_empty() { "" } else { files[files.len() - 1].clone() })
+}
+
+fn App.lock_inspector(mut a: App) {
+    let (objects, file) = a.inspected()
+    a.look.locked = !a.look.locked
+    a.look.objects = objects
+    a.look.file = file
+    a.ui.again = true
+}
+
+fn App.show_inspector(mut a: App) needs { Desk } {
+    let (objects, file) = a.inspected()
+    if objects.is_empty() { if file.is_empty() { return }; a.show_asset(file); return }
+    let active = objects[objects.len() - 1]
+    let list = a.ui.area("inspector", gui.Style { pad: gui.Edges { b: 12.0 } })
+    a.object_head(objects, active)
+    a.show_place(objects, active)
+    let o = a.doc.scene.copy_of(active)
+    for i in 0..o.parts.len() { a.show_part(objects, active, i) }
+    a.show_materials(objects, active)
+    a.add_button(objects)
+    a.ui.end_area(list)
+    a.part_menu()
+    // A file that is dropped on the empty part goes to the object.
+    if a.carry.files.len() == 1 && objects.len() == 1 && a.ui.within(a.ui.key("inspector")) && a.takes_file(active, a.carry.files[0]) {
+        a.carry.fits = true
+        if a.carry.dropped { let path = a.carry.files[0].clone(); a.give_file(active, path) }
+    }
+}
+
+/// Changes one thing about the objects that the Inspector shows.
+priv fn App.change_all(mut a: App, objects: Vec<u64>, name: str, f: (mut scene.Object) -> ()) {
+    for id in objects { a.doc.scene.change(id, { mut o => f(mut o) }) }
+    a.acting(name)
+}
+
+/// The name of the object, whether it is there, its tag and its layer.
+priv fn App.object_head(mut a: App, objects: Vec<u64>, active: u64) {
+    let t = a.ui.theme
+    let o = a.doc.scene.copy_of(active)
+    let all = [a.doc.scene.copy_of(id) for id in objects]
+    let line = a.ui.line_height()
+    a.ui.group(w: gui.GROW, pad: gui.Edges { l: 6.0, t: 6.0, r: 6.0, b: 6.0 }, gap: 6.0, y: .Start, fill: t.heading)
+    a.ui.group(w: .Px(line * 2.0 - 2.0), h: .Px(line * 2.0 + 2.0), x: .Middle, y: .Middle)
+    a.ui.icon(a.object_icon(active), gui.WHITE, line * 1.55)
+    a.ui.close()
+    a.ui.group(dir: .Column, w: gui.GROW, gap: 2.0)
+
+    a.ui.group(w: gui.GROW, gap: 5.0, y: .Middle)
+    let on = o.on
+    if a.ui.check("active", mut on, show: false, mixed: all.any({ x => x.on != o.on })) { a.change_all(objects, if on { "Activate" } else { "Deactivate" }) { mut x => x.on = on } }
+    let same = !all.any({ x => x.name != o.name })
+    let name = if same { o.name.clone() } else { "" }
+    if a.ui.field("name", mut name, hint: if same { "Name" } else { "—" }).changed && !name.trim().is_empty() { a.change_all(objects, "Rename to $name") { mut x => x.name = name.clone() } }
+    let still = o.still
+    if a.ui.check("Static", mut still, mixed: all.any({ x => x.still != o.still })) { a.change_all(objects, "Change Static") { mut x => x.still = still } }
+    a.ui.close()
+
+    a.ui.group(w: gui.GROW, gap: 5.0, y: .Middle)
+    let tags = tags_of(a.work.project)
+    if !tags.contains(o.tag) { tags.push(o.tag.clone()) }
+    let first = tags.len()
+    tags.push("-")
+    tags.push("Add Tag…")
+    let at: u64 = tags.find_index({ x => x == o.tag }) ?? 0
+    a.ui.text("Tag")
+    if a.ui.choice("tag", tags, mut at, mixed: all.any({ x => x.tag != o.tag })) {
+        if at > first { a.open_page(true, "Tags and Layers") } else { let tag = tags[at].clone(); a.change_all(objects, "Change Tag") { mut x => x.tag = tag.clone() } }
+    }
+    let names = layers_of(a.work.project)
+    let numbers: Vec<u64> = []
+    let words: Vec<str> = []
+    for i in 0..names.len() { if !names[i].is_empty() || i == o.layer { numbers.push(i); words.push("$i: ${if names[i].is_empty() { "(no name)" } else { names[i].clone() }}") } }
+    words.push("-")
+    words.push("Add Layer…")
+    let at: u64 = numbers.find_index({ x => x == o.layer }) ?? 0
+    a.ui.text("Layer")
+    if a.ui.choice("layer", words, mut at, mixed: all.any({ x => x.layer != o.layer })) {
+        if at > numbers.len() { a.open_page(true, "Tags and Layers") } else if at < numbers.len() {
+            let layer = numbers[at]
+            // What is inside belongs to it, so it goes along.
+            for id in objects { for k in a.doc.scene.family(id) { a.doc.scene.change(k) { mut x => x.layer = layer } } }
+            a.acting("Change Layer")
+        }
+    }
+    a.ui.close()
+    a.ui.close()
+    a.ui.close()
+}
+
+/// What happened to the head of a component.
+@derive(Copy) priv struct HeadEvent { open: bool, flipped: bool = false, menu: bool = false, help: bool = false }
+
+/// The head of a component: an arrow, its sign, its tick, its name and its menu.
+priv fn App.part_head(mut a: App, name: str, title: str, icon: str, on: Option<bool>, help: str) -> HeadEvent {
+    let t = a.ui.theme
+    let id = a.ui.key(name)
+    let m = a.ui.touch(id)
+    let out = HeadEvent { open: a.ui.folds.get_cloned(id) ?? true }
+    if m.clicked && !a.ui.dragged { out.open = !out.open; a.ui.folds.insert(id, out.open) }
+    a.ui.group(w: gui.GROW, h: .Px(1.0), fill: t.heading_line)
+    a.ui.close()
+    a.ui.open(id, w: gui.GROW, h: .Px(a.ui.line_height() + 4.0), gap: 4.0, y: .Middle, solid: true, pad: gui.Edges { l: 3.0, r: 3.0 }, fill: if m.over { t.heading_hover } else { t.heading })
+    a.ui.icon(if out.open { "fold-open" } else { "fold-shut" }, t.text_dim, 10.0)
+    a.ui.icon(icon, gui.WHITE, 16.0)
+    if on is .Some(x) { let now = x; if a.ui.check("on", mut now, show: false) { out.flipped = true } } else { a.ui.space(.Px(14.0), .Px(1.0)) }
+    a.ui.text(title, font: .Strong, color: .Some(if on == .Some(false) { t.text_dim } else { t.text_strong }), w: gui.GROW)
+    if !help.is_empty() { let _ = a.ui.button("help", face: .Flat, tight: true, small: true, icon: "help", tip: help) }
+    if a.ui.button("menu", face: .Flat, tight: true, small: true, icon: "more", tip: "What can be done with this component") { out.menu = true }
+    a.ui.close()
+    if m.right { out.menu = true }
+    out
+}
+
+/// Position, rotation and scale.
+priv fn App.show_place(mut a: App, objects: Vec<u64>, active: u64) {
+    let e = a.part_head("transform", "Transform", "move", .None, "Where the object is, how it is turned and how large it is, seen from its parent.")
+    if e.menu { a.look.menu = (active, 1000); let (x, y) = a.ui.mouse(); let m = a.ui.key("part menu"); a.ui.show_popup(m, x, y) }
+    if !e.open { return }
+    a.ui.group(dir: .Column, w: gui.GROW, gap: 2.0, pad: gui.Edges { l: 18.0, t: 4.0, r: 6.0, b: 7.0 })
+    let p = a.doc.scene.place(active)
+    let all = [a.doc.scene.place(id) for id in objects]
+    for (k, label, tip) in [(0u64, "Position", "In meters, from the place of its parent"), (1, "Rotation", "In degrees around the axes, as seen from its parent"), (2, "Scale", "1 is its own size. Negative numbers mirror it.")] {
+        let pick: math.DVec3 = match k { 0 => p.position, 1 => p.euler, _ => p.scale }
+        let values: Vec<f64> = [pick.x, pick.y, pick.z]
+        let mixed: u32 = 0
+        for o in all { let v = match k { 0 => o.position, 1 => o.euler, _ => o.scale }; if v.x != pick.x { mixed |= 1 }; if v.y != pick.y { mixed |= 2 }; if v.z != pick.z { mixed |= 4 } }
+        let _ = a.ui.prop(label, tip: tip)
+        if k == 2 { if a.ui.button("even", face: .Flat, tight: true, small: true, icon: if a.look.even { "link" } else { "unlock" }, on: a.look.even, tip: "Keep the proportions: all three change together") { a.look.even = !a.look.even } }
+        if a.ui.axes(label, mut values, gui.NumberLook {}, mixed) {
+            let old = [pick.x, pick.y, pick.z]
+            let even = k == 2 && a.look.even
+            for id in objects {
+                a.doc.scene.change(id) { mut o =>
+                    let v: math.DVec3 = match k { 0 => o.place.position, 1 => o.place.euler, _ => o.place.scale }
+                    let now = [v.x, v.y, v.z]
+                    for i in 0..3 {
+                        if values[i] == old[i] { continue }
+                        if even && old[i] != 0.0 { let by = values[i] / old[i]; for j in 0..3 { now[j] = scene.tidy(now[j] * by) } } else { now[i] = scene.tidy(values[i]) }
+                    }
+                    let to = math.DVec3 { x: now[0], y: now[1], z: now[2] }
+                    if k == 0 { o.place.position = to } else if k == 1 { o.place.set_euler(to) } else { o.place.scale = to }
+                }
+            }
+            a.acting("${match k { 0 => "Move", 1 => "Rotate", _ => "Scale" }} ${a.doc.chosen_words()}")
+        }
+        a.ui.close()
+    }
+    a.ui.close()
+}
+
+/// The number that a component has among those of its kind on the object.
+priv fn rank_of(o: scene.Object, i: u64) -> u64 { let n: u64 = 0; for k in 0..i { if o.parts[k].kind == o.parts[i].kind { n += 1 } }; n }
+/// The same component of another object.
+priv fn nth_part(o: scene.Object, kind: u64, n: u64) -> Option<u64> { let left = n; for i in 0..o.parts.len() { if o.parts[i].kind == kind { if left == 0 { return .Some(i) }; left -= 1 } }; .None }
+
+/// What lines need to know: names of layers, and what is being dragged.
+fn App.around(a: App, off: bool) -> Around {
+    Around { layers: layers_of(a.work.project), files: a.carry.files.clone(), objects: a.carry.objects.clone(), dropped: a.carry.dropped, off }
+}
+
+priv fn App.show_part(mut a: App, objects: Vec<u64>, active: u64, i: u64) {
+    let o = a.doc.scene.copy_of(active)
+    if i >= o.parts.len() { return }
+    let p = o.parts[i].clone()
+    if p.kind == 0 {
+        // Written by a newer engine, or by a script that is gone.
+        let e = a.part_head("part $i", "${p.name} (unknown)", "warning", .None, "This version of the engine does not know this component. It stays in the file as it is.")
+        if e.menu { a.look.menu = (active, i); let (x, y) = a.ui.mouse(); let m = a.ui.key("part menu"); a.ui.show_popup(m, x, y) }
+        if e.open { a.ui.group(w: gui.GROW, pad: gui.edges(6.0)); a.ui.help_box("This version of J Engine does not know \"${p.name}\". It is kept in the scene file.", .Warning); a.ui.close() }
+        return
+    }
+    let n = rank_of(o, i)
+    // Only what all chosen objects have shows.
+    let others: Vec<scene.Part> = []
+    for id in objects { if id != active { let x = a.doc.scene.copy_of(id); let .Some(at) = nth_part(x, p.kind, n) else { return }; others.push(x.parts[at].clone()) } }
+    let kind = a.kinds.list[p.kind].clone()
+    let holder = kind.name == "MeshFilter"
+    let title = if holder { "${a.mesh_title(p)} (Mesh Filter)" } else { kind.label.clone() }
+    let e = a.part_head("part $i ${kind.name}", title, kind.icon, if holder { .None } else { .Some(p.on) }, kind.about)
+    if e.flipped { let to = !p.on; a.change_part(objects, p.kind, n, "${if to { "Enable" } else { "Disable" }} ${kind.label}") { mut x => x.on = to } }
+    if e.menu { a.look.menu = (active, i); let (x, y) = a.ui.mouse(); let m = a.ui.key("part menu"); a.ui.show_popup(m, x, y) }
+    if !e.open { return }
+    if kind.stage > 0 { a.ui.group(w: gui.GROW, pad: gui.edges(6.0)); a.ui.help_box("This works from stage ${kind.stage} on (${stage_name(kind.stage)}). Until then it is kept with the scene.", .Info); a.ui.close() }
+    a.ui.open(a.ui.key("fields $i"), dir: .Column, w: gui.GROW, gap: 2.0, pad: gui.Edges { l: 18.0, t: 4.0, r: 6.0, b: 7.0 })
+    let now = p.clone()
+    let around = a.around(false)
+    let did = show_fields(mut a.ui, a.kinds, mut now, others, a.doc.scene, around)
+    a.ui.close()
+    for x in did { a.field_did(objects, p, now, n, x) }
+}
+
+/// What the title of a Mesh Filter says: the shape that it holds.
+priv fn App.mesh_title(a: App, p: scene.Part) -> str { let m = a.kinds.text(p, "mesh"); if m.is_empty() { "None" } else { stem(base_name(m)) } }
+
+/// Changes the same component of several objects: the `n`th of its kind.
+fn App.change_part(mut a: App, objects: Vec<u64>, kind: u64, n: u64, name: str, f: (mut scene.Part) -> ()) {
+    for id in objects {
+        let o = a.doc.scene.copy_of(id)
+        let .Some(at) = nth_part(o, kind, n) else { continue }
+        let p = o.parts[at].clone()
+        f(mut p)
+        a.doc.scene.change(id) { mut x => x.parts[at] = p.clone() }
+    }
+    a.acting(name)
+}
+
+/// Does what somebody did with a field of a component.
+priv fn App.field_did(mut a: App, objects: Vec<u64>, old: scene.Part, now: scene.Part, n: u64, x: Touched) {
+    let f = a.kinds.list[old.kind].fields[x.field].clone()
+    if a.carry.is_on() { a.carry.fits = true }
+    match x.did {
+        .Changed => a.change_part(objects, old.kind, n, "Change ${f.label}") { mut p => take_change(mut p.values[x.field], old.values[x.field], now.values[x.field]) }
+        .Pick(at) => a.start_pick(Pick { target: .Field { objects: objects.clone(), kind: old.kind, n, field: x.field, at }, type: picked_type(f.type), start: value_at(old.values[x.field], at) })
+        .Show(at) => a.show_value(value_at(old.values[x.field], at))
+        .Nothing => {}
+    }
+}
+
+/// The type of the things in a list, or the type itself.
+priv fn picked_type(t: scene.Type) -> scene.Type { if t is .List(inner) { inner[0].clone() } else { t.clone() } }
+fn value_at(v: scene.Value, at: u64) -> scene.Value { if v is .List(x) { if at < x.len() { x[at].clone() } else { .Asset("") } } else { v.clone() } }
+
+/// Goes to what a field points to.
+fn App.show_value(mut a: App, v: scene.Value) {
+    match v { .Object(id) => a.choose([id]), .Asset(path) => a.show_file(path), _ => {} }
+}
+
+@derive(Copy, Eq, Show) enum PartAct { Reset, Remove, Up, Down, Copy, PasteNew, PasteValues, CopyPosition, CopyRotation, CopyScale, ResetPosition, ResetRotation, ResetScale }
+
+/// The menu of a component.
+priv fn App.part_menu(mut a: App) {
+    let menu = a.ui.key("part menu")
+    if !a.ui.popup_shows(menu) { return }
+    let (id, i) = a.look.menu
+    let o = a.doc.scene.copy_of(id)
+    let place = i == 1000
+    if !place && i >= o.parts.len() { a.ui.hide_popup(menu); return }
+    let kind: u64 = if place { 0 } else { o.parts[i].kind }
+    let same = if a.look.copied is .Some(c) { c.kind == kind && kind != 0 } else { false }
+    let items: Vec<gui.Item<PartAct>> = if place { [
+        gui.Item { text: "Reset", act: .Some(.Reset) }, gui.Item { text: "Reset Position", act: .Some(.ResetPosition) }, gui.Item { text: "Reset Rotation", act: .Some(.ResetRotation) }, gui.Item { text: "Reset Scale", act: .Some(.ResetScale) }
+        gui.Item { line: true }, gui.Item { text: "Copy Position", act: .Some(.CopyPosition) }, gui.Item { text: "Copy Rotation", act: .Some(.CopyRotation) }, gui.Item { text: "Copy Scale", act: .Some(.CopyScale) }
+        gui.Item { line: true }, gui.Item { text: "Paste Component As New", act: .Some(.PasteNew), off: a.look.copied.is_none() }
+    ] } else { [
+        gui.Item { text: "Reset", act: .Some(.Reset), off: kind == 0 }, gui.Item { line: true }, gui.Item { text: "Remove Component", act: .Some(.Remove) }
+        gui.Item { text: "Move Up", act: .Some(.Up), off: i == 0 }, gui.Item { text: "Move Down", act: .Some(.Down), off: i + 1 >= o.parts.len() }
+        gui.Item { line: true }, gui.Item { text: "Copy Component", act: .Some(.Copy), off: kind == 0 }, gui.Item { text: "Paste Component As New", act: .Some(.PasteNew), off: a.look.copied.is_none() }, gui.Item { text: "Paste Component Values", act: .Some(.PasteValues), off: !same }
+    ] }
+    let .Some(act) = a.ui.menu(menu, move items) else { return }
+    let objects = a.inspected().0
+    let label = if place { "Transform" } else if kind == 0 { o.parts[i].name.clone() } else { a.kinds.list[kind].label.clone() }
+    let n: u64 = if place { 0 } else { rank_of(o, i) }
+    let zero = math.DVec3 { x: 0.0, y: 0.0, z: 0.0 }
+    let one = math.DVec3 { x: 1.0, y: 1.0, z: 1.0 }
+    match act {
+        .Reset => {
+            if place { a.change_all(objects, "Reset Transform") { mut x => x.place = scene.Place {} } } else { let fresh = a.kinds.make_at(kind); a.change_part(objects, kind, n, "Reset $label") { mut p => p.values = fresh.values.clone(); p.on = true } }
+        }
+        .ResetPosition => a.change_all(objects, "Reset Position") { mut x => x.place.position = zero }
+        .ResetRotation => a.change_all(objects, "Reset Rotation") { mut x => x.place.set_euler(zero) }
+        .ResetScale => a.change_all(objects, "Reset Scale") { mut x => x.place.scale = one }
+        .CopyPosition | .CopyRotation | .CopyScale => {
+            let v = match act { .CopyPosition => o.place.position, .CopyRotation => o.place.euler, _ => o.place.scale }
+            a.to_clipboard("${scene.number_text(v.x)}, ${scene.number_text(v.y)}, ${scene.number_text(v.z)}")
+        }
+        .Remove => {
+            if kind != 0 { if a.needed_by(o, kind) is .Some(who) { a.say(.Warning, "Can't remove $label, because $who depends on it."); return } }
+            if kind == 0 { a.doc.scene.change(id) { mut x => let _ = x.parts.try_remove(i) } } else { for id in objects { let x = a.doc.scene.copy_of(id); if nth_part(x, kind, n) is .Some(at) { a.doc.scene.change(id) { mut x => let _ = x.parts.try_remove(at) } } } }
+            a.acting("Remove $label")
+        }
+        .Up | .Down => {
+            let to = if act == .Up { i - 1 } else { i + 1 }
+            a.doc.scene.change(id) { mut x => let p = x.parts[i].clone(); x.parts[i] = x.parts[to].clone(); x.parts[to] = p }
+            a.acting("Move $label")
+        }
+        .Copy => a.look.copied = .Some(o.parts[i].clone())
+        .PasteNew => {
+            let .Some(c) = a.look.copied.clone() else { return }
+            for id in objects {
+                let x = a.doc.scene.copy_of(id)
+                if a.kinds.list[c.kind].single && x.part(c.kind).is_some() { a.say(.Warning, "Can't paste ${a.kinds.list[c.kind].label} into ${x.name}: an object can only have one."); continue }
+                a.doc.scene.change(id) { mut x => x.parts.push(c.clone()) }
+            }
+            a.acting("Paste ${a.kinds.list[c.kind].label}")
+        }
+        .PasteValues => { let .Some(c) = a.look.copied.clone() else { return }; a.change_part(objects, kind, n, "Paste $label Values") { mut p => p.values = c.values.clone(); p.on = c.on } }
+    }
+}
+
+/// The component of the object that cannot be without one of this kind.
+priv fn App.needed_by(a: App, o: scene.Object, kind: u64) -> Option<str> {
+    let name = a.kinds.list[kind].name.clone()
+    if [p for p in o.parts if p.kind == kind].len() > 1 { return .None }
+    for p in o.parts { if p.kind != 0 && a.kinds.list[p.kind].needs.contains(name) { return .Some(a.kinds.list[p.kind].label.clone()) } }
+    .None
+}
+
+/// The materials of the object below its components, ready to be changed.
+priv fn App.show_materials(mut a: App, objects: Vec<u64>, active: u64) needs { Desk } {
+    let kind = a.kinds.find("MeshRenderer") ?? 0
+    let o = a.doc.scene.copy_of(active)
+    let .Some(at) = o.part(kind) else { return }
+    if objects.len() > 1 { return }
+    let paths = a.kinds.assets(o.parts[at], "materials")
+    if paths.is_empty() { paths.push("") }
+    let seen: Vec<str> = []
+    for path in paths { if !seen.contains(path) { seen.push(path.clone()); a.material_block(path) } }
+}
+
+/// One material: its picture, its name and its shader, and below them its fields.
+priv fn App.material_block(mut a: App, path: str) needs { Desk } {
+    let t = a.ui.theme
+    let id = a.ui.key("material $path")
+    let m = a.ui.touch(id)
+    let open = a.ui.folds.get_cloned(id) ?? false
+    if m.clicked { open = !open; a.ui.folds.insert(id, open) }
+    a.ui.group(w: gui.GROW, h: .Px(1.0), fill: t.heading_line)
+    a.ui.close()
+    a.ui.open(id, w: gui.GROW, gap: 6.0, y: .Middle, solid: true, pad: gui.Edges { l: 3.0, t: 5.0, r: 6.0, b: 5.0 }, fill: if m.over { t.heading_hover } else { t.heading })
+    a.ui.icon(if open { "fold-open" } else { "fold-shut" }, t.text_dim, 10.0)
+    a.still_picture(path, 32.0)
+    a.ui.group(dir: .Column, w: gui.GROW, gap: 2.0)
+    let missing = !path.is_empty() && !a.stage.assets.contains_str(path)
+    a.ui.text(if path.is_empty() { "Default-Material (Material)" } else { "${stem(base_name(path))} (Material)" }, font: .Strong, color: .Some(t.text_strong), w: gui.GROW)
+    if path.is_empty() {
+        a.ui.group(w: gui.GROW, gap: 5.0, y: .Middle)
+        a.ui.text("Comes with the engine", color: .Some(t.text_dim), w: gui.GROW)
+        if a.ui.button("New…", tip: "Make a material of its own for this object") { a.new_material_for(a.doc.active()) }
+        a.ui.close()
+    } else if !missing {
+        a.ui.group(w: gui.GROW, gap: 5.0, y: .Middle)
+        a.ui.text("Shader")
+        a.shader_choice(path)
+        if a.ui.button("Show", tip: "Show the file in the Project window") { a.show_file(path) }
+        a.ui.close()
+    } else { a.ui.text("The file is missing.", color: .Some(t.warning)) }
+    a.ui.close()
+    a.ui.close()
+    if open && !path.is_empty() && !missing { a.asset_fields(path) }
+}
+
+/// The first field of a material stands in its head, where Unity users look for it.
+priv fn App.shader_choice(mut a: App, path: str) {
+    let .Some(x) = a.stage.assets.get_cloned_str(path) else { return }
+    let i = a.kinds.field(x.part, "shader")
+    if a.kinds.list[x.part.kind].fields[i].type is .Pick(names) {
+        let at: u64 = if x.part.values[i] is .Pick(n) { n } else { 0 }
+        if a.ui.choice("shader", names, mut at) { let p = x.part.clone(); p.values[i] = .Pick(at); a.change_asset(path, p, "Change Shader") }
+    }
+}
+
+/// The fields of a file that holds settings, such as a material.
+fn App.asset_fields(mut a: App, path: str) {
+    let .Some(x) = a.stage.assets.get_cloned_str(path) else { return }
+    let now = x.part.clone()
+    let around = a.around(a.playing())
+    a.ui.open(a.ui.key("fields of $path"), dir: .Column, w: gui.GROW, gap: 2.0, pad: gui.Edges { l: 18.0, t: 4.0, r: 6.0, b: 7.0 })
+    let did = show_fields(mut a.ui, a.kinds, mut now, [], a.doc.scene, around)
+    a.ui.close()
+    for d in did {
+        let f = a.kinds.list[now.kind].fields[d.field].clone()
+        if a.carry.is_on() { a.carry.fits = true }
+        match d.did {
+            .Changed => a.change_asset(path, now, "Change ${f.label}")
+            .Pick(at) => a.start_pick(Pick { target: .File { path: path.clone(), field: d.field, at }, type: picked_type(f.type), start: value_at(x.part.values[d.field], at) })
+            .Show(at) => a.show_value(value_at(x.part.values[d.field], at))
+            .Nothing => {}
+        }
+    }
+}
+
+/// Gives a file of settings new values. It is written a moment later, and the change can be undone.
+fn App.change_asset(mut a: App, path: str, part: scene.Part, name: str) {
+    let .Some(x) = a.stage.assets.get_cloned_str(path) else { return }
+    a.doc.keep_file(path, x.part, part)
+    x.part = part.clone()
+    x.changed = true
+    x.stale = true
+    a.stage.assets.insert(path.clone(), x)
+    a.stage.dirty = true
+    a.acting(name)
+    a.changed()
+}
+
+/// The button that opens the list of components.
+priv fn App.add_button(mut a: App, objects: Vec<u64>) {
+    let t = a.ui.theme
+    a.ui.group(w: gui.GROW, h: .Px(1.0), fill: t.heading_line)
+    a.ui.close()
+    a.ui.group(w: gui.GROW, x: .Middle, pad: gui.sides(8.0, 10.0))
+    let menu = a.ui.key("add component")
+    let wide = std.f32.min(230.0 * a.text_part(), std.f32.max(a.ui.rect(a.ui.key("inspector")).w - 24.0, 120.0))
+    let pressed = a.ui.button("Add Component", w: .Px(wide), h: 24.0 * a.text_part())
+    let id = a.ui.button_id("Add Component")
+    if pressed || a.look.add == 1 {
+        let r = a.ui.rect(id)
+        a.look = Inspect { add: 0, search: "", group: "", at: 0, fresh: true, ..a.look.clone() }
+        a.ui.show_popup(menu, r.x, r.bottom() + 1.0)
+    }
+    a.ui.close()
+    a.add_list(menu, wide, objects)
+}
+
+/// The list of components: groups first, and everything that fits while people type.
+priv fn App.add_list(mut a: App, menu: u64, wide: f32, objects: Vec<u64>) {
+    if !a.ui.popup(menu, dir: .Column, w: .Px(wide), h: .Px(320.0 * a.text_part())) { return }
+    let t = a.ui.theme
+    a.ui.group(w: gui.GROW, pad: gui.edges(5.0))
+    if a.look.fresh { a.look.fresh = false; let f = a.ui.key("find"); a.ui.focus_on(f) }
+    let down = a.ui.input.take_key(gui.DOWN).is_some()
+    let up = a.ui.input.take_key(gui.UP).is_some()
+    let back = a.look.search.is_empty() && (a.ui.input.take_key(gui.LEFT).is_some() || !a.look.group.is_empty() && a.ui.input.take_key(gui.BACKSPACE).is_some())
+    let into = a.look.search.is_empty() && a.ui.input.take_key(gui.RIGHT).is_some()
+    let typed = a.ui.field("find", mut a.look.search, hint: "Search", icon: "search", clear: true)
+    a.ui.close()
+    if typed.changed { a.look.at = 0 }
+    let groups = a.part_groups()
+    let find = std.text.lower(a.look.search.trim())
+    let lines: Vec<(str, Option<u64>)> = []
+    if !find.is_empty() { for (_, kinds) in groups { for k in kinds { if std.text.lower(a.kinds.list[k].label).contains(find) { lines.push((a.kinds.list[k].label.clone(), .Some(k))) } } } } else if a.look.group.is_empty() { for (g, _) in groups { lines.push((g.clone(), .None)) } } else {
+        for (g, kinds) in groups { if g == a.look.group { for k in kinds { lines.push((a.kinds.list[k].label.clone(), .Some(k))) } } }
+    }
+    let head = if !find.is_empty() { "Search" } else if a.look.group.is_empty() { "Component" } else { a.look.group.clone() }
+    let bar = a.ui.key("head")
+    let hit = a.ui.touch(bar)
+    a.ui.open(bar, w: gui.GROW, h: .Px(a.ui.line_height() + 4.0), y: .Middle, solid: true, pad: gui.sides(6.0, 0.0), fill: t.heading)
+    if find.is_empty() && !a.look.group.is_empty() { a.ui.icon("left", t.text_dim, 10.0) }
+    a.ui.text(head, font: .Strong, w: gui.GROW, align: .Middle)
+    a.ui.close()
+    if (hit.pressed || back) && !a.look.group.is_empty() { a.look.group = ""; a.look.at = 0; a.ui.again = true }
+    if lines.len() > 0 {
+        if down { a.look.at = (a.look.at + 1) % lines.len() }
+        if up { a.look.at = (a.look.at + lines.len() - 1) % lines.len() }
+        a.look.at = std.num.min(a.look.at, lines.len() - 1)
+    }
+    let row = a.ui.line_height() + 2.0
+    let (list, first, last) = a.ui.rows("kinds", gui.Style {}, lines.len(), row)
+    let chosen: Option<u64> = if (typed.entered || into) && lines.len() > 0 { .Some(a.look.at) } else { .None }
+    for v in first..last {
+        let (name, kind) = lines[v].clone()
+        let stage = if kind is .Some(k) { a.kinds.list[k].stage } else { 0 }
+        let id = a.ui.key(name)
+        let e = a.ui.row(id, name, icon: if kind is .Some(k) { a.kinds.list[k].icon.clone() } else { "" }, plain: true, left: 8.0, height: row, chosen: v == a.look.at, dim: stage > 0)
+        a.ui.tip(id, if stage > 0 { later(stage) } else if kind is .Some(k) { a.kinds.list[k].about.clone() } else { "" })
+        if kind.is_none() { a.ui.icon("fold-shut", t.text_dim, 9.0) }
+        a.ui.close()
+        if e.over && (a.ui.input.dx != 0.0 || a.ui.input.dy != 0.0) { a.look.at = v }
+        if e.clicked { chosen = .Some(v) }
+    }
+    a.ui.end_rows(list)
+    if lines.is_empty() { a.ui.group(w: gui.GROW, pad: gui.edges(8.0)); a.ui.text("No component has this name.", color: .Some(t.text_dim), wrap: true, w: gui.GROW); a.ui.close() }
+    a.ui.rule()
+    let script = a.ui.row(a.ui.key("new script"), "New Script", icon: "c-script", plain: true, left: 8.0, height: row, dim: true)
+    a.ui.close()
+    a.ui.tip(a.ui.key("new script"), later(3))
+    let _ = script
+    a.ui.close()
+    if chosen is .Some(v) {
+        let (name, kind) = lines[v].clone()
+        if kind is .Some(k) { if a.kinds.list[k].stage == 0 { a.ui.hide_popups(); a.ui.focus_off(); a.add_part_to(objects, k) } } else if !into || !name.is_empty() { a.look.group = name; a.look.at = 0; a.look.fresh = true; a.ui.again = true }
+    }
+}

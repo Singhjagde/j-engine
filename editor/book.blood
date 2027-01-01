@@ -1,0 +1,167 @@
+/// Settings in pages, for the Preferences and the Project Settings. The pages and their fields come
+/// from a table like that of the components, so they look and save the same way.
+namespace editor
+
+pub struct Book {
+    kinds: scene.Kinds
+    /// One for each page; the first kind of every table is the unknown one and has no page.
+    pages: Vec<scene.Part>
+    /// What the file holds that this version does not know.
+    rest: Vec<(str, str)> = []
+}
+
+pub fn Book.read(table: str) -> Book {
+    // The tables are part of the program and a test reads them, so a mistake in one never gets here.
+    let kinds = match try scene.Kinds.read(table) { .Ok(k) => k, .Err(_) => scene.Kinds { list: [], at: Map.new() } }
+    let pages = [kinds.make_at(i) for i in 1..std.num.max(kinds.list.len(), 1)]
+    Book { kinds, pages }
+}
+
+priv fn Book.at(b: Book, page: str) -> u64 { (b.kinds.find(page) ?? 0) - 1 }
+pub fn Book.on(b: Book, page: str, key: str) -> bool { b.kinds.on(b.pages[b.at(page)], key) }
+pub fn Book.number(b: Book, page: str, key: str) -> f64 { b.kinds.number(b.pages[b.at(page)], key) }
+pub fn Book.text(b: Book, page: str, key: str) -> str { b.kinds.text(b.pages[b.at(page)], key) }
+pub fn Book.picked(b: Book, page: str, key: str) -> str { b.kinds.picked(b.pages[b.at(page)], key) }
+pub fn Book.vector(b: Book, page: str, key: str) -> scene.Four { b.kinds.vector(b.pages[b.at(page)], key) }
+pub fn Book.color(b: Book, page: str, key: str) -> gfx.Color { color_of(b.vector(page, key)) }
+pub fn Book.list(b: Book, page: str, key: str) -> Vec<str> {
+    let p = b.pages[b.at(page)]
+    if p.values[b.kinds.field(p, key)] is .List(items) { [if x is .Text(s) { s.clone() } else { "" } for x in items] } else { [] }
+}
+pub fn Book.set(mut b: Book, page: str, key: str, move value: scene.Value) { let i = b.at(page); b.kinds.set(mut b.pages[i], key, value) }
+
+pub fn color_of(c: scene.Four) -> gfx.Color { gfx.Color { r: c.x.to_f32(), g: c.y.to_f32(), b: c.z.to_f32(), a: c.w.to_f32() } }
+/// A color as a file holds it, in 256 steps for each part.
+pub fn four_of(c: gfx.Color) -> scene.Four { scene.Four { x: step(c.r), y: step(c.g), z: step(c.b), w: step(c.a) } }
+priv fn step(x: f32) -> f64 { std.f64.round(std.f64.clamp(x.to_f64(), 0.0, 1.0) * 255.0) / 255.0 }
+
+/// The pages as JSON, only what differs from the start. `first` stands at the top of the file.
+pub fn Book.save(b: Book, first: Vec<(str, str)>) -> str {
+    let out = "{"
+    let some = false
+    for x in first { out.push("${if some { "," } else { "" }}\n  ${std.json.encode(x.0)}: ${x.1}"); some = true }
+    for p in b.pages {
+        let text = b.kinds.write(p)
+        if text.is_empty() { continue }
+        out.push("${if some { "," } else { "" }}\n  ${std.json.encode(b.kinds.of(p).name)}: {${text[2..text.len()]}}")
+        some = true
+    }
+    for x in b.rest { out.push("${if some { "," } else { "" }}\n  ${std.json.encode(x.0)}: ${x.1}"); some = true }
+    out.push("\n}\n")
+    out
+}
+
+/// Takes over the values of a file. Returns what it cannot use, in words.
+pub fn Book.load(mut b: Book, text: str) -> Vec<str> fails { Trouble } {
+    let bytes = std.bytes.of_str(text)
+    let c = std.json.Cursor.new(bytes)
+    c.skip_value() catch { e => fail json_trouble(e, bytes) }
+    c = std.json.Cursor.new(bytes)
+    if (c.kind() ?? .Null) != .Object { fail Trouble { why: "it holds no list of settings" } }
+    b.pages = [b.kinds.make_at(i) for i in 1..b.kinds.list.len()]
+    b.rest = []
+    let out: Vec<str> = []
+    while (c.next_field() ?? .None) is .Some(f) {
+        let key = (f.key_str() ?? "").clone()
+        if key == "engine" { continue }
+        if b.kinds.find(key) is .Some(kind) {
+            if kind > 0 {
+                let problems: Vec<str> = []
+                b.pages[kind - 1] = b.kinds.read_part(key, f.value, mut problems)
+                for p in problems { out.push("$key: $p") }
+                continue
+            }
+        }
+        b.rest.push((key, ((f.value.raw() ?? std.bytes.of_str("null")).to_str() ?? "null").clone()))
+    }
+    out
+}
+
+/// What people can change about the editor on this computer.
+pub const PREFERENCES: str = r#"
+# General | | c-gear | How the editor looks and starts.
+load_previous_project as Load Previous Project on Startup | on | false | Opens the project that was open last, without showing the list of projects.
+editor_theme | pick Dark, Light | Dark | The colors of the editor.
+ui_scaling as UI Scaling | pick Automatic, 75 %, 100 %, 125 %, 150 %, 175 %, 200 %, 250 %, 300 % | Automatic | The size of everything. Automatic follows your screen.
+text_size | range 9 20 | 12 | The size of text, in points.
+code_size | range 8 24 | 12 | The size of code and of other text with letters of equal width.
+= Projects
+projects_folder as New Projects Go To | text | | The folder for new projects. While it is empty, they go into "J Engine Projects" in your documents.
+
+# Colors | | palette | The colors of the Scene view and of play mode.
+playmode_tint | color | #cccccc | The whole editor takes on this color while the game plays, so that nobody forgets it.
+= Scene
+selected_outline | color | #ff6600 | The line around the chosen object.
+selected_children_outline | color | #5e77f9 | The line around the objects inside it.
+grid | color | #80808066 | The lines on the ground.
+wireframe | color | #00000080 | The edges of meshes.
+= Handles
+x_axis | color | #db3e1d
+y_axis | color | #9af348
+z_axis | color | #3a7af8
+selected_axis | color | #f6f232 | The part of a handle that the mouse is on.
+collider | color | #91f48b | The shapes that things bump into.
+
+# Scene View | | scene-view | How the camera of the Scene view moves.
+field_of_view | range 4 120 | 60 | How wide it sees up and down, in degrees.
+camera_easing | on | true | It starts and stops gently while you fly.
+camera_speed | number 0.01 99 | 5 | How fast you fly while the right mouse button is down, in meters per second. The mouse wheel changes it on the way.
+orbit_speed | range 0.1 3 | 1 | How fast it turns.
+zoom_speed | range 0.1 3 | 1 | How far one turn of the mouse wheel goes.
+= Gizmos
+icon_size | range 12 64 | 30 | How large the signs of cameras and lights are, in points.
+"#
+
+/// What belongs to a project. It lies in the project's folder, so everybody who works on it has the same.
+pub const PROJECT_SETTINGS: str = r#"
+# Audio | | c-audio | Sounds play from stage 6 on.
+
+# Input Manager | | keyboard | Names for keys, buttons and touches, such as "Jump", come with scripts.
+
+# Physics | | c-rigidbody | How everything falls and bumps.
+gravity | three | [0, -9.81, 0] | The pull on everything that has a Rigidbody with gravity, in meters per second squared.
+default_material | asset physics | | For colliders without a material of their own.
+bounce_threshold | number 0 - | 2 | Things that meet more slowly than this do not bounce, in meters per second.
+sleep_threshold | number 0 - | 0.005 | Things with less energy than this fall asleep until something touches them.
+default_solver_iterations | whole 1 255 | 6 | How often contacts are worked out for each step. More is steadier and slower.
+
+# Player | | game | What the game is called, and how its window looks.
+company_name | text | DefaultCompany | Who makes it.
+product_name | text | | What it is called. Without a name, that of the project's folder.
+version | text | 0.1.0 | The version of the game.
+description | text | | One sentence about the game.
+default_icon | asset texture | | The picture of the game.
+
+# Quality | | c-gear | How much work the picture may be.
+= Shadows
+shadow_resolution | pick Low Resolution, Medium Resolution, High Resolution | Medium Resolution | How fine the shadows of the sun are.
+shadow_distance | number 1 1000 | 50 | Farther away there are no shadows, in meters. Less makes near shadows finer.
+
+# Script Execution Order | | c-script | Which scripts run first comes with scripts.
+
+# Tags and Layers | | tag | Names to find objects by, and groups that cameras, lights and physics can leave out.
+tags | list text | []
+layers | list text | ["Default", "TransparentFX", "Ignore Raycast", "", "Water", "UI"]
+
+# Time | | clock | How time passes in the game.
+fixed_timestep | number 0.0001 1 | 0.02 | How many seconds one step of physics takes.
+maximum_allowed_timestep | number 0.0001 10 | 0.3333333 | After a pause, the game catches up this many seconds at most.
+time_scale | range 0 100 | 1 | 1 is as fast as real time, 0.5 is slow motion.
+"#
+
+/// The stage that brings a page of the project settings, or 0.
+fn page_stage(name: str) -> u64 { match name { "Audio" => 6, "Input Manager" | "Script Execution Order" => 3, _ => 0 } }
+
+/// The names of all 32 layers; empty ones are free.
+pub fn layers_of(project: Book) -> Vec<str> {
+    let out = project.list("Tags and Layers", "layers")
+    while out.len() < 32 { out.push("") }
+    out.truncate(32)
+    out
+}
+/// The tags that every project has, and its own.
+pub fn tags_of(project: Book) -> Vec<str> {
+    let out: Vec<str> = ["Untagged", "Respawn", "Finish", "EditorOnly", "MainCamera", "Player", "GameController"]
+    for t in project.list("Tags and Layers", "tags") { if !t.is_empty() && !out.contains(t) { out.push(t) } }
+    out
+}

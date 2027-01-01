@@ -1,0 +1,181 @@
+/// The bar at the top of the Scene view.
+namespace editor
+
+/// Opens a menu right below a button.
+fn App.below(mut a: App, menu: u64, button: u64) { let r = a.ui.rect(button); a.ui.show_popup(menu, r.x, r.bottom() + 2.0) }
+
+fn App.scene_bar(mut a: App, n: u64) {
+    let t = a.ui.theme
+    let id = a.ui.key("scene bar")
+    let room = a.ui.rect(id).w / a.text_part()
+    let tight = room < 560.0
+    a.ui.bar(id, 4.0, 4.0)
+    let pivot = a.ui.key("pivot menu")
+    let center = if a.tools.center { "Center" } else { "Pivot" }
+    if a.ui.button(center, face: .Bar, icon: if a.tools.center { "center" } else { "pivot" }, arrow: true, tight: tight, tip: "Where the handles stand: in the middle of all chosen objects, or at the last one's own place (Z)") { let b = a.ui.button_id(center, if a.tools.center { "center" } else { "pivot" }); a.below(pivot, b) }
+    let space = a.ui.key("space menu")
+    let local = if a.tools.local { "Local" } else { "Global" }
+    if a.ui.button(local, face: .Bar, icon: if a.tools.local { "local" } else { "world" }, arrow: true, tight: tight, tip: "How the handles lie: like the object, or like the scene (X)") { let b = a.ui.button_id(local, if a.tools.local { "local" } else { "world" }); a.below(space, b) }
+    a.ui.divider()
+    let grid = a.ui.key("grid menu")
+    if a.ui.button("Grid Snapping", face: .Bar, icon: "grid", tight: true, on: a.tools.grid_snap, off: a.tools.local, tip: if a.tools.local { "Things snap to the grid while the handles are Global." } else { "Things snap to the grid (\\)" }) { a.tools.grid_snap = !a.tools.grid_snap; a.changed() }
+    if a.ui.button("Grid Size", face: .Bar, icon: "", arrow: true, tight: room < 700.0, tip: "The size of the grid: ${scene.number_text(a.tools.grid_size)} m") { let b = a.ui.button_id("Grid Size"); a.below(grid, b) }
+    let steps = a.ui.key("step menu")
+    if a.ui.button("Increment Snapping", face: .Bar, icon: "snap", tight: true, on: a.tools.steps, arrow: true, tip: "The steps in which things move, turn and grow while Ctrl is down") { let b = a.ui.button_id("Increment Snapping", "snap"); a.below(steps, b) }
+    a.ui.fill()
+
+    for (i, icon, name) in [(0u64, "view-wire", "Wireframe"), (1, "view-mixed", "Shaded Wireframe"), (2, "view-shaded", "Shaded"), (3, "view-unlit", "Unlit")] {
+        if room < 420.0 && i != 2 { continue }
+        let shade = [Shade.Wire, .ShadedWire, .Shaded, .Unlit][i]
+        if a.ui.button(name, face: .Bar, icon: icon, tight: true, on: a.views[n].shade == shade, tip: "Draw mode: $name") { a.views[n].shade = shade }
+    }
+    a.ui.divider()
+    if a.ui.button("2D", face: .Bar, on: a.views[n].two_d, tip: "Looks at the scene from the front, flat, for 2D games (2)") { a.last_view = n; a.flip_2d(n) }
+    if room >= 340.0 { if a.ui.button("Scene Lighting", face: .Bar, icon: "c-light", color: if a.views[n].lights { t.text } else { t.text_off }, tight: true, on: a.views[n].lights, tip: "With the lights of the scene, or with one that shines from here") { a.views[n].lights = !a.views[n].lights } }
+    let fx = a.ui.key("effects menu")
+    if room >= 380.0 { if a.ui.button("Effects", face: .Bar, icon: "effects", tight: true, arrow: true, on: a.views[n].sky || a.views[n].effects, tip: "The sky, the fog and the effects of the picture") { let b = a.ui.button_id("Effects", "effects"); a.below(fx, b) } }
+    let camera = a.ui.key("camera menu")
+    if room >= 300.0 { if a.ui.button("Camera", face: .Bar, icon: "camera", tight: true, arrow: true, tip: "The camera of this view") { let b = a.ui.button_id("Camera", "camera"); a.below(camera, b) } }
+    let gizmos = a.ui.key("gizmo menu")
+    if a.ui.button("Gizmos", face: .Bar, icon: "gizmos", tight: true, arrow: true, on: a.views[n].gizmos, tip: "The signs and lines that only show here") { let b = a.ui.button_id("Gizmos", "gizmos"); a.below(gizmos, b) }
+    a.ui.end_bar()
+
+    let yes = a.tools.center
+    if a.ui.menu(pivot, [gui.Item { text: "Center", icon: "center", act: .Some(1u8), on: .Some(yes) }, gui.Item { text: "Pivot", icon: "pivot", act: .Some(0u8), on: .Some(!yes) }]) is .Some(x) { a.tools.center = x == 1; a.changed() }
+    let yes = a.tools.local
+    if a.ui.menu(space, [gui.Item { text: "Global", icon: "world", act: .Some(0u8), on: .Some(!yes) }, gui.Item { text: "Local", icon: "local", act: .Some(1u8), on: .Some(yes) }]) is .Some(x) { a.tools.local = x == 1; a.changed() }
+    a.grid_menu(grid, n)
+    a.step_menu(steps)
+    a.effects_menu(fx, n)
+    a.camera_menu(camera, n)
+    a.gizmo_menu(gizmos, n)
+    a.view_items(n)
+}
+
+/// A pop-up with lines of names and values.
+priv fn App.small_window(mut a: App, id: u64, wide: f32) -> bool { a.ui.popup(id, dir: .Column, w: .Px(wide * a.text_part()), pad: gui.edges(10.0), gap: 5.0) }
+
+priv fn App.grid_menu(mut a: App, id: u64, n: u64) {
+    if !a.small_window(id, 290.0) { return }
+    a.ui.text("Grid", font: .Strong)
+    let (size, strength) = (a.tools.grid_size, a.tools.grid_strength)
+    let name = a.ui.prop("Size", tip: "The distance between two lines, in meters. Ctrl+[ and Ctrl+] change it.")
+    let _ = a.ui.number("size", mut size, low: 0.001, high: 10000.0)
+    let _ = a.ui.grip(name, mut size, low: 0.001, high: 10000.0)
+    a.ui.close()
+    let _ = a.ui.prop("Grid Plane", tip: "The plane that the lines lie on")
+    a.ui.group(w: gui.GROW, gap: 2.0)
+    for (i, letter) in [(0u64, "X"), (1, "Y"), (2, "Z")] { if a.ui.button(letter, on: a.tools.grid_axis == i, w: gui.GROW) { a.tools.grid_axis = i; a.changed() } }
+    a.ui.close()
+    a.ui.close()
+    let _ = a.ui.prop("Opacity")
+    let _ = a.ui.slider("opacity", mut strength, 0.0, 1.0, 0.0)
+    a.ui.close()
+    let _ = a.ui.prop("Show Grid")
+    let on = a.views[n].grid
+    if a.ui.check("show", mut on, show: false) { a.views[n].grid = on }
+    a.ui.fill()
+    a.ui.close()
+    if size != a.tools.grid_size || strength != a.tools.grid_strength { a.tools.grid_size = std.f64.clamp(size, 0.001, 10000.0); a.tools.grid_strength = strength; a.changed() }
+    a.ui.rule()
+    a.ui.group(w: gui.GROW, gap: 4.0)
+    a.ui.text("Align Selected to Grid", w: gui.GROW)
+    if a.ui.button("All Axes", off: a.doc.chosen.is_empty(), tip: "Ctrl+\\") { a.want(.GridPush) }
+    a.ui.close()
+    a.ui.close()
+}
+
+priv fn App.step_menu(mut a: App, id: u64) {
+    if !a.small_window(id, 290.0) { return }
+    a.ui.text("Increment Snapping", font: .Strong)
+    let old = a.tools
+    let now = a.tools
+    let _ = a.ui.prop("Always On", tip: "Without it, things move in steps only while Ctrl is down.")
+    let _ = a.ui.check("always", mut now.steps, show: false)
+    a.ui.fill()
+    a.ui.close()
+    for (i, label, tip, unit) in [(0u64, "Move", "In meters", " m"), (1, "Rotate", "In degrees", "°"), (2, "Scale", "As part of the size", "")] {
+        let value = match i { 0 => now.move_by, 1 => now.turn_by, _ => now.size_by }
+        let name = a.ui.prop(label, tip: tip)
+        let _ = a.ui.number(label, mut value, low: 0.0001, high: 10000.0, unit: unit)
+        let _ = a.ui.grip(name, mut value, low: 0.0001, high: 10000.0)
+        a.ui.close()
+        match i { 0 => now.move_by = value, 1 => now.turn_by = value, _ => now.size_by = value }
+    }
+    if a.ui.button("Reset", w: gui.GROW) { let fresh = Tools {}; now.move_by = fresh.move_by; now.turn_by = fresh.turn_by; now.size_by = fresh.size_by }
+    a.ui.close()
+    if now != old { a.tools = now; a.changed() }
+}
+
+priv fn App.effects_menu(mut a: App, id: u64, n: u64) {
+    let items: Vec<gui.Item<u8>> = [gui.Item { text: "Skybox and Fog", act: .Some(0), on: .Some(a.views[n].sky) }, gui.Item { text: "Post Processing", act: .Some(1), on: .Some(a.views[n].effects) }, gui.Item { line: true }, gui.Item { text: "Lighting Settings…", act: .Some(2) }]
+    match a.ui.menu(id, move items) { .Some(0) => a.views[n].sky = !a.views[n].sky, .Some(1) => a.views[n].effects = !a.views[n].effects, .Some(2) => a.open_win(.Lighting), _ => {} }
+}
+
+priv fn App.camera_menu(mut a: App, id: u64, n: u64) {
+    if !a.small_window(id, 310.0) { return }
+    a.ui.text("Scene Camera", font: .Strong)
+    a.ui.label_width = 130.0 * a.text_part()
+    for (key, label, low, high) in [("field_of_view", "Field of View", 4.0f64, 120.0f64), ("camera_speed", "Camera Speed", 0.01, 99.0), ("orbit_speed", "Orbit Speed", 0.1, 3.0), ("zoom_speed", "Zoom Speed", 0.1, 3.0)] {
+        let value = a.prefs.number("Scene View", key)
+        let _ = a.ui.prop(label)
+        if a.ui.slider(key, mut value, low, high, 0.0) { a.prefs.set("Scene View", key, .Number(scene.tidy(std.f64.round(value * 100.0) / 100.0))); a.changed() }
+        let _ = a.ui.number("$key field", mut value, low: low, high: high, w: .Px(50.0 * a.text_part()))
+        if value != a.prefs.number("Scene View", key) { a.prefs.set("Scene View", key, .Number(scene.tidy(value))); a.changed() }
+        a.ui.close()
+    }
+    let _ = a.ui.prop("Camera Easing", tip: "Starts and stops gently while flying")
+    let easing = a.prefs.on("Scene View", "camera_easing")
+    if a.ui.check("easing", mut easing, show: false) { a.prefs.set("Scene View", "camera_easing", .On(easing)); a.changed() }
+    a.ui.fill()
+    a.ui.close()
+    a.ui.rule()
+    a.ui.group(w: gui.GROW, gap: 4.0)
+    if a.ui.button("Perspective", on: !a.views[n].flat, w: gui.GROW) { a.views[n].flat = false }
+    if a.ui.button("Orthographic", on: a.views[n].flat, w: gui.GROW) { a.views[n].flat = true }
+    a.ui.close()
+    a.ui.group(w: gui.GROW, gap: 4.0)
+    if a.ui.button("Reset View", w: gui.GROW) { let p = a.views[n].goal.pivot; a.views[n].goal = Look { pivot: p }; a.views[n].flat = a.views[n].two_d }
+    if a.ui.button("Align With View", w: gui.GROW, off: a.doc.chosen.is_empty(), tip: "Puts the chosen object where this view looks from (Ctrl+Shift+F)") { a.last_view = n; a.want(.AlignWithView) }
+    a.ui.close()
+    a.ui.close()
+}
+
+priv fn App.gizmo_menu(mut a: App, id: u64, n: u64) {
+    if !a.small_window(id, 290.0) { return }
+    a.ui.text("Gizmos", font: .Strong)
+    let on = a.views[n].gizmos
+    let _ = a.ui.prop("Show Gizmos", tip: "Cameras, lights and colliders")
+    if a.ui.check("gizmos", mut on, show: false) { a.views[n].gizmos = on }
+    a.ui.fill()
+    a.ui.close()
+    let grid = a.views[n].grid
+    let _ = a.ui.prop("Show Grid")
+    if a.ui.check("grid", mut grid, show: false) { a.views[n].grid = grid }
+    a.ui.fill()
+    a.ui.close()
+    let size = a.prefs.number("Scene View", "icon_size")
+    let _ = a.ui.prop("3D Icons", tip: "How large the signs of cameras and lights are")
+    if a.ui.slider("icons", mut size, 12.0, 64.0, 1.0) { a.prefs.set("Scene View", "icon_size", .Number(size)); a.changed() }
+    a.ui.close()
+    for (key, label) in [("selected_outline", "Selection Outline"), ("collider", "Colliders"), ("grid", "Grid Color")] {
+        let color = a.prefs.color("Colors", key)
+        let _ = a.ui.prop(label)
+        if a.ui.color(key, mut color, alpha: true) { a.prefs.set("Colors", key, .Color(four_of(color))); a.changed() }
+        a.ui.close()
+    }
+    a.ui.close()
+}
+
+/// The menu of a right click in the view.
+priv fn App.view_items(mut a: App, n: u64) {
+    let menu = a.ui.key("view menu")
+    if a.view_menu && a.view_at() == n { a.view_menu = false; let (x, y) = a.ui.mouse(); a.ui.show_popup(menu, x, y) }
+    if !a.ui.popup_shows(menu) { return }
+    let some = !a.doc.chosen.is_empty()
+    let items: Vec<gui.Item<Act>> = []
+    if some { for act in [Act.Frame, .LockView] { items.push(a.item(act)) }; items.push(line()); for act in [Act.Cut, .Copy, .Paste, .Duplicate, .Delete] { items.push(a.item(act)) }; items.push(line()); for act in [Act.MoveToView, .AlignWithView, .AlignView] { items.push(a.item(act)) }; items.push(line()); items.push(a.item(.FlipActive)); items.push(a.item(.Properties)); items.push(line()) } else { items.push(a.item(.Paste)); items.push(line()) }
+    let create = a.create_items()
+    items.push(gui.Item { text: "GameObject", more: move create })
+    if a.ui.menu(menu, move items) is .Some(act) { a.want(act) }
+}

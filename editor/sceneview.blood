@@ -1,0 +1,693 @@
+/// The Scene view: the scene as people see it while they build it, and the tools that change it.
+namespace editor
+
+/// What the mouse does in the view while a button is down.
+@derive(Copy, Eq, Show) enum Grab { Nothing, Orbit, Pan, Zoom, Wait, Fly, Box, Handle }
+
+/// Where a view looks: at `pivot`, from a distance at which `size` meters fit above and below it.
+@derive(Copy, Eq) struct Look { pivot: math.DVec3 = math.DVec3 { x: 0.0, y: 0.0, z: 0.0 }, yaw: f64 = -32.0, pitch: f64 = 24.0, size: f64 = 5.0 }
+
+@derive(Copy, Eq, Show) enum Shade { Wire, ShadedWire, Shaded, Unlit }
+
+struct View {
+    now: Look = Look {}
+    /// Where the camera is going to.
+    goal: Look = Look {}
+    flat: bool = false
+    two_d: bool = false
+    /// How it looked before the 2D mode.
+    before: (Look, bool) = (Look {}, false)
+    shade: Shade = .Shaded
+    sky: bool = true
+    effects: bool = true
+    /// The scene's own lights; without them a light shines from the camera.
+    lights: bool = true
+    grid: bool = true
+    gizmos: bool = true
+    grab: Grab = .Nothing
+    fly_speed: f64 = 0.0
+    speed_until: f64 = 0.0
+    velocity: math.DVec3 = math.DVec3 { x: 0.0, y: 0.0, z: 0.0 }
+    over: Grip = .Nothing
+    drag: Drag = Drag {}
+    /// Where and when a button went down.
+    press: (f32, f32) = (0.0, 0.0)
+    press_time: f64 = 0.0
+    /// The object that the view follows.
+    follow: u64 = 0
+    signs: Vec<Sign> = []
+    screen: render.Screen = render.Screen {}
+    shown: bool = false
+    /// What to draw, and what the picture holds already.
+    eye: render.Eye = render.Eye {}
+    help: render.Helpers = render.Helpers {}
+    drawn: Option<(u64, render.Eye, bool)> = .None
+    drawn_help: render.Helpers = render.Helpers {}
+}
+
+/// The tools that all Scene views share.
+@derive(Copy, Eq, std.Json)
+struct Tools {
+    tool: u64 = 1
+    /// The handles stand in the middle of all chosen objects, not at the place of the last one.
+    center: bool = false
+    /// They lie like the chosen object, not like the scene.
+    local: bool = true
+    grid_size: f64 = 1.0
+    grid_snap: bool = false
+    grid_axis: u64 = 1
+    grid_strength: f64 = 0.5
+    move_by: f64 = 0.25
+    turn_by: f64 = 15.0
+    size_by: f64 = 1.0
+    /// Steps without holding Ctrl.
+    steps: bool = false
+}
+fn Tools.now(t: Tools) -> Tool { all_tools().get_cloned(t.tool) ?? .Move }
+
+fn Look.turn(l: Look) -> math.DQuat { math.DQuat.from_rotation_y(l.yaw * 0.017_453_292_519_943_295).mul(math.DQuat.from_rotation_x(l.pitch * 0.017_453_292_519_943_295)) }
+fn Look.ahead(l: Look) -> math.DVec3 { l.turn().mul_vec3(math.DVec3.Z) }
+fn Look.away(l: Look, angle: f64) -> f64 { l.size / std.f64.sin(angle * 0.008_726_646_259_971_648) }
+
+fn View.eye_now(v: View, angle: f64) -> render.Eye {
+    let away = v.now.away(angle)
+    let far = std.f64.max(1000.0, away * 20.0)
+    render.Eye {
+        position: v.now.pivot.sub(v.now.ahead().scale(if v.flat { far * 0.5 } else { away })).to_f32(), turn: v.now.turn().to_f32(), angle: angle.to_f32(), flat: v.flat, half: v.now.size.to_f32()
+        near: (if v.flat { 0.0 } else { std.f64.clamp(away * 0.01, 0.01, 0.3) }).to_f32(), far: far.to_f32(), sky: v.sky && !v.flat && !v.two_d, back: gfx.Color { r: 0.22, g: 0.22, b: 0.22, a: 1.0 }
+        post: v.effects, shadows: v.lights, unlit: v.shade == .Unlit || v.two_d
+    }
+}
+
+/// The view that commands such as Frame Selected work on: the one that was used last.
+fn App.view_at(a: App) -> u64 { std.num.min(a.last_view, a.views.len() - 1) }
+fn App.is_hidden(a: App, id: u64) -> bool {
+    if a.doc.hidden.len() == 0 { return false }
+    for h in a.doc.hidden.keys_view() { if a.doc.hidden.get_cloned(h) == .Some(true) && a.doc.scene.is_inside(id, h) { return true } }
+    false
+}
+fn App.is_locked(a: App, id: u64) -> bool {
+    if a.doc.locked.len() == 0 { return false }
+    for h in a.doc.locked.keys_view() { if a.doc.locked.get_cloned(h) == .Some(true) && a.doc.scene.is_inside(id, h) { return true } }
+    false
+}
+
+fn App.show_scene(mut a: App, mut g: gfx.Gpu, n: u64) {
+    a.scene_bar(n)
+    let id = a.ui.key("view")
+    let r = a.ui.rect(id)
+    let (w, h) = (std.f32.round(r.w * a.ui.scale).to_u32(), std.f32.round(r.h * a.ui.scale).to_u32())
+    if a.views[n].screen.needs(w, h) {
+        let old = a.views[n].screen.picture
+        a.ui.paint.forget(mut g, old)
+        a.views[n].screen.fit(mut a.draw, mut g, w, h)
+        a.views[n].drawn = .None
+    }
+    a.ui.open(id, dir: .Stack, w: gui.GROW, h: gui.GROW, solid: true, clip: true, keys: true)
+    a.ui.name(id, "Scene view")
+    if r.w > 0.0 && r.h > 0.0 {
+        let picture = a.views[n].screen.picture
+        if picture.id != 0 { a.ui.draw_picture(gui.Rect { w: r.w, h: r.h }, picture) }
+        a.stage.open(mut a.draw, mut g)
+        let angle = a.prefs.number("Scene View", "field_of_view")
+        let f = Frame { eye: a.views[n].eye_now(angle), w: r.w, h: r.h, at: math.Vec3.ZERO, turn: math.Quat.IDENTITY }
+        a.steer(n, id, r, f)
+        a.glide(n)
+        a.look_for_view(n, r)
+        a.show_signs(n)
+        a.view_overlays(mut g, n, r)
+        a.views[n].shown = true
+    }
+    a.ui.close()
+}
+
+/// The handles for what is chosen: where they stand and how they lie.
+fn App.handle_frame(a: App, f: Frame) -> Option<Frame> {
+    let active = a.doc.active()
+    if active == 0 || !a.doc.scene.has(active) { return .None }
+    let tool = a.tools.now()
+    if tool == .View { return .None }
+    let at = a.doc.scene.position(active).to_f32()
+    if a.tools.center {
+        let all: Option<(math.Vec3, math.Vec3)> = .None
+        for id in a.doc.scene.tops(a.doc.chosen) {
+            let here = a.doc.scene.position(id).to_f32()
+            let (low, high) = a.stage.box_of(a.draw, a.doc.scene, id) ?? (here, here)
+            all = if all is .Some(b) { .Some((b.0.min(low), b.1.max(high))) } else { .Some((low, high)) }
+        }
+        if all is .Some(b) { at = b.0.add(b.1).scale(0.5) }
+    }
+    let turn = if a.tools.local || tool == .Scale || tool == .Rect { a.doc.scene.turn(active).to_f32() } else { math.Quat.IDENTITY }
+    .Some(Frame { at, turn, ..f })
+}
+
+/// The rectangle that the Rect tool shows around the active object: the side of its box that faces the
+/// camera. Returns its corners, the axis that stands on it, and its box in the object's own axes.
+priv fn App.rect_corners(a: App, f: Frame) -> (Vec<math.Vec3>, u64, math.Vec3, math.Vec3) {
+    let active = a.doc.active()
+    let m = a.doc.scene.matrix(active).to_f32()
+    let back = m.try_inverse() ?? math.Mat4.IDENTITY
+    let all: Option<(math.Vec3, math.Vec3)> = .None
+    for t in a.stage.world.things {
+        if !a.doc.scene.is_inside(t.id, active) { continue }
+        let shape = a.draw.shape(t.shape)
+        let to = back.mul(t.matrix)
+        for c in box_corners(shape.low, shape.high) { let p = to.transform_point3(c); all = if all is .Some(b) { .Some((b.0.min(p), b.1.max(p))) } else { .Some((p, p)) } }
+    }
+    let (low, high) = all ?? (math.Vec3 { x: -0.5, y: -0.5, z: 0.0 }, math.Vec3 { x: 0.5, y: 0.5, z: 0.0 })
+    let out: u64 = 2
+    let most: f32 = -1.0
+    for i in 0..3 { let d = std.f32.abs(f.axis(i).dot(f.eye.ahead())); if d > most + 0.01 { most = d; out = i } }
+    let (u, v) = ((out + 1) % 3, (out + 2) % 3)
+    let middle = part(low, out) * 0.5 + part(high, out) * 0.5
+    let corner: Vec<math.Vec3> = []
+    for (x, y) in [(part(low, u), part(low, v)), (part(high, u), part(low, v)), (part(high, u), part(high, v)), (part(low, u), part(high, v))] { corner.push(m.transform_point3(axis(u).scale(x).add(axis(v).scale(y)).add(axis(out).scale(middle)))) }
+    (corner, out, low, high)
+}
+priv fn part(v: math.Vec3, i: u64) -> f32 { match i { 0 => v.x, 1 => v.y, _ => v.z } }
+
+/// What the mouse and the keys do in the view.
+priv fn App.steer(mut a: App, n: u64, id: u64, r: gui.Rect, f: Frame) {
+    let m = a.ui.touch(id)
+    let i = a.ui.input
+    let mods = i.mods
+    let (x, y) = { let (wx, wy) = a.ui.mouse(); (wx - r.x, wy - r.y) }
+    let (dx, dy) = (i.dx / a.ui.scale, i.dy / a.ui.scale)
+    let tool = a.tools.now()
+    if m.pressed || m.right || m.middle { a.last_view = n }
+    // What the mouse is on, for the color of the handles.
+    let frame = a.handle_frame(f)
+    let corners: Vec<math.Vec3> = if tool == .Rect { if frame is .Some(h) { a.rect_corners(h).0 } else { [] } } else { [] }
+    if a.views[n].grab == .Nothing {
+        let over: Grip = .Nothing
+        if m.over && !mods.alt { if frame is .Some(h) { over = h.over(tool, x, y, corners) } }
+        if over == .Nothing && tool == .Move && m.over && mods.shift && frame.is_some() && mods.ctrl { over = .Free }
+        if a.views[n].over != over { a.views[n].over = over; a.ui.again = true }
+    }
+    if a.views[n].grab == .Nothing {
+        a.views[n].press = (x, y)
+        a.views[n].press_time = i.time
+        if m.middle { a.views[n].grab = if mods.alt && !a.views[n].two_d { .Orbit } else { .Pan } }
+        if m.right { a.views[n].grab = if mods.alt { .Zoom } else if a.views[n].two_d { .Pan } else { .Wait } }
+        if m.pressed {
+            a.views[n].grab = if mods.alt && !a.views[n].two_d { .Orbit } else if tool == .View || mods.alt { .Pan } else if a.views[n].over != .Nothing { .Handle } else { .Box }
+            if a.views[n].grab == .Handle { if frame is .Some(h) { a.start_drag(n, h, x, y) } }
+        }
+    } else {
+        let still = match a.views[n].grab { .Wait | .Fly => i.down[1], .Box | .Handle => i.down[0], _ => i.down[0] || i.down[1] || i.down[2] }
+        if !still {
+            let was = a.views[n].grab
+            a.views[n].grab = .Nothing
+            a.ui.again = true
+            match was {
+                .Box => a.end_box(n, f, x, y, mods.shift, mods.ctrl || mods.cmd)
+                .Wait => a.view_menu = true
+                .Pan => { if a.views[n].two_d && i.released[1] && near(a.views[n].press, x, y) { a.view_menu = true } }
+                _ => {}
+            }
+        }
+    }
+    let v = a.views[n].now
+    let height = std.f32.max(r.h, 1.0).to_f64()
+    let angle = a.prefs.number("Scene View", "field_of_view")
+    // How long a point on the screen is at the place that the view looks at.
+    let grain = (if a.views[n].flat { v.size } else { v.away(angle) * std.f64.tan(angle * 0.008_726_646_259_971_648) }) * 2.0 / height
+    let turn = v.turn()
+    let (right, up, ahead) = (turn.mul_vec3(math.DVec3.X), turn.mul_vec3(math.DVec3.Y), turn.mul_vec3(math.DVec3.Z))
+    match a.views[n].grab {
+        .Orbit => { a.ui.cursor = .Move; a.turn_view(n, dx.to_f64() * 0.3, dy.to_f64() * 0.3) }
+        .Pan => { a.ui.cursor = .Hand; a.views[n].follow = 0; let d = right.scale(-dx.to_f64() * grain).add(up.scale(dy.to_f64() * grain)); a.views[n].now.pivot = v.pivot.add(d); a.views[n].goal.pivot = a.views[n].goal.pivot.add(d) }
+        .Zoom => { a.views[n].goal.size = std.f64.clamp(a.views[n].goal.size * std.f64.pow(0.99, (dx + dy).to_f64()), 0.001, 100000.0); a.views[n].now.size = a.views[n].goal.size }
+        .Wait => { if !near(a.views[n].press, x, y) || i.time - a.views[n].press_time > 0.25 || i.is_held('W') || i.is_held('A') || i.is_held('S') || i.is_held('D') { a.views[n].grab = .Fly }; a.ui.wake_in(0.05) }
+        .Fly => { a.fly(n, right, up, ahead); return }
+        .Handle => { a.drag_handle(n, x, y) }
+        .Box => { if !near(a.views[n].press, x, y) { let (px, py) = a.views[n].press; let b = gui.Rect { x: std.f32.min(px, x), y: std.f32.min(py, y), w: std.f32.abs(x - px), h: std.f32.abs(y - py) }; a.ui.draw_box(b, gfx.Color { r: 0.45, g: 0.62, b: 0.9, a: 0.18 }, radius: gui.corners(0.0), border: gfx.Color { r: 0.62, g: 0.76, b: 0.98, a: 0.9 }, width: 1.0) } }
+        .Nothing => {}
+    }
+    if m.over && i.scroll_y != 0.0 {
+        let by = std.f64.pow(0.88, i.scroll_y.to_f64() * a.prefs.number("Scene View", "zoom_speed"))
+        let size = std.f64.clamp(a.views[n].goal.size * by, 0.001, 100000.0)
+        if a.views[n].flat {
+            // What the mouse is on stays under it.
+            let (ox, oy) = ((x - r.w * 0.5).to_f64(), (r.h * 0.5 - y).to_f64())
+            let old = a.views[n].goal.size * 2.0 / height
+            let new = size * 2.0 / height
+            a.views[n].goal.pivot = a.views[n].goal.pivot.add(right.scale(ox * (old - new))).add(up.scale(oy * (old - new)))
+        }
+        a.views[n].goal.size = size
+    }
+    // The arrow keys walk.
+    if a.ui.has_keys(id) {
+        let step = a.views[n].goal.size * 0.12
+        let to = a.views[n].two_d
+        for (key, d) in [(gui.UP, if to { up } else { ahead }), (gui.DOWN, (if to { up } else { ahead }).neg()), (gui.RIGHT, right), (gui.LEFT, right.neg())] { if a.ui.input.take_key(key).is_some() { a.views[n].goal.pivot = a.views[n].goal.pivot.add(d.scale(step)); a.ui.again = true } }
+    }
+}
+priv fn near(p: (f32, f32), x: f32, y: f32) -> bool { std.f32.abs(p.0 - x) < 4.0 && std.f32.abs(p.1 - y) < 4.0 }
+
+priv fn App.turn_view(mut a: App, n: u64, x: f64, y: f64) {
+    let speed = a.prefs.number("Scene View", "orbit_speed")
+    a.views[n].goal.yaw = a.views[n].now.yaw + x * speed
+    a.views[n].goal.pitch = std.f64.clamp(a.views[n].now.pitch + y * speed, -90.0, 90.0)
+    a.views[n].now.yaw = a.views[n].goal.yaw
+    a.views[n].now.pitch = a.views[n].goal.pitch
+}
+
+/// The right button flies: the mouse looks around, and W A S D Q E move.
+priv fn App.fly(mut a: App, n: u64, right: math.DVec3, up: math.DVec3, ahead: math.DVec3) {
+    a.ui.cursor = .Hidden
+    let i = a.ui.input
+    let angle = a.prefs.number("Scene View", "field_of_view")
+    // The eye stays where it is, and the point in front of it moves.
+    let eye = a.views[n].now.pivot.sub(ahead.scale(a.views[n].now.away(angle)))
+    a.turn_view(n, i.turn_x.to_f64() * 0.16, i.turn_y.to_f64() * 0.16)
+    let way = math.DVec3 { x: 0.0, y: 0.0, z: 0.0 }
+    for (key, d) in [('W', ahead), ('S', ahead.neg()), ('D', right), ('A', right.neg()), ('E', up), ('Q', up.neg())] { if i.is_held(key.to_u32()) { way = way.add(d) } }
+    let own = a.views[n].fly_speed
+    let speed = (if own > 0.0 { own } else { a.prefs.number("Scene View", "camera_speed") }) * if i.mods.shift { 4.0 } else { 1.0 }
+    let want = way.normalize_or_zero().scale(speed)
+    let part = if a.prefs.on("Scene View", "camera_easing") { 1.0 - std.f64.exp(-a.ui.step * 12.0) } else { 1.0 }
+    a.views[n].velocity = a.views[n].velocity.lerp(want, part)
+    if a.views[n].velocity.length() < 0.001 { a.views[n].velocity = math.DVec3 { x: 0.0, y: 0.0, z: 0.0 } } else { a.ui.wake_in(0.0) }
+    let to = eye.add(a.views[n].velocity.scale(a.ui.step)).add(a.views[n].now.ahead().scale(a.views[n].now.away(angle)))
+    a.views[n].now.pivot = to
+    a.views[n].goal = a.views[n].now
+    if way.length() > 0.0 { a.views[n].follow = 0 }
+    if i.scroll_y != 0.0 {
+        a.views[n].fly_speed = std.f64.clamp((if own > 0.0 { own } else { a.prefs.number("Scene View", "camera_speed") }) * std.f64.pow(1.15, i.scroll_y.to_f64()), 0.01, 99.0)
+        a.views[n].speed_until = i.time + 1.2
+    }
+    // Letters steer here, so nothing else may see them.
+    a.ui.input.keys.retain({ x => x.key >= 256 })
+}
+
+/// Moves the camera a part of the way to where it is going.
+priv fn App.glide(mut a: App, n: u64) {
+    let id = a.views[n].follow
+    if id != 0 { if a.doc.scene.has(id) { a.views[n].goal.pivot = a.doc.scene.position(id) } else { a.views[n].follow = 0 } }
+    let (o, b) = (a.views[n].now, a.views[n].goal)
+    if o == b { return }
+    let part = 1.0 - std.f64.exp(-a.ui.step * 14.0)
+    let to = Look { pivot: o.pivot.lerp(b.pivot, part), yaw: o.yaw + (b.yaw - o.yaw) * part, pitch: o.pitch + (b.pitch - o.pitch) * part, size: o.size * std.f64.pow(b.size / o.size, part) }
+    let left = std.f64.abs(b.yaw - to.yaw) * 0.02 + std.f64.abs(b.pitch - to.pitch) * 0.02 + std.f64.abs(b.size / to.size - 1.0) + b.pivot.sub(to.pivot).length() / to.size
+    a.views[n].now = if left < 0.0005 { b } else { to }
+    a.ui.wake_in(0.0)
+}
+
+/// Lets a view look along an axis, by the shortest way.
+fn App.look_along(mut a: App, n: u64, yaw: f64, pitch: f64) {
+    let now = a.views[n].now.yaw
+    let d = yaw - now
+    while d > 180.0 { d -= 360.0 }
+    while d < -180.0 { d += 360.0 }
+    // Seen from above or below, the turn stays as it was.
+    a.views[n].goal.yaw = if std.f64.abs(pitch) == 90.0 { std.f64.round(now / 90.0) * 90.0 } else { now + d }
+    a.views[n].goal.pitch = pitch
+    a.ui.again = true
+}
+
+/// Moves the view so that the chosen objects fill it.
+fn App.frame_chosen(mut a: App) {
+    let n = a.view_at()
+    if a.doc.chosen.is_empty() { return }
+    let all: Option<(math.Vec3, math.Vec3)> = .None
+    for id in a.doc.chosen {
+        let p = a.doc.scene.position(id).to_f32()
+        let (low, high) = a.stage.box_of(a.draw, a.doc.scene, id) ?? (p, p)
+        all = if all is .Some(b) { .Some((b.0.min(low), b.1.max(high))) } else { .Some((low, high)) }
+    }
+    let .Some(b) = all else { return }
+    a.views[n].goal.pivot = math.DVec3.from_f32(b.0.add(b.1).scale(0.5))
+    let size = (b.1.sub(b.0).length() * 0.55).to_f64()
+    a.views[n].goal.size = if size < 0.01 { std.f64.min(a.views[n].goal.size, 3.0) } else { std.f64.max(size, 0.05) }
+    a.ui.again = true
+}
+
+fn App.flip_2d(mut a: App, n: u64) {
+    if a.views[n].two_d {
+        a.views[n].two_d = false
+        let pivot = a.views[n].goal.pivot
+        a.views[n].goal = Look { pivot, size: a.views[n].goal.size, ..a.views[n].before.0 }
+        a.views[n].flat = a.views[n].before.1
+    } else {
+        a.views[n].before = (a.views[n].goal, a.views[n].flat)
+        a.views[n].two_d = true
+        a.views[n].flat = true
+        let yaw = a.views[n].now.yaw
+        a.views[n].goal.yaw = std.f64.round(yaw / 360.0) * 360.0
+        a.views[n].goal.pitch = 0.0
+        a.views[n].goal.pivot.z = 0.0
+    }
+    a.ui.again = true
+}
+
+/// Notes where everything is when a handle is pressed.
+priv fn App.start_drag(mut a: App, n: u64, f: Frame, x: f32, y: f32) {
+    let d = Drag.begin(f, a.views[n].over, x, y)
+    d.old = [(id, a.doc.scene.matrix(id), a.doc.scene.place(id)) for id in a.doc.scene.tops(a.doc.chosen)]
+    a.views[n].drag = d
+}
+
+/// The steps that count now: the grid, or those that Ctrl turns on.
+priv fn App.snap_now(a: App, mods: gui.Mods) -> Snap {
+    let steps = mods.ctrl || mods.cmd || a.tools.steps
+    let grid = a.tools.grid_snap && !a.tools.local
+    Snap { grid: if grid && !mods.ctrl { a.tools.grid_size } else { 0.0 }, move_by: if steps { a.tools.move_by } else { 0.0 }, turn_by: if steps { a.tools.turn_by } else { 0.0 }, size_by: if steps { a.tools.size_by } else { 0.0 } }
+}
+
+/// Moves, turns or sizes what is chosen, from where it was when the button went down.
+priv fn App.drag_handle(mut a: App, n: u64, x: f32, y: f32) {
+    let mods = a.ui.input.mods
+    let snap = a.snap_now(mods)
+    let grip = a.views[n].drag.grip
+    if !a.views[n].drag.moved && near(a.views[n].press, x, y) { return }
+    a.views[n].drag.moved = true
+    let .Some(f) = a.views[n].drag.frame else { return }
+    let list = a.views[n].drag.old.clone()
+    let at = math.DVec3.from_f32(f.at)
+    let words = a.doc.chosen_words()
+    match grip {
+        .Arrow(_) | .Flat(_) | .Free => {
+            let by = a.views[n].drag.moved_by(x, y, snap)
+            // With Ctrl and Shift things stand on what the mouse is on.
+            if grip == .Free && mods.ctrl && mods.shift { if a.surface_under(f, x, y) is .Some(p) { by = math.DVec3.from_f32(p).sub(at); if list.len() == 1 { if a.stage.box_of(a.draw, a.doc.scene, list[0].0) is .Some(b) { by.y += a.doc.scene.position(list[0].0).y - b.0.y.to_f64() } } } }
+            for (id, m, _) in list { a.doc.scene.set_position(id, scene.tidy3(m.w_axis.truncate().add(by))) }
+            a.views[n].drag.note = ""
+            a.acting("Move $words")
+        }
+        .Ring(_) | .ViewRing | .Ball => {
+            let (around, angle) = a.views[n].drag.turned_by(x, y, snap)
+            let q = math.DQuat.from_axis_angle(around, angle * 0.017_453_292_519_943_295)
+            for (id, m, old) in list {
+                let p = m.w_axis.truncate()
+                let about = if a.tools.center || list.len() == 1 { at } else { p }
+                // The turn in the scene before, and the new one from it, so that nothing adds up.
+                let up = a.doc.scene.turn(a.doc.scene.parent(id))
+                a.doc.scene.change(id) { mut o => o.place.set_turn(up.inverse().mul(q).mul(up).mul(old.turn)); o.place.euler = scene.tidy3(o.place.euler) }
+                a.doc.scene.set_position(id, scene.tidy3(about.add(q.mul_vec3(p.sub(about)))))
+            }
+            a.views[n].drag.note = "${scene.number_text(std.f64.round(angle * 100.0) / 100.0)}°"
+            a.acting("Rotate $words")
+        }
+        .Size(_) | .SizeAll => {
+            let by = a.views[n].drag.sized_by(x, y, snap)
+            let turn = math.DQuat { x: f.turn.x.to_f64(), y: f.turn.y.to_f64(), z: f.turn.z.to_f64(), w: f.turn.w.to_f64() }
+            for (id, m, old) in list {
+                let scale = scene.tidy3(old.scale.mul(by))
+                a.doc.scene.change(id) { mut o => o.place.scale = scale }
+                if a.tools.center && list.len() > 1 { let d = turn.inverse().mul_vec3(m.w_axis.truncate().sub(at)).mul(by); a.doc.scene.set_position(id, scene.tidy3(at.add(turn.mul_vec3(d)))) }
+            }
+            a.acting("Scale $words")
+        }
+        .Middle => {
+            let by = a.views[n].drag.moved_by(x, y, snap)
+            for (id, m, _) in list { a.doc.scene.set_position(id, scene.tidy3(m.w_axis.truncate().add(by))) }
+            a.acting("Move $words")
+        }
+        .Edge(_) | .Corner(_) => a.drag_rect(n, f, x, y, grip, snap)
+        .Nothing => {}
+    }
+    a.ui.again = true
+}
+
+/// Pulls a side or a corner of the Rect tool; the opposite one stays where it is.
+priv fn App.drag_rect(mut a: App, n: u64, f: Frame, x: f32, y: f32, grip: Grip, snap: Snap) {
+    let list = a.views[n].drag.old.clone()
+    let active = a.doc.active()
+    let .Some(at) = list.find_index({ o => o.0 == active }) else { return }
+    let (_, m, old) = list[at].clone()
+    if !a.views[n].drag.note.starts_with("rect") {
+        // The box at the start, kept as numbers so that the growing object does not change it.
+        let (_, out, low, high) = a.rect_corners(f)
+        a.views[n].drag.note = "rect $out ${part(low, 0)} ${part(low, 1)} ${part(low, 2)} ${part(high, 0)} ${part(high, 1)} ${part(high, 2)}"
+    }
+    let words = a.views[n].drag.note.clone()
+    let numbers = [std.num.parse_f64(w) ?? 0.0 for w in words.split(" ")]
+    let out = numbers[1].to_u64()
+    let (low, high) = (math.DVec3 { x: numbers[2], y: numbers[3], z: numbers[4] }, math.DVec3 { x: numbers[5], y: numbers[6], z: numbers[7] })
+    let (u, v) = ((out + 1) % 3, (out + 2) % 3)
+    let (from, way) = f.ray(x, y)
+    let middle = m.transform_point3(low.add(high).scale(0.5))
+    let normal = m.transform_vector3(math.DVec3.from_f32(axis(out))).normalize_or_zero()
+    let .Some(p) = meet_plane(from, way, middle.to_f32(), normal.to_f32()) else { return }
+    let .Some(back) = m.try_inverse() else { return }
+    let here = back.transform_point3(math.DVec3.from_f32(p))
+    // Which sides move: corners move two of them.
+    let (left, right, below, above) = match grip { .Edge(i) => (i == 3, i == 1, i == 0, i == 2), .Corner(i) => (i == 0 || i == 3, i == 1 || i == 2, i == 0 || i == 1, i == 2 || i == 3), _ => (false, false, false, false) }
+    let (new_low, new_high) = (low, high)
+    for (i, less, more) in [(u, left, right), (v, below, above)] {
+        let to = in_steps(number_at(here, i), snap.move_by)
+        if less { new_low = with_number(new_low, i, std.f64.min(to, number_at(high, i) - 0.001)) }
+        if more { new_high = with_number(new_high, i, std.f64.max(to, number_at(low, i) + 0.001)) }
+    }
+    let scale = old.scale
+    let shift = math.DVec3 { x: 0.0, y: 0.0, z: 0.0 }
+    for i in [u, v] {
+        let size = number_at(high, i) - number_at(low, i)
+        if size < 0.000001 { continue }
+        let by = (number_at(new_high, i) - number_at(new_low, i)) / size
+        scale = with_number(scale, i, number_at(scale, i) * by)
+        // The fixed side keeps its place when the object's own middle moves.
+        let keep = if (i == u && left) || (i == v && below) { number_at(high, i) } else { number_at(low, i) }
+        shift = with_number(shift, i, keep - keep * by)
+    }
+    a.doc.scene.change(active) { mut o => o.place.scale = scene.tidy3(scale) }
+    a.doc.scene.set_position(active, scene.tidy3(m.transform_point3(shift)))
+    a.acting("Resize ${a.doc.chosen_words()}")
+}
+priv fn number_at(v: math.DVec3, i: u64) -> f64 { match i { 0 => v.x, 1 => v.y, _ => v.z } }
+priv fn with_number(v: math.DVec3, i: u64, x: f64) -> math.DVec3 { match i { 0 => math.DVec3 { x, ..v }, 1 => math.DVec3 { y: x, ..v }, _ => math.DVec3 { z: x, ..v } } }
+
+/// The place on the nearest surface under the mouse that does not belong to what is chosen.
+priv fn App.surface_under(a: App, f: Frame, x: f32, y: f32) -> Option<math.Vec3> {
+    let (from, way) = f.ray(x, y)
+    for (i, d) in a.draw.pick_all(a.stage.seen, from, way) {
+        let id = a.stage.seen.things[i].id
+        if !a.doc.chosen.any({ c => a.doc.scene.is_inside(id, c) }) { return .Some(from.add(way.scale(d))) }
+    }
+    .None
+}
+
+/// Ends a click or a box: chooses what is under the mouse or inside the box.
+priv fn App.end_box(mut a: App, n: u64, f: Frame, x: f32, y: f32, add: bool, flip: bool) {
+    let (px, py) = a.views[n].press
+    if near((px, py), x, y) {
+        let found = a.objects_at(n, f, x, y)
+        if found.is_empty() { if !add && !flip { a.choose([]) }; return }
+        // A click on what is chosen already goes on to what lies behind it.
+        let at = found.find_index({ id => a.doc.chosen.len() == 1 && a.doc.chosen[0] == id }) ?? found.len()
+        let id = if flip || add || at >= found.len() { found[0] } else { found[(at + 1) % found.len()] }
+        if flip || add { a.flip_choice(id) } else { a.choose([id]) }
+        return
+    }
+    let b = gui.Rect { x: std.f32.min(px, x), y: std.f32.min(py, y), w: std.f32.abs(x - px), h: std.f32.abs(y - py) }
+    let inside: Vec<u64> = []
+    for s in a.views[n].signs { if f.point(s.at) is .Some(p) { if b.contains(p.0, p.1) && !inside.contains(s.id) { inside.push(s.id) } } }
+    for t in a.stage.seen.things {
+        if inside.contains(t.id) || a.is_locked(t.id) { continue }
+        let shape = a.draw.shape(t.shape)
+        // A thing counts when its middle or any corner of its box lies inside.
+        let points = box_corners(shape.low, shape.high)
+        points.push(shape.low.add(shape.high).scale(0.5))
+        for c in points { if f.point(t.matrix.transform_point3(c)) is .Some(p) { if b.contains(p.0, p.1) { inside.push(t.id); break } } }
+    }
+    if add || flip { for id in inside { if flip { a.flip_choice(id) } else if !a.doc.chosen.contains(id) { a.doc.chosen.push(id) } }; let all = a.doc.chosen.clone(); a.choose(all) } else { a.choose(inside) }
+}
+
+/// The objects under a place of the view, the nearest first.
+priv fn App.objects_at(a: App, n: u64, f: Frame, x: f32, y: f32) -> Vec<u64> {
+    let out: Vec<u64> = []
+    if a.views[n].gizmos { for s in a.views[n].signs { if f.point(s.at) is .Some(p) { if std.f32.abs(p.0 - x) < 14.0 && std.f32.abs(p.1 - y) < 14.0 && !a.is_locked(s.id) && !out.contains(s.id) { out.push(s.id) } } } }
+    let (from, way) = f.ray(x, y)
+    for (i, _) in a.draw.pick_all(a.stage.seen, from, way) { let id = a.stage.seen.things[i].id; if !out.contains(id) && !a.is_locked(id) { out.push(id) } }
+    out
+}
+
+/// Works out what the view draws this time: its camera, the grid, the handles and the lines.
+priv fn App.look_for_view(mut a: App, n: u64, r: gui.Rect) {
+    let eye = a.views[n].eye_now(a.prefs.number("Scene View", "field_of_view"))
+    let f = Frame { eye, w: r.w, h: r.h, at: math.Vec3.ZERO, turn: math.Quat.IDENTITY }
+    let help = render.Helpers { edge: a.prefs.color("Colors", "selected_outline"), inner_edge: a.prefs.color("Colors", "selected_children_outline"), wires: a.views[n].shade == .ShadedWire, only_wires: a.views[n].shade == .Wire }
+    if a.views[n].grid && a.tools.grid_strength > 0.0 { help.grid = .Some(a.grid_now(n, r.h)) }
+    a.views[n].signs = if a.views[n].gizmos { a.gizmos(eye, f, mut help) } else { [] }
+    if a.handle_frame(f) is .Some(h) {
+        let tool = a.tools.now()
+        let corners: Vec<math.Vec3> = if tool == .Rect { a.rect_corners(h).0 } else { [] }
+        let over = if a.views[n].grab == .Handle { a.views[n].drag.grip } else if a.views[n].grab == .Nothing { a.views[n].over } else { .Nothing }
+        // While the handles turn something, they keep lying as they did.
+        let place = if a.views[n].grab == .Handle && a.tools.local == false { if a.views[n].drag.frame is .Some(old) { Frame { turn: old.turn, ..h } } else { h } } else { h }
+        if tool == .Rect { place.at = h.at }
+        place.draw(tool, over, HandleColors { axes: [a.prefs.color("Colors", "x_axis"), a.prefs.color("Colors", "y_axis"), a.prefs.color("Colors", "z_axis")], chosen: a.prefs.color("Colors", "selected_axis") }, a.stage, corners, mut help)
+    }
+    if !a.views[n].two_d { a.axis_sign(n, r, mut help) }
+    a.views[n].eye = eye
+    a.views[n].help = help
+}
+
+/// The grid, whose squares get ten times as large when they would be too small to see.
+priv fn App.grid_now(a: App, n: u64, height: f32) -> render.Grid {
+    let v = a.views[n]
+    let size = std.f64.max(a.tools.grid_size, 0.001)
+    let level = std.f64.max(std.f64.log10(std.f64.max(v.now.size * 2.0 / std.f64.max(height.to_f64(), 1.0) * 14.0 / size, 0.000001)), 0.0)
+    let color = a.prefs.color("Colors", "grid")
+    // Seen straight along an axis without perspective, the grid stands across the view.
+    let ahead = v.now.ahead()
+    let axis = if v.two_d { 2u32 } else if v.flat && std.f64.abs(ahead.x) > 0.9999 { 0 } else if v.flat && std.f64.abs(ahead.z) > 0.9999 { 2 } else { a.tools.grid_axis.to_u32() }
+    render.Grid { axis, step: (size * std.f64.pow(10.0, std.f64.floor(level))).to_f32(), grown: (level - std.f64.floor(level)).to_f32(), reach: std.f64.max(v.now.away(60.0) * 9.0, 40.0).to_f32(), strength: (a.tools.grid_strength * 2.0).to_f32() * color.a, color: gfx.Color { a: 1.0, ..color } }
+}
+
+/// The size of the sign that shows where the axes point, in points.
+priv const SIGN: f32 = 92.0
+
+/// The sign at the corner: three colored cones and three gray ones around a cube.
+priv fn App.axis_sign(a: App, n: u64, r: gui.Rect, mut help: render.Helpers) {
+    let s = a.ui.scale
+    help.corner_at = ((r.w - SIGN - 6.0) * s, 6.0 * s, SIGN * s, SIGN * s)
+    if r.w < SIGN * 1.8 || r.h < SIGN * 1.5 { return }
+    let turn = a.views[n].now.turn().to_f32()
+    help.corner_eye = render.Eye { position: turn.mul_vec3(math.Vec3.Z).scale(-5.0), turn, angle: 36.0, flat: a.views[n].flat, half: 1.62, near: 0.5, far: 20.0 }
+    let (cone, box) = (a.stage.shape("cone"), a.stage.shape("Cube"))
+    let over = a.sign_part(n, r)
+    for i in 0..3 {
+        for side in [1.0f32, -1.0] {
+            let out = axis(i).scale(side)
+            let color = if side > 0.0 { a.prefs.color("Colors", match i { 0 => "x_axis", 1 => "y_axis", _ => "z_axis" }) } else { gfx.Color { r: 0.72, g: 0.72, b: 0.72, a: 1.0 } }
+            let lit = over == .Some((i, side > 0.0))
+            // The wide end points away, the tip to the cube.
+            help.corner.push(render.Solid { shape: cone, matrix: math.Mat4.from_scale_rotation_translation(math.Vec3 { x: 0.46, y: 0.78, z: 0.46 }, math.Quat.from_rotation_arc(math.Vec3.Y, out.neg()), out.scale(1.06)), color: if lit { gui.mix(color, gui.WHITE, 0.4) } else { color } })
+        }
+    }
+    let lit = over == .Some((3, true))
+    help.corner.push(render.Solid { shape: box, matrix: math.Mat4.from_scale(math.Vec3 { x: 0.42, y: 0.42, z: 0.42 }), color: if lit { gui.WHITE } else { gfx.Color { r: 0.86, g: 0.86, b: 0.86, a: 1.0 } } })
+}
+
+/// Where the end of an axis is on the sign, in points from its middle, and how near it is.
+priv fn App.sign_end(a: App, n: u64, out: math.Vec3) -> (f32, f32, f32) {
+    let t = a.views[n].now.turn().to_f32()
+    let (x, y, z) = (t.mul_vec3(math.Vec3.X).dot(out), t.mul_vec3(math.Vec3.Y).dot(out), t.mul_vec3(math.Vec3.Z).dot(out))
+    (x * SIGN * 0.30, -y * SIGN * 0.30, z)
+}
+
+/// The part of the sign that the mouse is on: an axis and its side, or 3 for the cube.
+priv fn App.sign_part(a: App, n: u64, r: gui.Rect) -> Option<(u64, bool)> {
+    let (wx, wy) = a.ui.mouse()
+    let (x, y) = (wx - r.x - (r.w - SIGN - 6.0) - SIGN * 0.5, wy - r.y - 6.0 - SIGN * 0.5)
+    if std.f32.abs(x) > SIGN * 0.5 || std.f32.abs(y) > SIGN * 0.5 { return .None }
+    let best: Option<(u64, bool)> = .None
+    let near: f32 = 10.0
+    for i in 0u64..3u64 { for side in [true, false] {
+        let (ex, ey, z) = a.sign_end(n, axis(i).scale(if side { 1.0 } else { -1.0 }))
+        if z > 0.85 { continue }
+        let d = std.f32.sqrt((ex - x) * (ex - x) + (ey - y) * (ey - y)) + z * 2.0
+        if d < near { near = d; best = .Some((i, side)) }
+    } }
+    if best.is_none() && std.f32.abs(x) < 9.0 && std.f32.abs(y) < 9.0 { return .Some((3, true)) }
+    best
+}
+
+/// The pictures that stand for cameras and lights.
+priv fn App.show_signs(mut a: App, n: u64) {
+    let size = a.prefs.number("Scene View", "icon_size").to_f32()
+    let id = a.ui.key("view")
+    let _ = id
+    let (w, h) = (a.views[n].screen.width.to_f32() / a.ui.scale, a.views[n].screen.height.to_f32() / a.ui.scale)
+    let f = Frame { eye: a.views[n].eye, w, h, at: math.Vec3.ZERO, turn: math.Quat.IDENTITY }
+    for s in a.views[n].signs.clone() {
+        let .Some((x, y)) = f.point(s.at) else { continue }
+        // They get smaller far away, like things in the scene.
+        let side = std.f32.clamp(0.9 / f.grain(s.at), 10.0, size)
+        a.ui.draw_icon(s.icon, x - side * 0.5, y - side * 0.5, side, if a.doc.chosen.contains(s.id) { s.color } else { gui.fade(s.color, 0.85) })
+    }
+}
+
+/// Everything that lies over the view: the tools, the sign of the axes, hints.
+priv fn App.view_overlays(mut a: App, mut g: gfx.Gpu, n: u64, r: gui.Rect) {
+    let t = a.ui.theme
+    a.ui.group(w: gui.GROW, h: gui.GROW, pad: gui.edges(8.0), y: .Start)
+    let own = a.ui.key("tools")
+    a.ui.open(own, dir: .Column, solid: true, pad: gui.Edges { l: 3.0, r: 3.0, t: 3.0, b: 3.0 }, gap: 2.0, radius: gui.corners(4.0), fill: gui.fade(t.panel, 0.94), border: gui.fade(gui.BLACK, 0.35), shadow: 3.0)
+    let now = a.tools.now()
+    for (i, icon, name, key) in [(0u64, "hand", "View Tool", "Q"), (1, "move", "Move Tool", "W"), (2, "rotate", "Rotate Tool", "E"), (3, "scale", "Scale Tool", "R"), (4, "tool-rect", "Rect Tool", "T"), (5, "tool-transform", "Transform Tool", "Y")] {
+        if a.ui.button(name, face: .Tool, icon: icon, tight: true, on: all_tools()[i] == now, tip: "$name ($key)", w: .Px(32.0), h: 22.0) { a.tools.tool = i; a.changed() }
+    }
+    a.ui.close()
+    a.ui.close()
+    if !a.views[n].two_d && r.w >= SIGN * 1.8 && r.h >= SIGN * 1.5 { a.show_sign(n, r) }
+    if a.views[n].speed_until > a.ui.input.time {
+        a.ui.draw_text("${scene.number_text(std.f64.round(a.views[n].fly_speed * 100.0) / 100.0)} m/s", r.w * 0.5, r.h - 24.0, 0.5, a.ui.text_size * 1.2, gui.WHITE, .Strong)
+        a.ui.wake_in(a.views[n].speed_until - a.ui.input.time)
+    }
+    if a.views[n].grab == .Handle && a.views[n].drag.moved && !a.views[n].drag.note.is_empty() && !a.views[n].drag.note.starts_with("rect") {
+        let (x, y) = a.ui.mouse()
+        let note = a.views[n].drag.note.clone()
+        a.ui.draw_box(gui.Rect { x: x - r.x + 16.0, y: y - r.y - 24.0, w: a.ui.measure(note) + 12.0, h: 20.0 }, gui.fade(t.popup, 0.95), radius: gui.corners(3.0))
+        a.ui.draw_text(note, x - r.x + 22.0, y - r.y - 14.0, 0.0, a.ui.text_size, t.text_strong)
+    }
+    a.camera_preview(mut g, n, r)
+}
+
+priv fn App.show_sign(mut a: App, n: u64, r: gui.Rect) {
+    let t = a.ui.theme
+    let id = a.ui.key("axes")
+    let m = a.ui.touch(id)
+    let (left, top) = (r.w - SIGN - 6.0, 6.0f32)
+    a.ui.group(w: gui.GROW, h: gui.GROW, x: .End, pad: gui.edges(6.0))
+    a.ui.group(dir: .Column, x: .Middle)
+    a.ui.open(id, w: .Px(SIGN), h: .Px(SIGN), solid: true)
+    a.ui.tip(id, "Click an arm to look along it. Click the cube to turn perspective on and off.")
+    a.ui.close()
+    let words = a.ui.key("perspective")
+    let p = a.ui.touch(words)
+    a.ui.open(words, solid: true, pad: gui.sides(6.0, 1.0), gap: 3.0, y: .Middle)
+    a.ui.icon(if a.views[n].flat { "menu" } else { "left" }, gui.fade(gui.WHITE, if p.over { 1.0 } else { 0.8 }), 9.0)
+    a.ui.text(if a.views[n].flat { "Iso" } else { "Persp" }, color: .Some(gui.fade(gui.WHITE, if p.over { 1.0 } else { 0.85 })))
+    a.ui.close()
+    a.ui.close()
+    a.ui.close()
+    for (i, letter) in [(0u64, "x"), (1, "y"), (2, "z")] {
+        let (x, y, z) = a.sign_end(n, axis(i).scale(1.45))
+        if z < 0.9 * 1.45 { a.ui.draw_text(letter, left + SIGN * 0.5 + x, top + SIGN * 0.5 + y, 0.5, a.ui.text_size, t.text_strong) }
+    }
+    if p.clicked { a.views[n].flat = !a.views[n].flat; a.ui.again = true }
+    if m.clicked {
+        let part = a.sign_part(n, r) ?? (9, false)
+        let shift = a.ui.input.mods.shift
+        match part {
+            (3, _) => { if shift { a.views[n].goal = Look { pivot: a.views[n].goal.pivot, size: a.views[n].goal.size }; a.views[n].flat = false } else { a.views[n].flat = !a.views[n].flat } }
+            // From the positive end of an axis one looks back along it.
+            (0, pos) => a.look_along(n, if pos { -90.0 } else { 90.0 }, 0.0)
+            (1, pos) => a.look_along(n, 0.0, if pos { 90.0 } else { -90.0 })
+            (2, pos) => a.look_along(n, if pos { 180.0 } else { 0.0 }, 0.0)
+            _ => {}
+        }
+        a.ui.again = true
+    }
+}
+
+/// A small picture of what the chosen camera sees.
+priv fn App.camera_preview(mut a: App, mut g: gfx.Gpu, n: u64, r: gui.Rect) {
+    let id = a.doc.active()
+    let kind = a.kinds.find("Camera") ?? 0
+    let o = a.doc.scene.copy_of(id)
+    let .Some(at) = o.part(kind) else { return }
+    if !o.parts[at].on || r.w < 320.0 || r.h < 200.0 || n != a.view_at() { return }
+    let t = a.ui.theme
+    let wide = a.game_wide()
+    let w = std.f32.min(std.f32.round(std.f32.clamp(r.w * 0.28, 150.0, 300.0)), std.f32.round(r.h * 0.4 * wide))
+    let h = std.f32.round(w / wide)
+    let (pw, ph) = (std.f32.round(w * a.ui.scale).to_u32(), std.f32.round(h * a.ui.scale).to_u32())
+    if a.preview.needs(pw, ph) { let old = a.preview.picture; a.ui.paint.forget(mut g, old); a.preview.fit(mut a.draw, mut g, pw, ph) }
+    a.preview_eye = .Some(eye_of(a.kinds, o.parts[at], a.doc.scene.matrix(id)))
+    let picture = a.preview.picture
+    a.ui.group(w: gui.GROW, h: gui.GROW, x: .End, y: .End, pad: gui.edges(8.0))
+    a.ui.open(a.ui.key("camera"), dir: .Column, solid: true, radius: gui.corners(4.0), fill: t.panel, border: gui.fade(gui.BLACK, 0.5), shadow: 3.0, clip: true)
+    a.ui.group(w: .Px(w), h: .Px(20.0), pad: gui.sides(6.0, 0.0), gap: 4.0, y: .Middle)
+    a.ui.icon("c-camera", gui.WHITE, 13.0)
+    a.ui.text(o.name, w: gui.GROW, color: .Some(t.text))
+    a.ui.close()
+    a.ui.group(w: .Px(w), h: .Px(h))
+    a.ui.draw_picture(gui.Rect { w, h }, picture)
+    a.ui.close()
+    a.ui.close()
+    a.ui.close()
+}

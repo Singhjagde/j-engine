@@ -1,0 +1,222 @@
+/// The lines of the Inspector: one for each field of a component, a material or a page of settings.
+namespace editor
+
+/// What a line needs to know about the rest of the editor.
+struct Around {
+    layers: Vec<str> = []
+    /// What is being dragged from the Hierarchy or the Project window, and whether it is dropped now.
+    files: Vec<str> = []
+    objects: Vec<u64> = []
+    dropped: bool = false
+    /// Nothing can be changed.
+    off: bool = false
+}
+
+/// What somebody did with a field. `at` is the place in a list.
+@derive(Copy, Eq, Show) enum Did { Nothing, Changed, Pick(u64), Show(u64) }
+@derive(Copy, Eq, Show) struct Touched { field: u64, did: Did }
+
+/// Shows every field of `p` that counts now. `others` are the same component of the other chosen
+/// objects: where they differ, a dash shows. What people change is changed in `p` and told.
+fn show_fields(mut ui: gui.Ui, k: scene.Kinds, mut p: scene.Part, others: Vec<scene.Part>, s: scene.Scene, around: Around) -> Vec<Touched> {
+    let out: Vec<Touched> = []
+    let group = ""
+    let open = true
+    for i in 0..k.list[p.kind].fields.len() {
+        let f = k.list[p.kind].fields[i]
+        if !k.shows(p, i) { continue }
+        if f.group != group { group = f.group.clone(); open = ui.fold(group, starts_open: true, strong: true) }
+        if !open { continue }
+        let mixed: u32 = 0
+        for o in others { if i < o.values.len() { mixed |= differs(p.values[i], o.values[i]) } }
+        // What only counts with a tick above it stands a little to the right.
+        let depth: u64 = (if f.group.is_empty() { 0 } else { 1 }) + if f.when is .Some(w) && (w.words.contains("on") || w.words.contains("some")) { 1 } else { 0 }
+        let did = show_field(mut ui, k, f, mut p.values[i], mixed, depth, s, around)
+        if did != .Nothing { out.push(Touched { field: i, did }) }
+    }
+    out
+}
+
+/// Which parts of two values differ: one bit for each number of a vector, or the first bit.
+priv fn differs(a: scene.Value, b: scene.Value) -> u32 {
+    if a is .Vector(x) { if b is .Vector(y) { let n: u32 = 0; for i in 0u64..4u64 { if x.at(i) != y.at(i) { n |= 1u32 << i.to_u32() } }; return n } }
+    if a == b { 0 } else { 1 }
+}
+
+/// Takes over what was changed from `old` to `new`. Of a vector, only the numbers that changed.
+fn take_change(mut value: scene.Value, old: scene.Value, new: scene.Value) {
+    if value is .Vector(v) { if old is .Vector(a) { if new is .Vector(b) { let r = v; for i in 0u64..4u64 { if a.at(i) != b.at(i) { r = r.with(i, b.at(i)) } }; value = .Vector(r); return } } }
+    value = new.clone()
+}
+
+priv fn show_field(mut ui: gui.Ui, k: scene.Kinds, f: scene.Field, mut v: scene.Value, mixed: u32, depth: u64, s: scene.Scene, around: Around) -> Did {
+    if f.type is .List(inner) { return show_list(mut ui, k, f, inner[0], mut v, depth, s, around) }
+    let strong = false
+    let name = ui.prop(f.label, depth: depth, tip: f.tip, strong: strong, off: around.off)
+    let did = show_value(mut ui, k, f.key, f.type, mut v, mixed, name, 0, s, around)
+    ui.close()
+    did
+}
+
+/// The value itself, at the right end of a line whose name has the id `name`.
+priv fn show_value(mut ui: gui.Ui, k: scene.Kinds, key: str, type: scene.Type, mut v: scene.Value, mixed: u32, name: u64, at: u64, s: scene.Scene, around: Around) -> Did {
+    let off = around.off
+    let many = mixed != 0
+    let changed = false
+    match type {
+        .On => {
+            let x = v is .On(true)
+            if ui.check(key, mut x, off: off, show: false, mixed: many) { v = .On(x); changed = true }
+            ui.fill()
+        }
+        .Number { low, high, whole, slide } => {
+            let x = if v is .Number(n) { n } else { 0.0 }
+            let old = x
+            let look = gui.NumberLook { low, high, step: if whole { 1.0 } else { 0.0 }, off, mixed: many }
+            if slide {
+                let _ = ui.slider("$key slider", mut x, low, high, if whole { 1.0 } else { 0.0 }, off: off)
+                let _ = ui.number(key, mut x, gui.NumberLook { w: .Px(50.0 * ui.text_size / 12.0), ..look })
+            } else { let _ = ui.number(key, mut x, look) }
+            let _ = ui.grip(name, mut x, look)
+            if x != old { v = .Number(if whole { std.f64.round(x) } else { scene.tidy(x) }); changed = true }
+        }
+        .Text | .Lines => {
+            let x = if v is .Text(t) { t.clone() } else { "" }
+            if ui.field(key, mut x, off: off, mixed: many).changed { v = .Text(x); changed = true }
+        }
+        .Vector(n) => {
+            let x = if v is .Vector(t) { t } else { scene.Four {} }
+            let values: Vec<f64> = [x.at(i) for i in 0..n]
+            if ui.axes(key, mut values, gui.NumberLook { off }, mixed) { for i in 0..n { x = x.with(i, scene.tidy(values[i])) }; v = .Vector(x); changed = true }
+        }
+        .Color => {
+            let x = color_of(if v is .Color(t) { t } else { scene.Four {} })
+            if ui.color(key, mut x, alpha: true, off: off, mixed: many) { v = .Color(four_of(x)); changed = true }
+        }
+        .Pick(names) => {
+            let x = if v is .Pick(n) { n } else { 0 }
+            if ui.choice(key, names, mut x, off: off, mixed: many) { v = .Pick(x); changed = true }
+        }
+        .Axes => {
+            let bits = if v is .Bits(b) { b } else { 0 }
+            for (i, letter) in [(0u32, "X"), (1, "Y"), (2, "Z")] {
+                let on = (bits >> i) & 1 == 1
+                if ui.check(letter, mut on, off: off, mixed: many) { bits = if on { bits | (1u32 << i) } else { bits & ~(1u32 << i) }; v = .Bits(bits); changed = true }
+                ui.space(.Px(6.0), .Px(1.0))
+            }
+            ui.fill()
+        }
+        .Layers => {
+            let bits = if v is .Bits(b) { b } else { 0 }
+            if show_layers(mut ui, key, mut bits, around.layers, off, many) { v = .Bits(bits); changed = true }
+        }
+        .Object(part) => {
+            let x = if v is .Object(o) { o } else { 0 }
+            let kind: u64 = if part.is_empty() { 0 } else { k.find(part) ?? 0 }
+            let there = x != 0 && s.has(x)
+            let title = if part.is_empty() { "Game Object" } else { scene.name_words(part) }
+            let fits = around.objects.len() == 1 && (kind == 0 || s.copy_of(around.objects[0]).part(kind).is_some())
+            let words = if many { "—" } else if there { "${s.name(x)} ($title)" } else if x != 0 { "Missing ($title)" } else { "None ($title)" }
+            let e = reference(mut ui, ui.key_at(key, at), words, if there { if kind > 0 { k.list[kind].icon.clone() } else { "object" } } else { "" }, off, fits)
+            if e == .Pick { return .Pick(at) }
+            if e == .Show { return if there { .Show(at) } else { .Nothing } }
+            if e == .Clear { v = .Object(0); changed = true }
+            if e == .Over && around.dropped { v = .Object(around.objects[0]); changed = true }
+        }
+        .Asset(kind) => {
+            let x = if v is .Asset(a) { a.clone() } else { "" }
+            let fits = around.files.len() == 1 && asset_kind(around.files[0]) == kind
+            let words = if many { "—" } else if x.is_empty() { if kind == "material" { "Default-Material (Material)" } else { "None (${asset_title(kind)})" } } else { stem(base_name(x)) }
+            let e = reference(mut ui, ui.key_at(key, at), words, if x.is_empty() && kind != "material" { "" } else { asset_icon(kind) }, off, fits)
+            if e == .Pick { return .Pick(at) }
+            if e == .Show { return if x.contains("/") { .Show(at) } else { .Nothing } }
+            if e == .Clear { v = .Asset(""); changed = true }
+            if e == .Over && around.dropped { v = .Asset(around.files[0].clone()); changed = true }
+        }
+        .List(_) => {}
+    }
+    if changed { .Changed } else { .Nothing }
+}
+
+/// A list with its length at the right, one line for each thing in it, and buttons for more and fewer.
+priv fn show_list(mut ui: gui.Ui, k: scene.Kinds, f: scene.Field, type: scene.Type, mut v: scene.Value, depth: u64, s: scene.Scene, around: Around) -> Did {
+    let items: Vec<scene.Value> = if v is .List(x) { x.clone() } else { [] }
+    let t = ui.theme
+    let did: Did = .Nothing
+    ui.group(w: gui.GROW, gap: 4.0, y: .Middle, pad: gui.Edges { l: depth.to_f32() * 15.0 })
+    let title = if f.label == "Element" { "Materials" } else { f.label.clone() }
+    let open = ui.fold(title, starts_open: true, strong: false)
+    let size = items.len().to_f64()
+    if ui.number("size ${f.key}", mut size, low: 0.0, high: 1000.0, step: 1.0, w: .Px(48.0), off: around.off) {
+        while items.len() < size.to_u64() { items.push(if items.is_empty() { type.start() } else { items[items.len() - 1].clone() }) }
+        items.truncate(size.to_u64())
+        did = .Changed
+    }
+    ui.close()
+    if open {
+        ui.group(dir: .Column, w: gui.GROW, pad: gui.Edges { l: depth.to_f32() * 15.0 + 4.0 })
+        ui.group(dir: .Column, w: gui.GROW, pad: gui.edges(3.0), gap: 2.0, radius: gui.corners(t.radius), border: t.bar_line, fill: gui.fade(if t.dark { gui.WHITE } else { gui.BLACK }, 0.03))
+        if items.is_empty() { ui.group(pad: gui.sides(6.0, 2.0)); ui.text("List is empty", color: .Some(t.text_dim)); ui.close() }
+        for i in 0..items.len() {
+            let name = ui.prop("Element $i", depth: 0, off: around.off)
+            let one = show_value(mut ui, k, "${f.key} $i", type, mut items[i], 0, name, i, s, around)
+            ui.close()
+            if one == .Changed { did = .Changed } else if one != .Nothing { did = one }
+        }
+        ui.close()
+        ui.group(w: gui.GROW, x: .End, pad: gui.Edges { r: 8.0 })
+        ui.group(pad: gui.sides(4.0, 1.0), radius: gui.Corners { bl: 3.0, br: 3.0 }, border: t.bar_line, fill: gui.fade(if t.dark { gui.WHITE } else { gui.BLACK }, 0.03))
+        if ui.button("add ${f.key}", face: .Flat, icon: "plus", tight: true, tip: "Add one", off: around.off) { items.push(if items.is_empty() { type.start() } else { items[items.len() - 1].clone() }); did = .Changed }
+        if ui.button("remove ${f.key}", face: .Flat, icon: "minus", tight: true, tip: "Remove the last one", off: around.off || items.is_empty()) { items.truncate(items.len() - 1); did = .Changed }
+        ui.close()
+        ui.close()
+        ui.close()
+    }
+    if did == .Changed { v = .List(items) }
+    did
+}
+
+@derive(Copy, Eq, Show) enum RefEvent { Nothing, Pick, Show, Clear, Over }
+
+/// A box that points to something: its sign and name, and a small circle that opens the list to pick from.
+fn reference(mut ui: gui.Ui, id: u64, words: str, icon: str, off: bool, fits: bool) -> RefEvent {
+    let t = ui.theme
+    let m = ui.touch(id)
+    let pick = gui.list_of(id)
+    let c = ui.touch(pick)
+    let over = ui.within(id)
+    let on = ui.has_keys(id)
+    let out: RefEvent = .Nothing
+    ui.open(id, w: gui.GROW, h: .Px(ui.line_height()), y: .Middle, gap: 3.0, pad: gui.Edges { l: 4.0, r: 2.0 }, solid: true, keys: true, clip: true, radius: gui.corners(t.radius), fill: if fits && over { t.chosen } else { t.field }, border: if on || fits && over { t.accent } else { t.field_line })
+    if !icon.is_empty() { ui.icon(icon, gui.WHITE, ui.icon_size()) }
+    ui.text(words, w: gui.GROW, color: .Some(if off { t.text_off } else { t.text }))
+    if !off {
+        ui.open(pick, w: .Px(16.0), h: gui.GROW, x: .Middle, y: .Middle, solid: true)
+        ui.icon("target", if c.over { t.text_strong } else { t.text_dim }, 12.0)
+        ui.close()
+    }
+    ui.close()
+    ui.name(id, words)
+    if off { return .Nothing }
+    if c.pressed { out = .Pick } else if m.double { out = .Show } else if m.pressed { ui.take_keys(id) }
+    if on && (ui.input.take_key(gui.DELETE).is_some() || ui.input.take_key(gui.BACKSPACE).is_some()) { out = .Clear }
+    if fits && over { out = .Over }
+    out
+}
+
+/// A choice of several layers at once.
+priv fn show_layers(mut ui: gui.Ui, key: str, mut bits: u32, layers: Vec<str>, off: bool, mixed: bool) -> bool {
+    let named = [i for i in 0..layers.len() if !layers[i].is_empty()]
+    let all: u32 = 0
+    for i in named { all |= 1u32 << i.to_u32() }
+    let count: u64 = 0
+    let last: u64 = 0
+    for i in named { if (bits >> i.to_u32()) & 1 == 1 { count += 1; last = i } }
+    let id = ui.key(key)
+    let words = if mixed { "—" } else if count == named.len() && bits & all == all { "Everything" } else if count == 0 { "Nothing" } else if count == 1 { layers[last].clone() } else { "Mixed…" }
+    ui.choice_box(id, words, off: off)
+    let items: Vec<gui.Item<u32>> = [gui.Item { text: "Nothing", act: .Some(0u32), on: .Some(count == 0) }, gui.Item { text: "Everything", act: .Some(0xffffffffu32), on: .Some(count == named.len()) }]
+    for i in named { items.push(gui.Item { text: layers[i].clone(), act: .Some(bits ^ (1u32 << i.to_u32())), on: .Some((bits >> i.to_u32()) & 1 == 1) }) }
+    if ui.menu(gui.list_of(id), move items) is .Some(x) { bits = x; return true }
+    false
+}

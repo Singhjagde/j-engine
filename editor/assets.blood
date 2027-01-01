@@ -1,0 +1,71 @@
+/// The kinds of files in a project, and materials.
+namespace editor
+
+/// The folder with everything that belongs to the game.
+pub const ASSETS: str = "Assets"
+
+/// What a file is, by its ending.
+pub fn asset_kind(name: str) -> str {
+    match ending(name) {
+        "scene" => "scene", "prefab" => "prefab", "mat" => "material", "physics" => "physics", "blood" => "script", "wgsl" => "shader", "anim" => "animation"
+        "png" | "jpg" | "jpeg" | "webp" | "gif" | "bmp" | "svg" => "texture"
+        "wav" | "ogg" | "mp3" | "flac" => "sound"
+        "glb" | "gltf" | "obj" | "fbx" => "mesh"
+        "md" | "txt" | "json" | "csv" => "text"
+        "ttf" | "otf" => "font"
+        _ => "other"
+    }
+}
+pub fn asset_icon(kind: str) -> str {
+    match kind {
+        "scene" => "c-scene", "prefab" => "prefab", "material" => "material", "physics" => "c-physic", "script" => "c-script", "shader" => "c-shader", "animation" => "c-animation", "texture" => "c-image"
+        "sound" => "c-wave", "mesh" => "model", "text" => "c-page-text", "font" => "c-font", "folder" => "c-folder", _ => "c-page"
+    }
+}
+pub fn asset_title(kind: str) -> str {
+    match kind {
+        "scene" => "Scene", "prefab" => "Prefab", "material" => "Material", "physics" => "Physics Material", "script" => "Blood Script", "shader" => "Shader", "animation" => "Animation Clip", "texture" => "Texture 2D"
+        "sound" => "Audio Clip", "mesh" => "Mesh", "text" => "Text Asset", "font" => "Font", "folder" => "Folder", _ => "File"
+    }
+}
+
+/// The name of a file without its ending.
+pub fn stem(name: str) -> str { let e = ending(name); if e.is_empty() { name.clone() } else { name[0..name.len() - e.len() - 1].clone() } }
+
+/// A material or the like: one part, as JSON.
+pub fn write_asset(k: scene.Kinds, p: scene.Part) -> str {
+    let text = "\"engine\": ${std.json.encode(VERSION)}${k.write(p)}"
+    std.json.format_pretty("{$text}") ?? "{}"
+}
+
+/// Reads a file that `write_asset` wrote. What it cannot use is told in `problems`.
+pub fn read_asset(k: scene.Kinds, kind: str, text: str, mut problems: Vec<str>) -> scene.Part fails { Trouble } {
+    let bytes = std.bytes.of_str(text)
+    let c = std.json.Cursor.new(bytes)
+    c.skip_value() catch { e => fail json_trouble(e, bytes) }
+    c = std.json.Cursor.new(bytes)
+    if (c.kind() ?? .Null) != .Object { fail Trouble { why: "it holds no settings" } }
+    let p = k.make(kind)
+    while (c.next_field() ?? .None) is .Some(f) { let key = (f.key_str() ?? "").clone(); if key != "engine" { k.take(mut p, key, f.value, mut problems) } }
+    p
+}
+
+/// The component table's name for a kind of file that holds settings, or nothing.
+fn asset_part(kind: str) -> str { match kind { "material" => "Material", "physics" => "PhysicsMaterial", _ => "" } }
+
+/// What the card needs to know about a material.
+fn surface_of(k: scene.Kinds, p: scene.Part, picture: u64, bumps: u64) -> render.Surface {
+    let (tiling, offset) = (k.vector(p, "tiling"), k.vector(p, "offset"))
+    let shader = k.picked(p, "shader")
+    let face = k.picked(p, "render_face")
+    let clear = k.picked(p, "surface_type") == "Transparent"
+    let glows = k.on(p, "emission") && shader != "Unlit"
+    render.Surface {
+        color: color_of(k.vector(p, "base_color")), metal: if shader == "Lit" { k.number(p, "metallic").to_f32() } else { 0.0 }, smooth: k.number(p, "smoothness").to_f32()
+        glow: if glows { color_of(k.vector(p, "emission_color")) } else { gfx.Color { a: 1.0 } }, glow_strength: k.number(p, "emission_intensity").to_f32()
+        picture, bumps, bump_depth: k.number(p, "normal_scale").to_f32()
+        repeat_x: tiling.x.to_f32(), repeat_y: tiling.y.to_f32(), move_x: offset.x.to_f32(), move_y: offset.y.to_f32()
+        kind: match shader { "Lit" => 0.0, "Simple Lit" => 1.0, _ => 2.0 }, holes: if k.on(p, "alpha_clipping") { std.f32.max(k.number(p, "threshold").to_f32(), 0.001) } else { 0.0 }
+        clear, front: face != "Back", back: face != "Front", shaded: k.on(p, "receive_shadows")
+    }
+}

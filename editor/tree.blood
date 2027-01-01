@@ -1,0 +1,332 @@
+/// The Hierarchy: every object of the scene in a tree.
+namespace editor
+
+@derive(std.Default)
+struct Tree {
+    search: str = ""
+    /// The object whose name is typed, and the name so far.
+    renaming: u64 = 0
+    fresh: bool = false
+    text: str = ""
+    /// Where a choice with Shift starts.
+    anchor: u64 = 0
+    /// Pressed while several were chosen: without dragging, letting go chooses only this one.
+    pressed: u64 = 0
+    /// The lines of the scene itself are folded away.
+    shut: bool = false
+    /// New things from the menu of the tree go into the object it was opened on.
+    inside: u64 = 0
+}
+
+/// Starts to type another name into the tree.
+fn App.rename_object(mut a: App, id: u64) {
+    a.tree.renaming = id
+    a.tree.fresh = true
+    a.tree.text = a.doc.scene.name(id)
+    a.show_chosen = true
+    a.ui.again = true
+}
+
+/// Takes over the typed name, or forgets it.
+priv fn App.end_rename(mut a: App, keep: bool) {
+    let id = a.tree.renaming
+    let name = a.tree.text.trim().clone()
+    a.tree.renaming = 0
+    a.ui.focus_off()
+    a.ui.again = true
+    if !keep || name.is_empty() || !a.doc.scene.has(id) || a.doc.scene.name(id) == name { return }
+    a.doc.scene.change(id) { mut o => o.name = name.clone() }
+    a.acting("Rename to $name")
+}
+
+/// The sign of an object: that of the component that says most about it.
+fn App.object_icon(a: App, id: u64) -> str {
+    let o = a.doc.scene.copy_of(id)
+    for n in ["Camera", "Light", "SpriteRenderer", "LineRenderer", "MeshRenderer", "CharacterController", "AudioSource", "Rigidbody"] {
+        let kind = a.kinds.find(n) ?? 0
+        if kind != 0 && o.part(kind).is_some() {
+            if n == "Light" { let p = o.parts[o.part(kind) ?? 0]; return match a.kinds.picked(p, "type") { "Directional" => "c-sun", "Spot" => "c-spot", _ => "c-light" } }
+            if n == "MeshRenderer" { return "c-mesh" }
+            return a.kinds.list[kind].icon.clone()
+        }
+    }
+    if o.parts.len() > 0 && o.parts[0].kind < a.kinds.list.len() && o.parts[0].kind != 0 { a.kinds.list[o.parts[0].kind].icon.clone() } else { "object" }
+}
+
+/// Whether an object passes the search: words of its name, and `t:Light` for a component.
+fn App.object_fits(a: App, id: u64, find: str) -> bool {
+    let name = std.text.lower(a.doc.scene.name(id))
+    let all = find.trim().clone()
+    for w in all.split(" ") {
+        if w.is_empty() { continue }
+        if w.starts_with("t:") {
+            let type = w[2..w.len()].clone()
+            let o = a.doc.scene.copy_of(id)
+            if !type.is_empty() && !o.parts.any({ p => p.kind < a.kinds.list.len() && std.text.lower(a.kinds.list[p.kind].name).starts_with(type) }) { return false }
+        } else if !name.contains(w) { return false }
+    }
+    true
+}
+
+/// One line of the tree: the object, how deep it stands, and whether something is inside.
+priv struct TreeLine { id: u64, depth: u64, kids: bool }
+
+priv fn App.tree_lines(a: App) -> Vec<TreeLine> {
+    let find = std.text.lower(a.tree.search.trim())
+    if !find.is_empty() { return [TreeLine { id: x.0, depth: 0, kids: false } for x in a.doc.scene.order({ _ => true }) if a.object_fits(x.0, find)] }
+    if a.tree.shut { return [] }
+    let lines: Vec<TreeLine> = []
+    for (id, depth) in a.doc.scene.order({ id => a.doc.open.get_cloned(id) == .Some(true) }) { lines.push(TreeLine { id, depth, kids: a.doc.scene.kids(id).len() > 0 }) }
+    lines
+}
+
+/// Where dragged objects would go: a parent, a place among its children, and the line to show.
+@derive(Copy) priv struct Spot { parent: u64, at: u64, line: Option<u64>, onto: bool }
+
+fn App.show_tree(mut a: App) {
+    let t = a.ui.theme
+    let create = a.ui.key("create")
+    a.ui.bar(a.ui.key("bar"), 2.0, 2.0)
+    if a.ui.button("Create", face: .Bar, icon: "plus", arrow: true, tight: true, tip: "Make a new object") { let r = a.ui.rect(a.ui.button_id("Create", "plus")); a.tree.inside = 0; a.ui.show_popup(create, r.x, r.bottom() + 2.0) }
+    if a.ui.field("search", mut a.tree.search, hint: "All", icon: "search", clear: true, tip: "Words of the name, or t:Light for everything with a light").changed { a.ui.again = true }
+    a.ui.end_bar()
+    let picked: Option<Act> = a.ui.menu(create, a.create_items())
+
+    let lines = a.tree_lines()
+    let searching = !a.tree.search.trim().is_empty()
+    let height = a.ui.row_height()
+    let side = std.f32.round(a.ui.text_size * 1.35)
+    let above: u64 = if searching { 0 } else { 1 }
+    let area = a.ui.key("objects")
+    if a.show_chosen {
+        a.show_chosen = false
+        let id = a.doc.active()
+        if lines.find_index({ l => l.id == id }) is .Some(i) { a.ui.scroll_to(area, (i + above).to_f32() * height, height) }
+    }
+    let (list, first, last) = a.ui.rows("objects", gui.Style { fill: t.panel, pad: gui.Edges { b: 24.0 } }, lines.len() + above, height)
+    let away = !a.has_focus(.Hierarchy)
+    let menu = a.ui.key("object menu")
+    let drop: Option<Spot> = .None
+    let carried = a.carry.objects.clone()
+    for v in first..last {
+        if v < above { a.scene_line(height, side); continue }
+        let l = lines[v - above]
+        let id = a.ui.key_at("object", l.id)
+        let on = a.doc.chosen.contains(l.id)
+        let hover = a.ui.within(id)
+        a.ui.open(a.ui.key_at("line", l.id), w: gui.GROW, h: .Px(height), fill: if on { if away { t.chosen_off } else { t.chosen } } else if v % 2 == 1 { t.row } else { gui.CLEAR })
+        a.eyes(l.id, side, hover || a.ui.within(a.ui.key_at("line", l.id)))
+        if a.tree.renaming == l.id {
+            a.ui.group(w: gui.GROW, h: .Px(height), y: .Middle, gap: 3.0, pad: gui.Edges { l: 2.0 + (l.depth + 1).to_f32() * a.ui.text_size * 1.17 + 16.0 })
+            a.ui.icon(a.object_icon(l.id), gui.WHITE, a.ui.icon_size())
+            if a.tree.fresh { a.tree.fresh = false; let f = a.ui.key("name"); a.ui.focus_on(f) }
+            let e = a.ui.field("name", mut a.tree.text, hint: "")
+            a.ui.close()
+            a.ui.close()
+            if e.entered { a.end_rename(true) } else if e.left { a.end_rename(true) }
+            continue
+        }
+        let is_on = a.doc.scene.is_on(l.id)
+        let e = a.ui.row(id, a.doc.scene.name(l.id), gui.RowLook {
+            icon: a.object_icon(l.id), depth: l.depth + if searching { 0 } else { 1 }, open: if l.kids { .Some(a.doc.open.get_cloned(l.id) == .Some(true)) } else { .None }
+            chosen: false, text_color: if on && !away { t.on_chosen() } else { gui.CLEAR }, dim: !is_on
+        })
+        a.ui.close()
+        a.ui.close()
+        if e.folded { let open = a.doc.open.get_cloned(l.id) == .Some(true); a.open_line(l.id, !open, a.ui.input.mods.alt); continue }
+        if e.picked { a.pick_line(l.id, lines) }
+        if e.double { a.frame_chosen() }
+        if e.right {
+            if !on { a.choose([l.id]); a.show_chosen = false }
+            a.tree.anchor = l.id
+            a.tree.inside = l.id
+            let (x, y) = a.ui.mouse()
+            a.ui.show_popup(menu, x, y)
+        }
+        if e.dragged && !a.carry.is_on() && a.tree.renaming == 0 && a.tab_drag.is_none() {
+            let tops = a.doc.scene.tops(a.doc.chosen)
+            if !tops.is_empty() { a.carry = Carry { objects: tops, words: a.doc.chosen_words(), icon: a.object_icon(a.doc.active()) }; a.tree.pressed = 0 }
+        }
+        if a.carry.is_on() && hover {
+            let r = a.ui.rect(id)
+            let y = (a.ui.mouse().1 - r.y) / std.f32.max(r.h, 1.0)
+            let (parent, at) = (a.doc.scene.parent(l.id), a.doc.scene.rank(l.id))
+            drop = if carried.is_empty() || y > 0.25 && y < 0.75 || searching { .Some(Spot { parent: l.id, at: 100000, line: .Some(l.id), onto: true }) } else if y <= 0.25 { .Some(Spot { parent, at, line: .Some(l.id), onto: false }) } else if l.kids && a.doc.open.get_cloned(l.id) == .Some(true) { .Some(Spot { parent: l.id, at: 0, line: .Some(l.id), onto: false }) } else { .Some(Spot { parent, at: at + 1, line: .Some(l.id), onto: false }) }
+            let w = std.f32.max(r.w, 1.0)
+            let x = side * 2.0 + (l.depth + 2).to_f32() * a.ui.text_size * 1.17
+            if y > 0.25 && y < 0.75 || carried.is_empty() { a.mark_drop(gui.Rect { x: r.x, y: r.y, w, h: r.h }, true) } else { a.mark_drop(gui.Rect { x: r.x + x - side * 2.0, y: if y <= 0.25 { r.y } else { r.bottom() }, w: w - x, h: 0.0 }, false) }
+        }
+    }
+    a.ui.end_rows(list)
+    if searching && lines.is_empty() { a.ui.group(w: gui.GROW, h: .Px(0.0)); a.ui.close() }
+
+    let m = a.ui.touch(area)
+    if m.pressed { a.choose([]); a.end_rename_if_open() }
+    if m.right { a.choose([]); a.tree.inside = 0; let (x, y) = a.ui.mouse(); a.ui.show_popup(menu, x, y) }
+    if a.carry.is_on() && drop.is_none() && !carried.is_empty() && a.ui.within(area) { drop = .Some(Spot { parent: 0, at: 100000, line: .None, onto: false }) }
+    if drop is .Some(s) { a.drop_on_tree(s, carried) }
+    if a.tree.pressed != 0 && a.ui.input.released[0] { let id = a.tree.pressed; a.tree.pressed = 0; if !a.ui.dragged { a.choose([id]); a.show_chosen = false } }
+    if a.ui.menu(menu, a.object_items()) is .Some(x) { picked = .Some(x) }
+    if picked is .Some(act) {
+        match act { .Make(n) => { let to = a.tree.inside; a.make(n, if a.doc.scene.has(to) { to } else { 0 }) }, _ => a.want(act) }
+    }
+    a.tree_keys(lines)
+}
+
+priv fn App.end_rename_if_open(mut a: App) { if a.tree.renaming != 0 { a.end_rename(true) } }
+
+/// The line or frame that shows where something would be dropped.
+priv fn App.mark_drop(mut a: App, r: gui.Rect, frame: bool) {
+    let t = a.ui.theme
+    a.ui.group(w: .Px(r.w), h: .Px(if frame { r.h } else { 2.0 }), border: if frame { t.accent } else { gui.CLEAR }, border_w: 1.0, fill: if frame { gui.fade(t.accent, 0.12) } else { t.accent }, float: .Some(gui.Float { dx: r.x, dy: if frame { r.y } else { r.y - 1.0 }, layer: 60, window: true, keep_inside: false }))
+    a.ui.close()
+}
+
+/// The two small switches in front of a line: whether the Scene view shows the object, and whether a
+/// click there can choose it.
+priv fn App.eyes(mut a: App, id: u64, side: f32, hover: bool) {
+    let t = a.ui.theme
+    for first in [true, false] {
+        let key = a.ui.key_at(if first { "eye" } else { "hand" }, id)
+        let m = a.ui.touch(key)
+        let own = if first { a.doc.hidden.get_cloned(id) } else { a.doc.locked.get_cloned(id) } == .Some(true)
+        let above = !own && if first { a.is_hidden(id) } else { a.is_locked(id) }
+        a.ui.open(key, w: .Px(side), h: gui.GROW, x: .Middle, y: .Middle, solid: true, fill: gui.fade(gui.BLACK, 0.14))
+        a.ui.tip(key, if first { "Show or hide it in the Scene view. The game does not change." } else { "Whether a click in the Scene view can choose it" })
+        if own || above || hover { a.ui.icon(if first { if own || above { "eye-off" } else { "eye" } } else if own || above { "pick-off" } else { "pick" }, if m.over { t.text_strong } else if own { t.text } else { t.text_off }, 12.0) }
+        a.ui.close()
+        if m.pressed {
+            // With Alt only this one changes, as its children follow it otherwise.
+            if first { a.doc.hidden.insert(id, !own); a.stage.dirty = true } else { a.doc.locked.insert(id, !own) }
+            a.ui.again = true
+        }
+    }
+}
+
+/// The line of the scene itself, above its objects.
+priv fn App.scene_line(mut a: App, height: f32, side: f32) {
+    let t = a.ui.theme
+    let id = a.ui.key("scene line")
+    let menu = a.ui.key("scene menu")
+    let m = a.ui.touch(id)
+    a.ui.open(id, w: gui.GROW, h: .Px(height), y: .Middle, gap: 3.0, solid: true, pad: gui.Edges { l: side * 2.0 + 2.0, r: 2.0 }, fill: if t.dark { t.deep } else { t.heading })
+    let arrow = a.ui.key("scene arrow")
+    if a.ui.touch(arrow).pressed { a.tree.shut = !a.tree.shut; a.ui.again = true }
+    a.ui.open(arrow, w: .Px(13.0), h: gui.GROW, x: .Middle, y: .Middle, solid: true)
+    a.ui.icon(if a.tree.shut { "fold-shut" } else { "fold-open" }, t.text_dim, 10.0)
+    a.ui.close()
+    a.ui.icon("c-scene", gui.WHITE, a.ui.icon_size())
+    a.ui.text("${a.doc.name()}${if a.doc.is_dirty() && !a.playing() { "*" } else { "" }}", font: .Strong, color: .Some(t.text_strong), w: gui.GROW)
+    if a.ui.button("scene", face: .Flat, tight: true, icon: "more", small: true, tip: "What can be done with the scene") { let r = a.ui.rect(a.ui.button_id("scene", "more")); a.ui.show_popup(menu, r.x - 100.0, r.bottom() + 2.0) }
+    a.ui.close()
+    if m.right { let (x, y) = a.ui.mouse(); a.ui.show_popup(menu, x, y) }
+    let saved = !a.doc.path.is_empty()
+    let items: Vec<gui.Item<u8>> = [
+        gui.Item { text: "Save Scene", act: .Some(1), off: a.playing() }, gui.Item { text: "Save Scene As", act: .Some(2), off: a.playing() }, gui.Item { line: true }
+        gui.Item { text: "Discard changes", act: .Some(3), off: !saved || !a.doc.is_dirty() || a.playing() }, gui.Item { line: true }, gui.Item { text: "Select Scene Asset", act: .Some(4), off: !saved }
+    ]
+    match a.ui.menu(menu, move items) ?? 0 {
+        1 => a.want(.Save), 2 => a.want(.SaveAs)
+        3 => a.ask(Question { what: .Discard, title: "Discard Changes", text: "Go back to the scene as it was saved? Every change since then is lost.", yes: "Discard", danger: true })
+        4 => { let path = a.doc.path.clone(); a.show_file(path) }
+        _ => {}
+    }
+}
+
+/// Opens or closes a line, with `all` also everything inside.
+priv fn App.open_line(mut a: App, id: u64, open: bool, all: bool) {
+    if all { for k in a.doc.scene.family(id) { a.doc.open.insert(k, open) } } else { a.doc.open.insert(id, open) }
+    a.ui.again = true
+}
+
+/// A press on a line: Ctrl adds or takes away one, Shift takes everything up to it.
+priv fn App.pick_line(mut a: App, id: u64, lines: Vec<TreeLine>) {
+    a.end_rename_if_open()
+    let mods = a.ui.input.mods
+    if mods.ctrl || mods.cmd { a.flip_choice(id); a.tree.anchor = id } else if mods.shift && a.tree.anchor != 0 {
+        let to = lines.find_index({ l => l.id == id }) ?? 0
+        let from = lines.find_index({ l => l.id == a.tree.anchor }) ?? to
+        let all = [lines[i].id for i in std.num.min(from, to)..std.num.max(from, to) + 1]
+        // The pressed one leads.
+        all.retain({ x => x != id })
+        all.push(id)
+        a.choose(all)
+    } else if a.doc.chosen.contains(id) && a.doc.chosen.len() > 1 {
+        // Pressing one of several may start to drag them all.
+        a.tree.pressed = id
+    } else { a.choose([id]); a.tree.anchor = id }
+    a.show_chosen = false
+}
+
+/// The keys of the tree: the arrows go through the lines and open and close them.
+priv fn App.tree_keys(mut a: App, lines: Vec<TreeLine>) {
+    if !a.has_focus(.Hierarchy) || a.ui.focus != 0 || a.ui.is_covered() || lines.is_empty() { return }
+    let active = a.doc.active()
+    let at: Option<u64> = lines.find_index({ l => l.id == active })
+    let to: Option<u64> = .None
+    let shift = a.ui.input.mods.shift
+    if a.ui.input.take_key(gui.DOWN).is_some() { to = .Some(if at is .Some(i) { std.num.min(i + 1, lines.len() - 1) } else { 0 }) }
+    if a.ui.input.take_key(gui.UP).is_some() { to = .Some(if at is .Some(i) { if i > 0 { i - 1 } else { 0 } } else { lines.len() - 1 }) }
+    if a.ui.input.take_key(gui.HOME).is_some() { to = .Some(0) }
+    if a.ui.input.take_key(gui.END).is_some() { to = .Some(lines.len() - 1) }
+    if a.ui.input.take_key(gui.RIGHT).is_some() { if at is .Some(i) { if lines[i].kids && a.doc.open.get_cloned(active) != .Some(true) { a.open_line(active, true, false) } else if i + 1 < lines.len() { to = .Some(i + 1) } } }
+    if a.ui.input.take_key(gui.LEFT).is_some() { if at is .Some(i) { if lines[i].kids && a.doc.open.get_cloned(active) == .Some(true) { a.open_line(active, false, false) } else { let up = a.doc.scene.parent(active); if lines.find_index({ l => l.id == up }) is .Some(j) { to = .Some(j) } } } }
+    if to is .Some(i) {
+        let id = lines[i].id
+        if shift { let all = [x for x in a.doc.chosen if x != id]; all.push(id); a.choose(all) } else { a.choose([id]); a.tree.anchor = id }
+    }
+}
+
+/// Puts what was dragged into its new place.
+priv fn App.drop_on_tree(mut a: App, s: Spot, objects: Vec<u64>) {
+    if !objects.is_empty() {
+        // Nothing can go into itself.
+        if objects.any({ id => s.parent == id || a.doc.scene.is_inside(s.parent, id) }) { return }
+        a.carry.fits = true
+        if !a.carry.dropped { return }
+        // Places count without those that move away in front of the new one.
+        let before = [id for id in objects if a.doc.scene.parent(id) == s.parent && a.doc.scene.rank(id) < s.at].len()
+        if a.doc.scene.move_to(objects, s.parent, if s.at > 50000 { s.at } else { s.at - before }) {
+            if s.parent != 0 { a.doc.open.insert(s.parent, true) }
+            a.acting(if a.doc.scene.parent(objects[0]) == s.parent && !s.onto { "Move ${a.doc.chosen_words()} in the Hierarchy" } else { "Parenting" })
+        }
+        return
+    }
+    // A material on an object paints it.
+    if a.carry.files.len() == 1 && s.onto {
+        let path = a.carry.files[0].clone()
+        if a.takes_file(s.parent, path) { a.carry.fits = true; if a.carry.dropped { a.give_file(s.parent, path) } }
+    }
+}
+
+/// Whether a file of the project can be dropped on an object, such as a material.
+fn App.takes_file(a: App, id: u64, path: str) -> bool {
+    let o = a.doc.scene.copy_of(id)
+    match asset_kind(path) { "material" => o.part(a.kinds.find("MeshRenderer") ?? 0).is_some(), "texture" => o.part(a.kinds.find("SpriteRenderer") ?? 0).is_some(), _ => false }
+}
+fn App.give_file(mut a: App, id: u64, path: str) {
+    let material = asset_kind(path) == "material"
+    let kind = a.kinds.find(if material { "MeshRenderer" } else { "SpriteRenderer" }) ?? 0
+    let o = a.doc.scene.copy_of(id)
+    let .Some(at) = o.part(kind) else { return }
+    let p = o.parts[at].clone()
+    if material {
+        let list = a.kinds.assets(p, "materials")
+        if list.is_empty() { list.push(path.clone()) } else { list[0] = path.clone() }
+        a.kinds.set(mut p, "materials", .List([scene.Value.Asset(x.clone()) for x in list]))
+    } else { a.kinds.set(mut p, "sprite", .Asset(path.clone())) }
+    a.doc.scene.change(id) { mut o => o.parts[at] = p.clone() }
+    a.acting("Assign ${stem(base_name(path))}")
+}
+
+/// The menu of an object in the tree.
+fn App.object_items(a: App) -> Vec<gui.Item<Act>> {
+    if !a.ui.is_covered() { return [] }
+    let out: Vec<gui.Item<Act>> = [
+        a.item(.Cut), a.item(.Copy), a.item(.Paste), a.item(.PasteInside), line(), a.item(.Rename), a.item(.Duplicate), a.item(.Delete), line(), a.item(.SelectChildren), line(), a.item(.NewPrefab), line()
+    ]
+    for x in a.create_items() { out.push(x.clone()) }
+    out.push(line())
+    out.push(a.item(.Properties))
+    out
+}

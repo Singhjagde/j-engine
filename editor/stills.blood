@@ -1,0 +1,46 @@
+/// Small pictures of things that the renderer makes once: balls that show materials.
+namespace editor
+
+/// A finished picture, and what it was made from.
+@derive(Copy) struct Still { texture: gfx.Texture, stamp: u64 }
+
+/// How many pixels a side of such a picture has.
+priv const STILL: u32 = 128
+
+/// Shows the ball of a material. It is drawn after this frame when it is new or changed.
+fn App.still_picture(mut a: App, path: str, side: f32) {
+    a.ui.group(w: .Px(side), h: .Px(side), radius: gui.corners(3.0), clip: true)
+    if a.stills.get_cloned_str(path) is .Some(s) { a.ui.draw_picture(gui.Rect { w: side, h: side }, s.texture, 3.0) } else { a.ui.draw_icon("material", side * 0.1, side * 0.1, side * 0.8, gui.WHITE) }
+    a.ui.close()
+    if !a.wanted_stills.contains(path) { a.wanted_stills.push(path.clone()) }
+}
+
+/// Draws the balls that are missing or old, a few in each frame.
+fn App.draw_stills(mut a: App, mut g: gfx.Gpu) needs { Desk } {
+    let wanted = std.mem.take(mut a.wanted_stills)
+    let left: u64 = 4
+    let root = a.work.path.clone()
+    for path in wanted {
+        let problems: Vec<str> = []
+        let (surface, stamp) = if path.is_empty() { (a.stage.plain, 1u64) } else if a.stage.asset(mut a.draw, mut g, a.kinds, root, path, mut problems) is .Some(x) { (x.surface, x.stamp) } else { (a.stage.missing, 0u64) }
+        for p in problems { a.log.add(.Warning, p) }
+        if a.stills.get_cloned_str(path) is .Some(s) { if s.stamp == stamp { continue } }
+        if left == 0 { a.ui.wake = 0.0; break }
+        left -= 1
+        let texture = a.draw_ball(mut g, surface)
+        if a.stills.get_cloned_str(path) is .Some(s) { a.ui.paint.forget(mut g, s.texture); g.free_texture(s.texture) }
+        a.stills.insert(path.clone(), Still { texture, stamp })
+        a.ui.wake = 0.0
+    }
+    // Old ones go when there are very many.
+    if a.stills.len() > 400 { for p in a.stills.keys_view().clone() { if a.stills.get_cloned_str(p) is .Some(s) { a.ui.paint.forget(mut g, s.texture); g.free_texture(s.texture) } }; a.stills.clear() }
+}
+
+/// A ball with one surface in the light of a small studio.
+priv fn App.draw_ball(mut a: App, mut g: gfx.Gpu, surface: u64) -> gfx.Texture {
+    let turn = math.Quat.from_rotation_y(-0.35).mul(math.Quat.from_rotation_x(0.22))
+    let eye = render.Eye { position: turn.mul_vec3(math.Vec3.Z).scale(-3.05), turn, angle: 22.0, near: 0.1, far: 20.0, sky: false, back: gui.hex(0x3a3a3a), shadows: false }
+    let sun = math.Quat.from_rotation_y(0.55).mul(math.Quat.from_rotation_x(0.75))
+    let world = render.World { things: [render.Thing { shape: a.stage.shape("Sphere"), surface, matrix: math.Mat4.IDENTITY }], lamps: [render.Lamp { kind: .Sun, ahead: sun.mul_vec3(math.Vec3.Z), strength: 1.1 }], air: air_of(a.kinds, a.kinds.make("Lighting")) }
+    a.draw.still(mut g, STILL, STILL, eye, world)
+}

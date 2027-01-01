@@ -1,0 +1,236 @@
+/// Turns the open scene into lists that the renderer draws, and keeps meshes, pictures and materials of
+/// the project on the card.
+namespace editor
+
+/// A material or the like that is in use: what its file says, and what the card has of it.
+struct Asset { part: scene.Part, surface: u64, time: i64, changed: bool = false }
+
+struct Stage {
+    world: render.World = render.World {}
+    /// The same without what the eye in the Hierarchy hides.
+    seen: render.World = render.World {}
+    /// Meshes by name, and how large they are.
+    shapes: Map<str, u64> = Map.new()
+    pictures: Map<str, u64> = Map.new()
+    sizes: Map<str, (u32, u32)> = Map.new()
+    assets: Map<str, Asset> = Map.new()
+    sprites: Map<str, u64> = Map.new()
+    /// The surface of everything without a material, and of what has a missing one.
+    plain: u64 = 0
+    missing: u64 = 0
+    /// What the lists were made from, and a number that changes when they do.
+    version: u64 = 0
+    opened: u64 = 0
+    chosen: Vec<u64> = []
+    stamp: u64 = 0
+    /// Something that the lists were made from changed outside the scene.
+    dirty: bool = true
+}
+
+/// Makes what every scene needs: the built-in meshes and the two stand-in materials.
+fn Stage.open(mut st: Stage, mut r: render.Renderer, mut g: gfx.Gpu) {
+    if st.shapes.len() > 0 { return }
+    for n in render.shape_names() { st.shapes.insert(n.clone(), r.add_shape(mut g, render.named_shape(n) ?? render.cube())) }
+    for (n, s) in [("cone", render.cylinder(0.5, 0.0, 0.0, 1.0, 24)), ("ring", render.ring(0.012, 72)), ("disc", render.cylinder(1.0, 1.0, -0.001, 0.001, 48))] { st.shapes.insert(n.clone(), r.add_shape(mut g, s.clone())) }
+    st.plain = r.add_surface(mut g, render.Surface { color: gfx.Color { r: 0.62, g: 0.62, b: 0.62, a: 1.0 } })
+    st.missing = r.add_surface(mut g, render.Surface { color: gfx.Color { r: 1.0, g: 0.0, b: 1.0, a: 1.0 }, kind: 2.0 })
+}
+fn Stage.shape(st: Stage, name: str) -> u64 { st.shapes.get_cloned_str(name) ?? 0 }
+
+/// The box around a mesh, when it is known.
+fn Stage.mesh_box(st: Stage, r: render.Renderer, mesh: str) -> Option<(math.Vec3, math.Vec3)> {
+    let .Some(i) = st.shapes.get_cloned_str(mesh) else { return .None }
+    let s = r.shape(i)
+    .Some((s.low, s.high))
+}
+
+/// Reads a picture of the project the first time. 0, a white one, when it cannot be read.
+fn Stage.picture(mut st: Stage, mut r: render.Renderer, mut g: gfx.Gpu, root: str, path: str, color: bool) -> u64 needs { Desk } {
+    if path.is_empty() { return 0 }
+    let key = if color { path.clone() } else { "bumps:$path" }
+    if st.pictures.get_cloned_str(key) is .Some(i) { return i }
+    let bytes = Desk.read(join(root, path)) ?? []
+    let i: u64 = 0
+    if read_picture(bytes) is .Some(p) { i = r.add_picture(mut g, p.0, p.1, p.2, color); st.sizes.insert(path.clone(), (p.0, p.1)) }
+    st.pictures.insert(key, i)
+    i
+}
+
+/// The pixels of a picture file: its width, its height and four bytes for each pixel.
+fn read_picture(bytes: Vec<u8>) -> Option<(u32, u32, Vec<u8>)> {
+    if bytes.is_empty() { return .None }
+    let .Some(p) = (try image.decode(bytes, image.Caps {})).ok() else { return .None }
+    .Some((p.w, p.h, p.pixels.clone()))
+}
+
+/// The settings in a material file, read the first time. `None` when it is missing or damaged.
+fn Stage.asset(mut st: Stage, mut r: render.Renderer, mut g: gfx.Gpu, k: scene.Kinds, root: str, path: str, mut problems: Vec<str>) -> Option<view Asset> needs { Desk } {
+    if !st.assets.contains_str(path) {
+        let kind = asset_part(asset_kind(path))
+        if kind.is_empty() { return .None }
+        let found: Vec<str> = []
+        match try { read_asset(k, kind, read_text(join(root, path))?, mut found)? } {
+            .Ok(part) => { st.assets.insert(path.clone(), Asset { part, surface: 0, time: Desk.info(join(root, path)).1 }); st.coat(mut r, mut g, k, root, path) }
+            .Err(e) => { found.push(e.why); st.assets.insert(path.clone(), Asset { part: k.make(kind), surface: st.missing, time: 0 }) }
+        }
+        for x in found { problems.push("$path: $x") }
+    }
+    st.assets.get_view(path)
+}
+
+/// Gives the card what a material says now.
+priv fn Stage.coat(mut st: Stage, mut r: render.Renderer, mut g: gfx.Gpu, k: scene.Kinds, root: str, path: str) needs { Desk } {
+    let .Some(a) = st.assets.get_cloned_str(path) else { return }
+    if k.of(a.part).name != "Material" { return }
+    let (base, bumps) = (k.text(a.part, "base_map"), k.text(a.part, "normal_map"))
+    let surface = surface_of(k, a.part, st.picture(mut r, mut g, root, base, true), st.picture(mut r, mut g, root, bumps, false))
+    if a.surface == 0 || a.surface == st.missing { a.surface = r.add_surface(mut g, surface) } else { r.set_surface(mut g, a.surface, surface) }
+    st.assets.insert(path.clone(), a)
+    st.dirty = true
+}
+
+/// The surface for a material's path.
+priv fn Stage.surface(mut st: Stage, mut r: render.Renderer, mut g: gfx.Gpu, k: scene.Kinds, root: str, path: str, mut problems: Vec<str>) -> u64 needs { Desk } {
+    if path.is_empty() { return st.plain }
+    if st.asset(mut r, mut g, k, root, path, mut problems) is .Some(a) { a.surface } else { st.missing }
+}
+
+/// What the objects have in common while the lists are made.
+struct Walk { root: str, chosen: Vec<u64>, problems: Vec<str> = [], hidden: Vec<u64> = [], ids: Names }
+/// The places of the components that show something in the table.
+@derive(Copy) struct Names { filter: u64, mesh: u64, light: u64, sprite: u64, line: u64 }
+
+/// Makes the lists again when the scene, the choice or a material changed. Returns what went wrong.
+fn Stage.build(mut st: Stage, mut r: render.Renderer, mut g: gfx.Gpu, d: Doc, k: scene.Kinds, root: str) -> Vec<str> needs { Desk } {
+    st.open(mut r, mut g)
+    if !st.dirty && st.version == d.scene.version && st.opened == d.opened && st.chosen == d.chosen { return [] }
+    st.dirty = false
+    st.version = d.scene.version
+    st.opened = d.opened
+    st.chosen = d.chosen.clone()
+    st.stamp += 1
+    let w = Walk { root: root.clone(), chosen: d.chosen.clone(), hidden: [id for id in d.hidden.keys_view() if d.hidden.get_cloned(id) == .Some(true)], ids: Names { filter: k.find("MeshFilter") ?? 0, mesh: k.find("MeshRenderer") ?? 0, light: k.find("Light") ?? 0, sprite: k.find("SpriteRenderer") ?? 0, line: k.find("LineRenderer") ?? 0 } }
+    st.world.things.clear()
+    st.world.lamps.clear()
+    for id in d.scene.roots { st.walk(mut r, mut g, d.scene, k, id, math.DMat4.IDENTITY, 0, mut w) }
+    st.world.air = air_of(k, d.scene.light)
+    st.seen = render.World { things: st.world.things.clone(), lamps: st.world.lamps.clone(), air: st.world.air }
+    if w.hidden.len() > 0 { st.seen.things.retain({ t => !w.hidden.any({ h => t.id == h || d.scene.is_inside(t.id, h) }) }) }
+    w.problems
+}
+
+priv fn Stage.walk(mut st: Stage, mut r: render.Renderer, mut g: gfx.Gpu, s: scene.Scene, k: scene.Kinds, id: u64, above: math.DMat4, mark: u32, mut w: Walk) needs { Desk } {
+    let o = s.copy_of(id)
+    if !o.on { return }
+    let here = above.mul(o.place.matrix())
+    let mark: u32 = if w.chosen.contains(id) { 1 } else if mark > 0 { 2 } else { 0 }
+    if o.part(w.ids.mesh) is .Some(at) {
+        let p = o.parts[at]
+        if p.on { if o.part(w.ids.filter) is .Some(f) {
+            let mesh = k.text(o.parts[f], "mesh")
+            if st.shapes.get_cloned_str(mesh) is .Some(shape) {
+                let paths = k.assets(p, "materials")
+                let casts = k.picked(p, "cast_shadows")
+                for span in 0..r.shape(shape).spans.len() {
+                    let path = if paths.is_empty() { "" } else { paths[std.num.min(span, paths.len() - 1)].clone() }
+                    let surface = st.surface(mut r, mut g, k, w.root, path, mut w.problems)
+                    st.world.things.push(render.Thing { shape, span, surface, matrix: here.to_f32(), layer: o.layer.to_u32() & 31, shows: casts != "Shadows Only", throws: casts != "Off", takes: k.on(p, "receive_shadows"), mark, id })
+                }
+            }
+        } }
+    }
+    if o.part(w.ids.sprite) is .Some(at) { if o.parts[at].on { st.add_sprite(mut r, mut g, k, o, o.parts[at], here, mark, mut w) } }
+    if o.part(w.ids.line) is .Some(at) { if o.parts[at].on { st.add_line(mut r, mut g, k, o, o.parts[at], here, mark) } }
+    for p in o.parts { if p.kind == w.ids.light && p.on { st.world.lamps.push(lamp_of(k, p, here)) } }
+    for kid in o.kids { st.walk(mut r, mut g, s, k, kid, here, mark, mut w) }
+}
+
+/// A picture that stands in the scene by itself.
+priv fn Stage.add_sprite(mut st: Stage, mut r: render.Renderer, mut g: gfx.Gpu, k: scene.Kinds, o: scene.Object, p: scene.Part, here: math.DMat4, mark: u32, mut w: Walk) needs { Desk } {
+    let path = k.text(p, "sprite")
+    let picture = st.picture(mut r, mut g, w.root, path, true)
+    let key = "$path#"
+    let surface = match st.sprites.get_cloned_str(key) { .Some(x) => x, .None => { let x = r.add_surface(mut g, render.Surface { kind: 2.0, clear: true, back: true, picture }); st.sprites.insert(key, x); x } }
+    let (wide, high) = st.sizes.get_cloned_str(path) ?? (0, 0)
+    let unit = std.f64.max(k.number(p, "pixels_per_unit"), 0.01)
+    // Without a picture it is a square of one meter.
+    let (x, y) = if wide == 0 { (1.0f64, 1.0f64) } else { (wide.to_f64() / unit, high.to_f64() / unit) }
+    let size = math.DMat4.from_scale(math.DVec3 { x: if k.on(p, "flip_x") { -x } else { x }, y: if k.on(p, "flip_y") { -y } else { y }, z: 1.0 })
+    st.world.things.push(render.Thing { shape: st.shape("Quad"), surface, matrix: here.mul(size).to_f32(), tint: color_of(k.vector(p, "color")), layer: o.layer.to_u32() & 31, throws: false, mark, order: k.number(p, "order_in_layer").to_i32(), id: o.id })
+}
+
+/// A line through points, made from thin rods with balls where they meet, so that it looks the same from
+/// every side.
+priv fn Stage.add_line(mut st: Stage, mut r: render.Renderer, mut g: gfx.Gpu, k: scene.Kinds, o: scene.Object, p: scene.Part, here: math.DMat4, mark: u32) {
+    let .List(list) = p.values[k.field(p, "positions")] else { return }
+    let free = k.on(p, "use_world_space")
+    let points: Vec<math.DVec3> = []
+    for x in list { if x is .Vector(v) { points.push(if free { v.vec3() } else { here.transform_point3(v.vec3()) }) } }
+    if k.on(p, "loop") && points.len() > 2 { points.push(points[0]) }
+    let wide = k.number(p, "width")
+    if wide <= 0.0 { return }
+    let surface = match st.sprites.get_cloned_str("line") { .Some(x) => x, .None => { let x = r.add_surface(mut g, render.Surface { kind: 2.0 }); st.sprites.insert("line", x); x } }
+    let (rod, ball) = (st.shape("Cylinder"), st.shape("Sphere"))
+    let one = render.Thing { shape: ball, surface, matrix: math.Mat4.IDENTITY, tint: color_of(k.vector(p, "color")), layer: o.layer.to_u32() & 31, mark, id: o.id }
+    let size = math.DVec3 { x: wide, y: wide, z: wide }
+    for i in 0..points.len() {
+        st.world.things.push(render.Thing { matrix: math.DMat4.from_scale_rotation_translation(size, math.DQuat.IDENTITY, points[i]).to_f32(), ..one })
+        if i == 0 { continue }
+        let way = points[i].sub(points[i - 1])
+        let long = way.length()
+        if long < 0.000001 { continue }
+        // The built-in cylinder is two meters high.
+        st.world.things.push(render.Thing { shape: rod, matrix: math.DMat4.from_scale_rotation_translation(math.DVec3 { x: wide, y: long * 0.5, z: wide }, math.DQuat.from_rotation_arc(math.DVec3.Y, way.scale(1.0 / long)), points[i].add(points[i - 1]).scale(0.5)).to_f32(), ..one })
+    }
+}
+
+fn lamp_of(k: scene.Kinds, p: scene.Part, here: math.DMat4) -> render.Lamp {
+    let shadows = k.picked(p, "shadows")
+    render.Lamp {
+        kind: match k.picked(p, "type") { "Directional" => .Sun, "Spot" => .Spot, _ => .Point }, position: here.w_axis.truncate().to_f32(), ahead: here.z_axis.truncate().normalize_or_zero().to_f32()
+        color: color_of(k.vector(p, "color")), strength: k.number(p, "intensity").to_f32(), range: k.number(p, "range").to_f32()
+        inner: k.number(p, "inner_spot_angle").to_f32(), outer: k.number(p, "outer_spot_angle").to_f32(), shadows: shadows != "No Shadows", soft: shadows == "Soft Shadows", dark: k.number(p, "strength").to_f32()
+    }
+}
+
+fn air_of(k: scene.Kinds, p: scene.Part) -> render.Air {
+    let source = k.picked(p, "source")
+    let plain = source == "Color"
+    render.Air {
+        sky: color_of(k.vector(p, "sky_tint")), edge: color_of(k.vector(p, "horizon")), ground: color_of(k.vector(p, "ground")), sky_strength: k.number(p, "exposure").to_f32(), sun_size: k.number(p, "sun_size").to_f32()
+        from: if plain { .Plain } else if source == "Gradient" { .Gradient } else { .Sky }, strength: k.number(p, "intensity_multiplier").to_f32()
+        above: color_of(k.vector(p, if plain { "ambient_color" } else { "sky_color" })), beside: color_of(k.vector(p, "equator_color")), below: color_of(k.vector(p, "ground_color")), mirror: k.number(p, "reflection_intensity").to_f32()
+        fog: if !k.on(p, "fog") { .None } else { match k.picked(p, "fog_mode") { "Linear" => .Linear, "Exponential" => .Thick, _ => .Thicker } }, fog_color: color_of(k.vector(p, "fog_color"))
+        fog_density: k.number(p, "fog_density").to_f32(), fog_start: k.number(p, "fog_start").to_f32(), fog_end: k.number(p, "fog_end").to_f32()
+        curve: match k.picked(p, "tonemapping") { "None" => .None, "ACES" => .Film, _ => .Neutral }, bloom: k.number(p, "bloom").to_f32(), bloom_from: k.number(p, "bloom_threshold").to_f32()
+        exposure: k.number(p, "post_exposure").to_f32(), contrast: k.number(p, "contrast").to_f32(), saturation: k.number(p, "saturation").to_f32(), vignette: k.number(p, "vignette").to_f32()
+    }
+}
+
+/// What a camera component sees from where its object stands.
+fn eye_of(k: scene.Kinds, p: scene.Part, here: math.DMat4) -> render.Eye {
+    let turn = math.DQuat.from_mat3(math.DMat3.from_cols(here.x_axis.truncate().normalize_or_zero(), here.y_axis.truncate().normalize_or_zero(), here.z_axis.truncate().normalize_or_zero()))
+    let near = k.number(p, "near").to_f32()
+    render.Eye {
+        position: here.w_axis.truncate().to_f32(), turn: turn.to_f32(), angle: k.number(p, "field_of_view").to_f32(), flat: k.picked(p, "projection") == "Orthographic", half: k.number(p, "size").to_f32()
+        near, far: std.f32.max(k.number(p, "far").to_f32(), near + 0.01), mask: k.bits(p, "culling_mask"), sky: k.picked(p, "background_type") == "Skybox", back: color_of(k.vector(p, "background"))
+        post: k.on(p, "post_processing"), shadows: k.on(p, "render_shadows")
+    }
+}
+
+/// The box in the scene around everything that an object and those inside it show.
+fn Stage.box_of(st: Stage, r: render.Renderer, s: scene.Scene, id: u64) -> Option<(math.Vec3, math.Vec3)> {
+    let out: Option<(math.Vec3, math.Vec3)> = .None
+    for t in st.world.things {
+        if t.id != id && !s.is_inside(t.id, id) { continue }
+        let shape = r.shape(t.shape)
+        for c in box_corners(shape.low, shape.high) {
+            let p = t.matrix.transform_point3(c)
+            out = if out is .Some(b) { .Some((b.0.min(p), b.1.max(p))) } else { .Some((p, p)) }
+        }
+    }
+    out
+}
+fn box_corners(low: math.Vec3, high: math.Vec3) -> Vec<math.Vec3> {
+    [math.Vec3 { x: if i & 1 == 0 { low.x } else { high.x }, y: if i & 2 == 0 { low.y } else { high.y }, z: if i & 4 == 0 { low.z } else { high.z } } for i in 0u32..8u32]
+}
