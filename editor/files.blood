@@ -1,0 +1,436 @@
+/// The FileSystem dock: the project's folders and files as a tree. Paths here start at the project's
+/// folder, so the project itself is the empty path.
+namespace editor
+
+struct FileRow { path: str, name: str, folder: bool, depth: u64 }
+/// A favorite as the dock shows it.
+struct Star { path: str, folder: bool, gone: bool }
+
+struct Files {
+    rows: Vec<FileRow> = []
+    /// Every file of the project, for searching.
+    all: Vec<str> = []
+    open: Vec<str> = [""]
+    chosen: Vec<str> = []
+    /// Where a selection with Shift starts.
+    anchor: str = ""
+    /// The paths of the favorites, and what the last look at the disk found there.
+    stars: Vec<str> = []
+    starred: Vec<Star> = []
+    search: str = ""
+    /// 0 by name, 1 by name backwards, 2 by kind, 3 newest first.
+    sort: u64 = 0
+    next_look: f64 = 0.0
+    /// Files are being dragged, and the folder they would land in.
+    dragging: bool = false
+    onto: Option<str> = .None
+    show_chosen: bool = false
+}
+
+/// What the file is, by its ending.
+pub fn file_icon(name: str) -> str {
+    match ending(name) {
+        "png" | "jpg" | "jpeg" | "webp" | "svg" | "gif" | "bmp" => "image"
+        "wav" | "ogg" | "mp3" | "flac" => "sound"
+        "glb" | "gltf" | "obj" | "fbx" => "mesh"
+        "scene" => "scene", "blood" => "script", "wgsl" => "shader", "anim" => "animation"
+        "md" | "txt" | "json" | "csv" => "file-text"
+        _ => "file"
+    }
+}
+
+priv fn file_color(name: str, t: gui.Theme) -> gfx.Color {
+    match file_icon(name) { "image" => t.node_2d, "sound" => t.warning, "mesh" | "scene" => t.node_3d, "script" => t.accent, "shader" => t.node_ui, _ => t.text_dim }
+}
+
+/// What people see instead of a kind's ending.
+fn kind_name(name: str) -> str {
+    match file_icon(name) { "image" => "Picture", "sound" => "Sound", "mesh" => "3D model", "scene" => "Scene", "script" => "Script", "shader" => "Shader", "animation" => "Animation", "file-text" => "Text", _ => "File" }
+}
+
+/// Files that the editor keeps to itself.
+priv fn hidden(name: str) -> bool { name.starts_with(".") || name == PROJECT_FILE || name == "node_modules" }
+
+/// Sorts names the way people count: `level 2` before `level 10`.
+pub fn sort_key(name: str) -> str {
+    let out = ""
+    let number = ""
+    for c in std.text.lower(name).chars() {
+        if c >= '0' && c <= '9' { std.text.push_scalar(mut number, c); continue }
+        push_number(mut out, number)
+        number = ""
+        std.text.push_scalar(mut out, c)
+    }
+    push_number(mut out, number)
+    out
+}
+
+/// Numbers of the same length compare as text like they do as numbers.
+priv fn push_number(mut out: str, number: str) {
+    if number.is_empty() { return }
+    for _ in std.num.min(number.len(), 12)..12 { out.push("0") }
+    out.push(number)
+}
+
+/// The parts of a folder in the order the dock shows them.
+priv fn list_sorted(root: str, folder: str, sort: u64) -> Vec<Entry> needs { Desk } {
+    let list = Desk.list(join(root, folder)) ?? []
+    list.retain { e => !hidden(e.name) }
+    list.sort_by_key({ e => sort_key(e.name) })
+    if sort == 1 { list.reverse() }
+    if sort == 2 { list.sort_by_key({ e => ending(e.name) }) }
+    if sort == 3 {
+        let timed = [(-Desk.info(join(root, join(folder, e.name))).1, e.name.clone(), e.folder) for e in list]
+        timed.sort_by_key({ x => x.0 })
+        list = [Entry { name: x.1.clone(), folder: x.2 } for x in timed]
+    }
+    // Folders stand above files.
+    list.sort_by_key({ e => if e.folder { 0u8 } else { 1u8 } })
+    list
+}
+
+priv fn add_folder(mut f: Files, root: str, folder: str, depth: u64) needs { Desk } {
+    for e in list_sorted(root, folder, f.sort) {
+        let path = join(folder, e.name)
+        f.rows.push(FileRow { path: path.clone(), name: e.name.clone(), folder: e.folder, depth })
+        if e.folder && depth < 40 && f.open.contains(path) { add_folder(mut f, root, path, depth + 1) }
+    }
+}
+
+priv fn add_all(mut out: Vec<str>, root: str, folder: str, depth: u64) needs { Desk } {
+    // Very large folders would make the editor wait, so there is an end to it.
+    if depth > 20 || out.len() > 20000 { return }
+    for e in Desk.list(join(root, folder)) ?? [] {
+        if hidden(e.name) { continue }
+        let path = join(folder, e.name)
+        if e.folder { add_all(mut out, root, path, depth + 1) } else { out.push(path) }
+    }
+}
+
+/// Finds every file of the project, for searching.
+fn Files.look_everywhere(mut f: Files, root: str) needs { Desk } {
+    f.all.clear()
+    add_all(mut f.all, root, "", 0)
+    f.all.sort_by_key({ p => sort_key(p) })
+}
+
+/// Reads the project's folder again.
+fn Files.look(mut f: Files, root: str) needs { Desk } {
+    f.rows.clear()
+    let find = std.text.lower(f.search.trim())
+    if find.is_empty() { add_folder(mut f, root, "", 1) } else {
+        f.look_everywhere(root)
+        f.rows = [FileRow { path: p.clone(), name: p.clone(), folder: false, depth: 0 } for p in f.all if std.text.lower(p).contains(find)]
+    }
+    f.starred = [Star { path: p.clone(), folder: (try Desk.list(join(root, p))) is .Ok(_), gone: !Desk.exists(join(root, p)) } for p in f.stars]
+    f.choose_what_shows(root, find.is_empty())
+}
+
+/// Lets go of chosen files that no longer show. Closing a folder in the tree chooses the folder
+/// instead of what it hides.
+priv fn Files.choose_what_shows(mut f: Files, root: str, tree: bool) needs { Desk } {
+    if f.chosen.is_empty() { return }
+    let free: Map<str, bool> = Map.new()
+    if tree { free.insert("", true) }
+    for r in f.rows { free.insert(r.path.clone(), true) }
+    let old = std.mem.take(mut f.chosen)
+    for p in move old {
+        let at = p.clone()
+        while tree && !free.contains_str(at) && Desk.exists(join(root, p)) { at = parent(at) }
+        if free.get_cloned_str(at) == .Some(true) { free.insert(at.clone(), false); f.chosen.push(at) }
+    }
+}
+
+/// Opens the folders above a file and chooses it.
+fn Files.reveal(mut f: Files, path: str) {
+    let at = path.clone()
+    while at.contains("/") {
+        at = parent(at)
+        if !f.open.contains(at) { f.open.push(at.clone()) }
+    }
+    f.search = ""
+    f.chosen = [path.clone()]
+    f.anchor = path.clone()
+    f.next_look = 0.0
+    f.show_chosen = true
+}
+
+/// The folder of a path inside the project; the empty path when it is the project itself.
+fn parent(path: str) -> str { let at = path.len(); while at > 0 && path.byte(at - 1) != '/' { at -= 1 }; if at == 0 { "" } else { path[0..at - 1].clone() } }
+
+/// The folder that new files go to: the chosen one, or the one around the chosen file.
+fn App.folder_here(a: App) -> str {
+    if a.work.files.chosen.is_empty() { return "" }
+    let path = a.work.files.chosen[a.work.files.chosen.len() - 1].clone()
+    if path.is_empty() || a.work.files.rows.any({ r => r.path == path && r.folder }) { path } else { parent(path) }
+}
+
+@derive(Copy, Eq, Show) enum FileAct { Open, NewFolder, NewFile, Rename, Duplicate, Trash, CopyPath, ShowInFiles, Star, OpenAll, CloseAll, Refresh }
+
+fn App.show_files(mut a: App) needs { Desk } {
+    let t = a.ui.theme
+    let root = a.work.path.clone()
+    if a.look_again || a.time >= a.work.files.next_look {
+        a.work.files.look(root)
+        a.look_again = false
+        a.work.files.next_look = a.time + 3.0
+    }
+    a.ui.wake_in(a.work.files.next_look - a.time)
+    a.ui.group(dir: .Column, w: gui.GROW, h: gui.GROW, gap: 5.0, pad: gui.edges(6.0))
+    a.ui.group(w: gui.GROW, gap: 5.0, y: .Middle)
+    if a.ui.field("search", mut a.work.files.search, hint: "Filter Files", icon: "search", clear: true).changed { a.work.files.next_look = 0.0; a.ui.again = true }
+    let more = a.ui.key("more")
+    if a.ui.button("", icon: "sort", tip: "Order of the files") { let r = a.ui.rect(a.ui.button_id("", "sort")); a.ui.show_popup(more, r.x, r.bottom() + 2.0) }
+    if a.ui.button("", icon: "folder-new", tip: "New folder") { a.file_act(.NewFolder) }
+    a.ui.close()
+    let sorts: Vec<gui.Item<u64>> = []
+    for (i, name) in [(0u64, "Sort by Name"), (1, "Sort by Name, Backwards"), (2, "Sort by Kind"), (3, "Newest First")] { sorts.push(gui.Item { text: name.clone(), act: .Some(i), on: .Some(a.work.files.sort == i) }) }
+    if a.ui.menu(more, move sorts) is .Some(i) { a.work.files.sort = i; a.work.files.next_look = 0.0 }
+
+    let searching = !a.work.files.search.trim().is_empty()
+    let stars = if searching { 0 } else { a.work.files.starred.len() }
+    let above = if searching { 0u64 } else { stars + 2 }
+    let count = above + a.work.files.rows.len()
+    let height = a.ui.row_height()
+    let area = a.ui.key("files")
+    if a.work.files.show_chosen && a.work.files.next_look > a.time {
+        a.work.files.show_chosen = false
+        let last = a.work.files.anchor.clone()
+        if a.work.files.rows.find_index({ r => r.path == last }) is .Some(i) { a.ui.scroll_to(area, (above + i).to_f32() * height, height * 2.0) }
+    }
+    let (list, first, last) = a.ui.rows("files", gui.Style { fill: t.inner, pad: gui.edges(3.0), radius: gui.corners(t.radius) }, count, height)
+    a.work.files.onto = .None
+    let act: Option<FileAct> = .None
+    let menu = a.ui.key("file menu")
+    for i in first..last {
+        if !searching && i == 0 {
+            a.ui.group(w: gui.GROW, h: .Px(height), pad: gui.sides(6.0, 0.0), gap: 6.0, y: .Middle)
+            a.ui.icon("star-on", t.warning, 14.0)
+            a.ui.text("Favorites:", font: .Strong, color: .Some(t.text_dim), w: gui.GROW)
+            a.ui.close()
+            continue
+        }
+        if i < above - std.num.min(above, 1) {
+            let star = a.work.files.starred[i - 1].clone()
+            let e = a.ui.row(a.ui.key("star ${star.path}"), base_name(star.path), icon: if star.folder { "folder" } else { file_icon(star.path) }, color: if star.folder { t.accent } else { file_color(star.path, t) }, depth: 0, dim: star.gone)
+            if e.picked && !star.gone { a.work.files.reveal(star.path) }
+            a.ui.close()
+            continue
+        }
+        let top = !searching && i + 1 == above
+        let n = if top { 0 } else { i - above }
+        let path = if top { "" } else { a.work.files.rows[n].path.clone() }
+        let name = if top { a.work.name.clone() } else { a.work.files.rows[n].name.clone() }
+        let folder = top || a.work.files.rows[n].folder
+        let open = a.work.files.open.contains(path)
+        let id = a.ui.key("file $path")
+        let target = folder && a.work.files.dragging && a.ui.within(id)
+        let e = a.ui.row(id, name, gui.RowLook {
+            icon: if folder { if open { "folder-open" } else { "folder" } } else { file_icon(name) }
+            color: if folder { t.accent } else { file_color(name, t) }
+            depth: if top { 0 } else { a.work.files.rows[n].depth }, open: if folder && !searching { .Some(open) } else { .None }
+            chosen: a.work.files.chosen.contains(path) || target, strong: top
+        })
+        a.ui.close()
+        if target { a.work.files.onto = .Some(path.clone()) }
+        if e.folded || e.double && folder {
+            if open { a.work.files.open.retain { x => x != path } } else { a.work.files.open.push(path.clone()) }
+            a.work.files.next_look = 0.0
+            a.ui.again = true
+            a.changed()
+        }
+        if e.picked && !e.folded { a.choose_file(path, n) }
+        if e.double && !folder { act = .Some(.Open) }
+        if e.right {
+            if !a.work.files.chosen.contains(path) { a.work.files.chosen = [path.clone()]; a.work.files.anchor = path.clone() }
+            let (x, y) = a.ui.mouse()
+            a.ui.show_popup(menu, x, y)
+        }
+        if e.dragged && !path.is_empty() { a.work.files.dragging = true }
+    }
+    a.ui.end_rows(list)
+    // A click on the empty part chooses nothing.
+    let m = a.ui.touch(area)
+    if m.pressed || m.right { a.work.files.chosen = [] }
+    if m.right { let (x, y) = a.ui.mouse(); a.ui.show_popup(menu, x, y) }
+    a.ui.close()
+    let one = a.work.files.chosen.len() == 1 && !a.work.files.chosen[0].is_empty()
+    let some = a.work.files.chosen.any({ p => !p.is_empty() })
+    let starred = one && a.work.files.stars.contains(a.work.files.chosen[0])
+    let items: Vec<gui.Item<FileAct>> = [
+        gui.Item { text: "New Folder…", icon: "folder-new", act: .Some(.NewFolder) }
+        gui.Item { text: "New Text File…", icon: "file-text", act: .Some(.NewFile) }
+        gui.Item { line: true }
+        gui.Item { text: "Rename…", icon: "edit", act: .Some(.Rename), off: !one, keys: .Some(gui.Shortcut { key: gui.F1 + 1 }) }
+        gui.Item { text: "Duplicate", icon: "copy", act: .Some(.Duplicate), off: !some, keys: .Some(gui.Shortcut { key: 'D', ctrl: true }) }
+        gui.Item { text: "Delete…", icon: "trash", act: .Some(.Trash), off: !some, keys: .Some(gui.Shortcut { key: gui.DELETE }) }
+        gui.Item { line: true }
+        gui.Item { text: if starred { "Remove from Favorites" } else { "Add to Favorites" }, icon: "star", act: .Some(.Star), off: !one }
+        gui.Item { text: "Copy Path", icon: "copy", act: .Some(.CopyPath), off: !one, keys: .Some(gui.Shortcut { key: 'C', ctrl: true, shift: true }) }
+        gui.Item { text: "Show in File Manager", icon: "folder-open", act: .Some(.ShowInFiles), off: a.web, tip: if a.web { IN_BROWSER } else { "" } }
+        gui.Item { line: true }
+        gui.Item { text: "Open All Folders", act: .Some(.OpenAll) }, gui.Item { text: "Close All Folders", act: .Some(.CloseAll) }
+        gui.Item { text: "Refresh", icon: "refresh", act: .Some(.Refresh) }
+    ]
+    if a.ui.menu(menu, move items) is .Some(x) { act = .Some(x) }
+    a.drag_files()
+    if a.ui.has_keys(area) && some {
+        if a.ui.input.take_shortcut(gui.Shortcut { key: gui.F1 + 1 }) && one { act = .Some(.Rename) }
+        if a.ui.input.take_shortcut(gui.Shortcut { key: gui.DELETE }) { act = .Some(.Trash) }
+        if a.ui.input.take_shortcut(gui.Shortcut { key: 'D', ctrl: true }) { act = .Some(.Duplicate) }
+        if a.ui.input.take_shortcut(gui.Shortcut { key: 'C', ctrl: true, shift: true }) { act = .Some(.CopyPath) }
+    }
+    if act is .Some(x) { a.file_act(x) }
+}
+
+/// Ctrl adds or takes away one file, Shift takes everything up to it.
+priv fn App.choose_file(mut a: App, path: str, at: u64) {
+    let mods = a.ui.input.mods
+    if mods.ctrl || mods.cmd {
+        if a.work.files.chosen.contains(path) { a.work.files.chosen.retain { x => x != path } } else { a.work.files.chosen.push(path.clone()) }
+        a.work.files.anchor = path.clone()
+    } else if mods.shift && !path.is_empty() {
+        let from = a.work.files.anchor.clone()
+        let start = a.work.files.rows.find_index({ r => r.path == from }) ?? at
+        a.work.files.chosen = [a.work.files.rows[i].path.clone() for i in std.num.min(start, at)..std.num.max(start, at) + 1]
+    } else {
+        // Pressing one of several files may start to drag them all.
+        if !(a.work.files.chosen.len() > 1 && a.work.files.chosen.contains(path)) { a.work.files.chosen = [path.clone()] }
+        a.work.files.anchor = path.clone()
+    }
+    a.ui.again = true
+}
+
+/// Moves files into the folder that they are dropped on.
+priv fn App.drag_files(mut a: App) needs { Desk } {
+    if !a.work.files.dragging { return }
+    let t = a.ui.theme
+    let onto = a.work.files.onto.clone()
+    let count = a.work.files.chosen.len()
+    if count > 0 && a.ui.input.down[0] {
+        let (x, y) = a.ui.mouse()
+        let words = if count == 1 { base_name(a.work.files.chosen[0]) } else { "$count files" }
+        a.ui.group(pad: gui.sides(9.0, 5.0), gap: 6.0, y: .Middle, fill: t.popup, border: t.accent, radius: gui.corners(t.radius), shadow: 8.0, float: .Some(gui.Float { dx: x + 14.0, dy: y + 10.0, layer: 7000, window: true }))
+        a.ui.icon("file", t.text)
+        a.ui.text(words)
+        a.ui.close()
+        a.ui.cursor = if onto.is_some() { .Move } else { .No }
+        return
+    }
+    a.work.files.dragging = false
+    a.ui.again = true
+    let .Some(folder) = onto else { return }
+    let root = a.work.path.clone()
+    let moved: Vec<str> = []
+    for from in a.work.files.chosen.clone() {
+        let to = join(folder, base_name(from))
+        if from == to || from.is_empty() || folder == from || folder.starts_with("$from/") { continue }
+        if (try Desk.rename(join(root, from), join(root, to))) is .Err(e) { a.say(.Error, "${base_name(from)} could not be moved: ${e.why}"); continue }
+        a.moved_file(from, to)
+        moved.push(to)
+    }
+    if !moved.is_empty() {
+        if !a.work.files.open.contains(folder) { a.work.files.open.push(folder) }
+        a.work.files.chosen = moved
+        a.work.files.next_look = 0.0
+    }
+}
+
+/// Keeps open folders and favorites right after a file got another path.
+priv fn App.moved_file(mut a: App, from: str, to: str) {
+    follow_move(mut a.work.files.open, from, to)
+    follow_move(mut a.work.files.stars, from, to)
+    a.changed()
+}
+priv fn follow_move(mut paths: Vec<str>, from: str, to: str) {
+    for p in mut paths { if p == from { p = to.clone() } else if p.starts_with("$from/") { p = "$to${p[from.len()..p.len()]}" } }
+}
+
+fn App.file_act(mut a: App, act: FileAct) needs { Desk } {
+    let root = a.work.path.clone()
+    let one = if a.work.files.chosen.is_empty() { "" } else { a.work.files.chosen[a.work.files.chosen.len() - 1].clone() }
+    a.ui.again = true
+    match act {
+        .Open => { if !one.is_empty() { a.open_file(one) } }
+        .NewFolder => { a.text = "new-folder"; a.show(.NewFolder) }
+        .NewFile => { a.text = "notes.txt"; a.show(.NewFile) }
+        .Rename => { a.text = base_name(one); a.show(.RenameFile) }
+        .Duplicate => {
+            for from in a.work.files.chosen.clone() {
+                if from.is_empty() { continue }
+                let end = ending(from)
+                let stem = if end.is_empty() { from.clone() } else { from[0..from.len() - end.len() - 1].clone() }
+                let to = ""
+                let n = 2u64
+                loop { to = if end.is_empty() { "$stem-$n" } else { "$stem-$n.$end" }; if !Desk.exists(join(root, to)) { break }; n += 1 }
+                if (try copy_tree(join(root, from), join(root, to))) is .Err(e) { a.say(.Error, "${base_name(from)} could not be copied: ${e.why}") } else { a.work.files.reveal(to) }
+            }
+        }
+        .Trash => {
+            let n = a.work.files.chosen.len()
+            let what = if n == 1 { "\"${base_name(one)}\"" } else { "these $n files and folders" }
+            a.ask(Question { what: .TrashFiles, title: "Delete Files", text: if a.web { "Delete $what for good? Browsers have no recycle bin." } else { "Move $what to the recycle bin?" }, yes: "Delete", danger: true })
+        }
+        .CopyPath => { a.to_clipboard(one); a.say(.Message, "Copied: $one") }
+        .ShowInFiles => Desk.show(join(root, one))
+        .Star => {
+            if a.work.files.stars.contains(one) { a.work.files.stars.retain { x => x != one } } else { a.work.files.stars.push(one) }
+            a.work.files.next_look = 0.0
+            a.changed()
+        }
+        .OpenAll => {
+            // Opening one level may show more folders, so it goes on until nothing new turns up.
+            loop {
+                let before = a.work.files.open.len()
+                for r in a.work.files.rows { if r.folder && !a.work.files.open.contains(r.path) { a.work.files.open.push(r.path.clone()) } }
+                a.work.files.look(root)
+                if a.work.files.open.len() == before || before > 2000 { break }
+            }
+            a.changed()
+        }
+        .CloseAll => { a.work.files.open = [""]; a.work.files.next_look = 0.0; a.changed() }
+        .Refresh => { a.work.files.next_look = 0.0; a.pictures.clear() }
+    }
+}
+
+/// Opens a file with the part of the editor that is made for it.
+fn App.open_file(mut a: App, path: str) {
+    a.work.files.reveal(path)
+    a.to_front(.Inspector)
+    match file_icon(path) {
+        "scene" => a.say(.Message, "Scenes cannot be opened yet. ${later(2)}")
+        "script" | "file-text" | "shader" => a.say(.Message, "The script editor is not built yet: it comes in stage 3 (${stage_name(3)}).")
+        _ => {}
+    }
+}
+
+fn App.trash_files(mut a: App) needs { Desk } {
+    let root = a.work.path.clone()
+    for p in a.work.files.chosen.clone() {
+        if p.is_empty() { continue }
+        // A file inside a folder that went first is gone already.
+        if !Desk.exists(join(root, p)) { continue }
+        if (try Desk.trash(join(root, p))) is .Err(e) { a.say(.Error, "${base_name(p)} could not be deleted: ${e.why}") }
+    }
+    a.work.files.chosen = []
+    a.work.files.next_look = 0.0
+}
+
+/// Finishes the dialogs for new files and other names. Returns why it did not work, or nothing.
+fn App.name_file(mut a: App, name: str) -> str needs { Desk } {
+    let problem = name_problem(name)
+    if !problem.is_empty() { return problem }
+    let root = a.work.path.clone()
+    let old = if a.work.files.chosen.is_empty() { "" } else { a.work.files.chosen[a.work.files.chosen.len() - 1].clone() }
+    let folder = if a.front == .RenameFile { parent(old) } else { a.folder_here() }
+    let path = join(folder, name.trim())
+    if a.front == .RenameFile && path == old { return "" }
+    // Changing only small and capital letters finds the file itself on Windows.
+    let same = a.front == .RenameFile && std.text.lower(path) == std.text.lower(old)
+    if Desk.exists(join(root, path)) && !same { return "There is something with this name already." }
+    let done = try { match a.front { .NewFolder => Desk.make_folder(join(root, path))?, .NewFile => write_text(join(root, path), "")?, _ => Desk.rename(join(root, old), join(root, path))? } }
+    if done is .Err(e) { return e.why.clone() }
+    if a.front == .RenameFile { a.moved_file(old, path) }
+    a.work.files.reveal(path)
+    ""
+}

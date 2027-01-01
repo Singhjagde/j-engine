@@ -1,0 +1,413 @@
+/// The editor as a whole: its settings, what is open, and one frame of its window.
+namespace editor
+
+/// The dialog in front of the window.
+@derive(Copy, Eq, Show) enum Front { Nothing, Create, Rename, EditorSettings, ProjectSettings, About, Licenses, Palette, QuickOpen, SaveLayout, DeleteLayout, NewFolder, NewFile, RenameFile }
+
+/// A question with one dangerous or important answer.
+@derive(Copy, Eq, Show) enum Asked { Nothing, RemoveProject, RemoveMissing, TrashFiles, Tell }
+@derive(std.Default) struct Question { what: Asked = .Nothing, title: str = "", text: str = "", yes: str = "", tick: str = "", ticked: bool = false, danger: bool = false }
+
+struct Toast { kind: LineKind, text: str, until: f64 }
+
+pub struct App {
+    ui: gui.Ui
+    /// The folder with the editor's own files.
+    home: str
+    /// How this window draws, such as `Vulkan`, and on which card.
+    renderer: str = ""
+    card: str = ""
+    system: str = ""
+    /// The editor is a page in a browser, which has no file manager and no recycle bin.
+    web: bool = false
+    settings: Settings
+    acts: Vec<ActInfo>
+    layout: Layout
+    layouts: Vec<NamedLayout> = []
+    projects: Vec<ProjectEntry> = []
+    manager: Manager = Manager {}
+    work: Work = Work {}
+    log: Log = Log {}
+    front: Front = .Nothing
+    /// The front dialog opened in this frame, so its first field takes the keyboard.
+    fresh: bool = false
+    text: str = ""
+    problem: str = ""
+    search: str = ""
+    group: str = ""
+    page: u64 = 0
+    /// The command whose shortcut waits for a key.
+    listening: Option<Act> = .None
+    chooser: Chooser = Chooser {}
+    dock_drag: DockDrag = DockDrag {}
+    /// The docks that came to the front, the last one at the end.
+    fronts: Vec<Dock> = []
+    question: Question = Question {}
+    toasts: Vec<Toast> = []
+    pictures: Map<str, bool> = Map.new()
+    palette_at: u64 = 0
+
+    /// Seconds since the program started.
+    time: f64 = 0.0
+    /// Seconds since 1970 and how far the local clock is ahead of UTC.
+    now: i64 = 0
+    ahead: i64 = 0
+    /// Settings that changed are written once they rest for a moment.
+    save_at: f64 = 0.0
+    /// Files may have changed while another program was in front.
+    look_again: bool = false
+
+    /// What the window should do: its title, close, fill the screen.
+    title: str = "J Engine"
+    quit: bool = false
+    full: bool = false
+    /// The next frame is also drawn into `picture`, which the host then saves.
+    shot: bool = false
+    picture: gfx.Texture = gfx.Texture {}
+    /// Text for the clipboard.
+    copied: Option<str> = .None
+
+    ui_shader: Vec<u8> = []
+    licenses: Licenses
+}
+
+@derive(std.Json) pub struct NamedLayout { name: str, layout: Layout }
+
+/// What the host knows about the computer.
+pub struct Host { home: str, renderer: str, card: str, system: str, shaders: str, web: bool = false }
+
+/// Opens the editor with the list of projects. `shaders` in `host` is the ending of the shader files
+/// that its graphics card reads: `spv` or `wgsl`.
+pub fn App.open(p: pack.Pack, host: Host) -> App needs { Desk } fails { gui.MissingAsset } {
+    let settings = editor_settings()
+    let ui = gui.Ui.new(p, gui.looks()[0].1)?
+    let shader = p.get("shaders/ui.${host.shaders}") ?? []
+    if shader.len() == 0 { fail gui.MissingAsset { name: "shaders/ui.${host.shaders}" } }
+    let grid = p.get("shaders/grid.${host.shaders}") ?? []
+    if grid.len() == 0 { fail gui.MissingAsset { name: "shaders/grid.${host.shaders}" } }
+    let a = App {
+        ui: move ui, home: host.home.clone(), renderer: host.renderer.clone(), card: host.card.clone(), system: host.system.clone(), web: host.web
+        settings: move settings, acts: all_acts(), layout: Layout.start(), ui_shader: shader.to_vec(), licenses: Licenses.read(p)
+    }
+    a.work.view3.shader = grid.to_vec()
+    a.log.add(.Message, "J Engine $VERSION, ${host.renderer} on ${host.card}")
+    let _ = try Desk.make_folder(a.home)
+    a.load_own_files()
+    a.use_settings()
+    let (now, ahead) = Desk.now()
+    a.now = now
+    a.ahead = ahead
+    a.sort_projects()
+    if a.settings.on("projects/reopen_last") && a.projects.len() > 0 {
+        let last = 0u64
+        for i in 0..a.projects.len() { if a.projects[i].opened > a.projects[last].opened { last = i } }
+        if !a.projects[last].missing { let path = a.projects[last].path.clone(); a.open_project(path) }
+    }
+    a
+}
+
+/// Reads the editor's settings, shortcuts, layouts and list of projects.
+priv fn App.load_own_files(mut a: App) needs { Desk } {
+    a.load_own_file("editor_settings.json") { mut a, text => try { for x in a.settings.load(text)? { a.log.add(.Warning, "Editor settings: $x.") } } }
+    a.load_own_file("shortcuts.json") { mut a, text => try { load_shortcuts(mut a.acts, text)? } }
+    a.load_own_file("editor_layout.json") { mut a, text => try { a.layout = Layout.load(text)? } }
+    a.load_own_file("saved_layouts.json") { mut a, text => try { let all = read_json<Vec<NamedLayout>>(text)?; for l in all { l.layout.check()? }; a.layouts = all } }
+    a.load_own_file("projects.json") { mut a, text => try { a.projects = load_projects(text)? } }
+}
+
+/// Reads one of the editor's own files with `take`, when there is one. A file that cannot be used
+/// stays under another name, because the next change writes this one again.
+priv fn App.load_own_file(mut a: App, name: str, take: (mut App, str) -> Result<(), Trouble>) needs { Desk } {
+    let path = join(a.home, name)
+    if !Desk.exists(path) { return }
+    let why = try { take(mut a, read_text(path)?)?; "" } catch { Trouble { why } => why }
+    if why.is_empty() { return }
+    let kept = (try { Desk.write("$path.damaged", Desk.read(path)?)? }) is .Ok(_)
+    a.say(.Warning, "The editor's file $name is damaged, so it is not used: $why.${if kept { " It stays in the settings folder as $name.damaged." } else { "" }}")
+}
+
+/// Puts the settings to work.
+fn App.use_settings(mut a: App) {
+    let looks = gui.looks()
+    let n = a.settings.picked("interface/theme/preset")
+    if n < looks.len() {
+        // A preset fills in the colors, so that people can start their own from it.
+        a.settings.set("interface/theme/base_color", .Color(looks[n].1.base))
+        a.settings.set("interface/theme/accent_color", .Color(looks[n].1.accent))
+        a.settings.set("interface/theme/contrast", .Number(std.f64.round(looks[n].1.contrast.to_f64() * 100.0) / 100.0))
+    }
+    a.ui.theme = gui.Theme.make(gui.Look {
+        base: a.settings.color("interface/theme/base_color"), accent: a.settings.color("interface/theme/accent_color")
+        contrast: a.settings.number("interface/theme/contrast").to_f32(), radius: a.settings.number("interface/theme/corner_radius").to_f32()
+    })
+    a.ui.text_size = a.settings.number("interface/editor/main_font_size").to_f32()
+    a.ui.code_size = a.settings.number("interface/editor/code_font_size").to_f32()
+}
+
+/// Pixels in a point: the screen's, or what the settings say.
+fn App.scale(a: App, screen: f32) -> f32 {
+    match a.settings.picked("interface/editor/display_scale") {
+        1 => 0.75, 2 => 1.0, 3 => 1.25, 4 => 1.5, 5 => 1.75, 6 => 2.0, 7 => 2.5, 8 => 3.0
+        _ => std.f32.clamp(screen, 0.5, 4.0)
+    }
+}
+
+/// Describes and draws one frame. Give it everything that happened since the last one.
+pub fn App.frame(mut a: App, mut g: gfx.Gpu, events: [gui.Event], time: f64, width: u32, height: u32, scale: f32) needs { Desk } {
+    a.time = time
+    a.copied = .None
+    let (now, ahead) = Desk.now()
+    a.now = now
+    a.ahead = ahead
+    for e in events { if e == gui.Event.Focus(true) { a.look_again = true } }
+    let used = 0u64
+    let more = 0u32
+    loop {
+        used += a.ui.begin(events[used..events.len()], time, width, height, a.scale(scale))
+        a.describe(mut g)
+        a.ui.finish(mut g)
+        if a.ui.copied is .Some(s) { a.copied = .Some(s.clone()) }
+        if used < events.len() { continue }
+        if !a.ui.again { break }
+        // Something still moves, so the next frame comes at once.
+        if more == 4 { a.ui.wake = 0.0; break }
+        more += 1
+    }
+    a.work.view3.draw(mut g, a.settings)
+    let outside = a.ui.theme.outside
+    a.ui.paint.show(mut g, a.ui_shader, width, height, outside)
+    if a.picture.id != 0 { g.free_texture(a.picture); a.picture = gfx.Texture {} }
+    if a.shot && width > 0 && height > 0 {
+        a.shot = false
+        a.picture = g.texture(gfx.TextureInfo { width, height, format: g.screen, target: true })
+        a.ui.paint.show(mut g, a.ui_shader, width, height, outside, a.picture)
+    }
+    a.save_soon()
+}
+
+/// Everything in the window.
+priv fn App.describe(mut a: App, mut g: gfx.Gpu) needs { Desk } {
+    a.ui.group(dir: .Column, w: gui.GROW, h: gui.GROW)
+    if a.work.path.is_empty() { a.show_manager() } else { a.show_window(mut g) }
+    a.ui.close()
+    a.show_front()
+    if a.chooser.show(mut a.ui) is .Some(path) { a.folder_chosen(path) }
+    a.show_question()
+    a.go_on_scanning()
+    a.show_toasts()
+    a.take_shortcuts()
+}
+
+/// Opens a dialog whose first field gets the keyboard.
+fn App.show(mut a: App, f: Front) { a.front = f; a.fresh = true; a.problem = ""; a.search = ""; a.page = 0; a.ui.again = true }
+
+/// Tells people something: at the corner of the window, and in the output.
+pub fn App.say(mut a: App, kind: LineKind, text: str) {
+    a.log.add(kind, text)
+    a.toasts.push(Toast { kind, text: text.clone(), until: a.time + if kind == .Message { 4.0 } else { 8.0 } })
+    if a.toasts.len() > 5 { let _ = a.toasts.try_remove(0) }
+    a.ui.again = true
+}
+
+priv fn App.show_toasts(mut a: App) {
+    let now = a.time
+    a.toasts.retain { x => x.until > now }
+    if a.toasts.is_empty() { return }
+    let t = a.ui.theme
+    // They hang at the bottom. A dialog has its buttons there, so then it is the top.
+    let y: f32 = if a.ui.has_dialog() { 0.0 } else { 1.0 }
+    a.ui.group(dir: .Column, gap: 6.0, x: .End, float: .Some(gui.Float { on_x: 1.0, on_y: y, at_x: 1.0, at_y: y, dx: -14.0, dy: (40.0 - 80.0 * y) * a.text_part(), layer: 8000, window: true }))
+    let gone: Option<u64> = .None
+    for i in 0..a.toasts.len() {
+        let (icon, color) = match a.toasts[i].kind { .Message => ("info", t.accent), .Warning => ("warning", t.warning), .Error => ("error", t.bad) }
+        let id = a.ui.key_at("toast", i)
+        a.ui.open(id, max_w: 420.0, pad: gui.sides(12.0, 9.0), gap: 9.0, y: .Middle, solid: true, fill: t.popup, border: gui.fade(color, 0.6), radius: gui.corners(t.radius + 2.0), shadow: 12.0)
+        a.ui.icon(icon, color)
+        let text = a.toasts[i].text.clone()
+        a.ui.text(text, wrap: true, w: gui.GROW)
+        if a.ui.button("", icon: "close", flat: true, small: true) { gone = .Some(i) }
+        a.ui.close()
+        // Reading it takes as long as it takes.
+        if a.ui.touch(id).over { a.toasts[i].until = std.f64.max(a.toasts[i].until, now + 2.0) }
+        a.ui.wake_in(a.toasts[i].until - now + 0.01)
+    }
+    a.ui.close()
+    if gone is .Some(i) { let _ = a.toasts.try_remove(i); a.ui.again = true }
+}
+
+/// Asks before something that is hard to take back.
+fn App.ask(mut a: App, move q: Question) { a.question = move q; a.ui.again = true }
+
+priv fn App.show_question(mut a: App) needs { Desk } {
+    if a.question.what == .Nothing { return }
+    let t = a.ui.theme
+    let title = a.question.title.clone()
+    let gone = a.ui.dialog("question", title, 460.0, .Fit)
+    let text = a.question.text.clone()
+    a.ui.group(w: gui.GROW, gap: 12.0)
+    a.ui.icon(if a.question.danger { "warning" } else { "info" }, if a.question.danger { t.warning } else { t.accent }, 28.0)
+    a.ui.group(dir: .Column, w: gui.GROW, gap: 10.0)
+    a.ui.text(text, wrap: true, w: gui.GROW)
+    if !a.question.tick.is_empty() { let words = a.question.tick.clone(); let _ = a.ui.check(words, mut a.question.ticked) }
+    a.ui.close()
+    a.ui.close()
+    let yes = false
+    a.ui.group(w: gui.GROW, gap: 8.0, x: .End)
+    a.ui.fill()
+    if a.question.what != .Tell { if a.ui.button("Cancel") { gone = true } }
+    let words = a.question.yes.clone()
+    if a.ui.button(words, main: true) { yes = true }
+    a.ui.close()
+    a.ui.end_dialog()
+    if !gone && !yes { return }
+    let q = std.mem.take(mut a.question)
+    a.ui.again = true
+    if yes { a.answer(q.what, q.ticked) }
+}
+
+/// Does what a question asked about.
+priv fn App.answer(mut a: App, what: Asked, ticked: bool) needs { Desk } {
+    match what {
+        .Nothing | .Tell => {}
+        .RemoveProject => a.remove_project(ticked)
+        .RemoveMissing => a.remove_missing()
+        .TrashFiles => a.trash_files()
+    }
+}
+
+priv fn App.folder_chosen(mut a: App, path: str) needs { Desk } {
+    // The window is closed now, so the wish is kept by whoever opened it.
+    match a.manager.choosing {
+        .NewProject => { a.manager.folder = path.clone(); a.manager.own_folder = true }
+        .Import => { a.add_project(path); a.open_project(path) }
+        .Scan => { a.manager.scan = Search.start(path); a.ui.again = true }
+        .Setting => { a.settings.set("projects/default_folder", .Text(path.clone())); a.changed() }
+        .Nothing => {}
+    }
+    a.manager.choosing = .Nothing
+}
+fn App.choose_folder(mut a: App, wanted: Wanted, start: str) needs { Desk } { a.manager.choosing = wanted; a.chooser.open(wanted, start); a.ui.again = true }
+
+/// Notes that settings changed; they are written a moment later.
+fn App.changed(mut a: App) { a.save_at = a.time + 0.6 }
+
+priv fn App.save_soon(mut a: App) needs { Desk } {
+    if a.save_at == 0.0 { return }
+    if a.time >= a.save_at { a.save_all() } else { a.ui.wake_in(a.save_at - a.time) }
+}
+
+/// Writes the open project, and the editor's settings, shortcuts and layouts. One of them still
+/// gets saved when the other cannot.
+pub fn App.save_all(mut a: App) needs { Desk } {
+    a.save_at = 0.0
+    if !a.work.path.is_empty() {
+        let project = try {
+            if a.work.changed { save_project(a.work.path, a.work.project)?; a.work.changed = false }
+            save_state(a.work.path, a.work.state())?
+        }
+        if project is .Err(e) { a.say(.Error, "The project could not be saved: ${e.why}") }
+    }
+    let own = try {
+        write_text(join(a.home, "editor_settings.json"), a.settings.save([]))?
+        write_text(join(a.home, "shortcuts.json"), save_shortcuts(a.acts))?
+        write_text(join(a.home, "editor_layout.json"), a.layout.save())?
+        write_text(join(a.home, "saved_layouts.json"), std.json.format_pretty(std.json.encode(a.layouts)) ?? "[]")?
+    }
+    if own is .Err(e) { a.say(.Error, "The editor's settings could not be saved: ${e.why}") }
+}
+
+/// Runs the commands whose shortcuts were pressed and that nothing else used.
+priv fn App.take_shortcuts(mut a: App) needs { Desk } {
+    if a.ui.is_covered() || a.front != .Nothing || a.question.what != .Nothing || a.chooser.wanted != .Nothing { return }
+    let run: Vec<Act> = []
+    for x in a.acts {
+        let .Some(k) = x.now else { continue }
+        // Plain letters belong to the text that is being typed.
+        if a.ui.focus != 0 && !k.ctrl && !k.alt && k.key < 256 { continue }
+        if a.ui.input.take_shortcut(k) { run.push(x.act) }
+    }
+    for x in run { if a.can(x) { a.run(x) } }
+}
+
+/// Why no file manager helps in a browser.
+const IN_BROWSER: str = "Your files are kept inside the browser, where no file manager can show them."
+
+/// Why a command does not work now, or nothing.
+fn App.why_off(a: App, x: ActInfo) -> str {
+    if x.stage > 0 { return later(x.stage) }
+    if !a.web { return "" }
+    match x.act { .Quit => "To quit, close this page. Everything is saved.", .ShowProject | .SettingsFolder => IN_BROWSER, _ => "" }
+}
+
+/// Whether a command works now. If not, people are told why.
+fn App.can(mut a: App, act: Act) -> bool {
+    let i = a.info(act)
+    let why = a.why_off(a.acts[i])
+    if why.is_empty() { return true }
+    let text = if a.acts[i].stage > 0 { a.acts[i].not_yet() } else { why }
+    a.toasts.push(Toast { kind: .Message, text, until: a.time + 4.0 })
+    a.ui.again = true
+    false
+}
+
+/// Does a command.
+fn App.run(mut a: App, act: Act) needs { Desk } {
+    let open = !a.work.path.is_empty()
+    match act {
+        .Quit => a.quit = true
+        .EditorSettings => a.show(.EditorSettings)
+        .ProjectSettings => { if open { a.show(.ProjectSettings) } }
+        .Palette => { a.palette_at = 0; a.show(.Palette) }
+        .QuickOpen => { if open { a.palette_at = 0; a.show(.QuickOpen) } }
+        .About => a.show(.About)
+        .Shot => a.shot = true
+        .FullScreen => a.full = !a.full
+        .SettingsFolder => Desk.show(a.home)
+        .Docs => Desk.open_page("https://github.com/Singhjagde/j-engine#readme")
+        .ReportBug => Desk.open_page("https://github.com/Singhjagde/j-engine/issues")
+        .Suggest => Desk.open_page("https://github.com/Singhjagde/j-engine/issues/new")
+        .CopyInfo => { a.to_clipboard(a.system_info()); a.say(.Message, "The system information is on the clipboard.") }
+        .ShowProject => { if open { Desk.show(a.work.path) } }
+        .Reload => { if open { a.save_all(); let path = a.work.path.clone(); a.open_project(path) } }
+        .ToProjects => { if open { a.close_project() } }
+        .To(v) => { if open { a.work.view = v; a.changed() } }
+        .Wide => { if open { a.work.wide = !a.work.wide } }
+        .FlipDock(d) => { if open { if a.layout.find(d).is_some() { a.layout.hide(d) } else { a.to_front(d) }; a.changed() } }
+        .FlipBottom(b) => { if open { a.layout.bottom = if a.layout.bottom == .Some(b) { .None } else { .Some(b) }; a.changed() } }
+        .DefaultLayout => { a.layout = Layout.start(); a.work.wide = false; a.changed() }
+        .SaveLayout => { a.text = "My layout"; a.show(.SaveLayout) }
+        .DeleteLayout => { if a.layouts.is_empty() { a.say(.Message, "There are no saved layouts yet. Editor, Editor Layout, Save Layout makes one.") } else { a.show(.DeleteLayout) } }
+        .UseLayout(i) => { if i < a.layouts.len() { a.layout = a.layouts[i].layout.clone(); a.changed() } }
+        .DropLayout(i) => { if i < a.layouts.len() { let _ = a.layouts.try_remove(i); a.changed() } }
+        // The rest comes with later stages; their buttons and menu lines are off.
+        _ => {}
+    }
+    a.ui.again = true
+}
+
+fn App.to_clipboard(mut a: App, text: str) { a.ui.copied = .Some(text.clone()) }
+
+/// The facts that help with a bug report.
+fn App.system_info(a: App) -> str {
+    "J Engine $VERSION\nSystem: ${a.system}\nRenderer: ${a.renderer}\nGraphics card: ${a.card}\nWindow: ${a.ui.width.to_i64()} x ${a.ui.height.to_i64()} points at ${gui.number_text(a.ui.scale.to_f64() * 100.0)} %"
+}
+
+fn App.info(a: App, act: Act) -> u64 { a.acts.find_index({ x => x.act == act }) ?? 0 }
+
+/// A line in a menu for a command.
+fn App.item(a: App, act: Act) -> gui.Item<Act> {
+    let x = a.acts.view_of()[a.info(act)]
+    let why = a.why_off(x)
+    gui.Item { text: x.name.clone(), icon: x.icon.clone(), keys: x.now, act: .Some(act), off: !why.is_empty(), tip: why }
+}
+fn line() -> gui.Item<Act> { gui.Item { line: true } }
+
+/// The icon for a picture file, reading it the first time. `other` when it cannot be shown.
+fn App.picture(mut a: App, path: str, other: str) -> str needs { Desk } {
+    let name = "file:$path"
+    if a.pictures.get_cloned_str(path) is .Some(good) { return if good { name } else { other.clone() } }
+    let bytes = Desk.read(path) ?? []
+    let good = bytes.len() > 0 && a.ui.paint.atlas.add_picture(name, bytes)
+    a.pictures.insert(path.clone(), good)
+    if good { name } else { other.clone() }
+}

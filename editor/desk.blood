@@ -1,0 +1,229 @@
+/// What the editor needs from the computer or the browser that it runs on.
+namespace editor
+
+/// Something went wrong with a file or folder; `why` is written for the person at the screen.
+@derive(Eq, Show) pub struct Trouble { why: str }
+
+@derive(Eq, Show) pub struct Entry { name: str, folder: bool }
+
+/// Paths use `/` on every system. `desk_problem` checks that a desk works the way this says.
+pub service Desk {
+    fn read(path: str) -> Vec<u8> fails { Trouble }
+    /// Makes a file or replaces it. Its folder must exist.
+    fn write(path: str, bytes: [u8]) fails { Trouble }
+    fn list(path: str) -> Vec<Entry> fails { Trouble }
+    fn exists(path: str) -> bool
+    /// The size in bytes and when it last changed, in seconds since 1970; zeros when unknown.
+    fn info(path: str) -> (u64, i64)
+    /// Makes a folder and those on the way to it. One that exists stays as it is.
+    fn make_folder(path: str) fails { Trouble }
+    /// Never replaces anything, and never makes a folder.
+    fn rename(from: str, to: str) fails { Trouble }
+    /// Moves a file or folder to the recycle bin where there is one.
+    fn trash(path: str) fails { Trouble }
+    /// Folders where people keep things, with their names: home, documents and drives.
+    fn places() -> Vec<(str, str)>
+    /// Shows a file or folder in the system's file manager.
+    fn show(path: str)
+    fn open_page(url: str)
+    /// Seconds since 1970, and how many seconds the local clock is ahead of UTC.
+    fn now() -> (i64, i64)
+}
+
+pub fn read_text(path: str) -> str needs { Desk } fails { Trouble } {
+    let bytes = Desk.read(path)?
+    bytes.to_str() catch { _ => fail Trouble { why: "$path is not a text file" } }
+}
+
+pub fn write_text(path: str, text: str) needs { Desk } fails { Trouble } { Desk.write(path, std.bytes.of_str(text))? }
+
+/// What JSON text holds, or what is wrong with it and where.
+fn read_json<T: std.Json>(text: str) -> T fails { Trouble } {
+    std.json.decode<T>(text) catch { e => fail json_trouble(e, std.bytes.of_str(text)) }
+}
+fn json_trouble(e: std.json.Bad, text: [u8]) -> Trouble {
+    let at = e.location(text)
+    Trouble { why: if e.found == .End { "its end is missing" } else { "there is a mistake in line ${at.line}, column ${at.column}" } }
+}
+
+/// The last part of a path.
+pub fn base_name(path: str) -> str {
+    let at = path.len()
+    while at > 0 && path.byte(at - 1) != '/' { at -= 1 }
+    path[at..path.len()].clone()
+}
+
+/// The folder that holds a file or folder: `/` at the top, and `C:/` for a drive.
+pub fn folder_of(path: str) -> str {
+    let at = path.len()
+    while at > 0 && path.byte(at - 1) != '/' { at -= 1 }
+    if at == 0 { return "/" }
+    let up = path[0..at - 1].clone()
+    if up.is_empty() { "/" } else if up.len() == 2 && up.byte(1) == ':' { "$up/" } else { up }
+}
+
+/// A path inside a folder. An empty name is the folder itself.
+pub fn join(folder: str, name: str) -> str { if name.is_empty() { folder.clone() } else if folder.ends_with("/") || folder.is_empty() { "$folder$name" } else { "$folder/$name" } }
+
+/// The part of a file name after its last dot, in small letters.
+pub fn ending(name: str) -> str {
+    let at = name.len()
+    while at > 0 && name.byte(at - 1) != '.' && name.byte(at - 1) != '/' { at -= 1 }
+    if at < 2 || name.byte(at - 1) != '.' { return "" }
+    let end = name[at..name.len()].clone()
+    std.text.ascii_lower_str(end)
+}
+
+/// Copies a file, or a folder with everything in it, to a place where nothing is yet. When that
+/// fails halfway, the part that was copied goes away again.
+pub fn copy_tree(from: str, to: str) needs { Desk } fails { Trouble } {
+    if (try copy_part(from, to)) is .Err(e) { let _ = try Desk.trash(to); fail Trouble { why: e.why.clone() } }
+}
+
+priv fn copy_part(from: str, to: str) needs { Desk } fails { Trouble } {
+    let inside = Desk.list(from) catch { _ => { Desk.write(to, Desk.read(from)?)?; return } }
+    Desk.make_folder(to)?
+    for e in inside { copy_part(join(from, e.name), join(to, e.name))? }
+}
+
+/// Turns Windows separators around and drops one at the end.
+pub fn clean_path(path: str) -> str {
+    let p = path.trim().replace("\\", "/")
+    while p.contains("//") { p = p.replace("//", "/") }
+    if p.len() > 1 && p.ends_with("/") && !(p.len() == 3 && p.byte(1) == ':') { p = p[0..p.len() - 1].clone() }
+    if p.len() == 2 && p.byte(1) == ':' { p.push("/") }
+    p
+}
+
+/// Why a name cannot be used for a file or folder on some system, or nothing.
+pub fn name_problem(name: str) -> str {
+    let n = name.trim()
+    if n.is_empty() { return "The name is empty." }
+    if n == "." || n == ".." || n.ends_with(".") { return "A name cannot end with a dot." }
+    for i in 0..n.len() {
+        let b = n.byte(i)
+        if b < 32 || b == '/' || b == '\\' || b == ':' || b == '*' || b == '?' || b == '"' || b == '<' || b == '>' || b == '|' { return "A name cannot hold / \\ : * ? \" < > |" }
+    }
+    let start = std.text.ascii_lower_str(n.split(".")[0])
+    for bad in ["con", "prn", "aux", "nul", "com1", "com2", "com3", "com4", "lpt1", "lpt2", "lpt3"] { if start == bad { return "Windows keeps the name \"$n\" for itself." } }
+    ""
+}
+
+/// Tries out a desk in an empty folder, and says what works in another way than the editor expects.
+/// For tests: every kind of desk must pass.
+pub fn desk_problem(folder: str) -> str needs { Desk } {
+    let deep = join(folder, "a/b")
+    let one = join(deep, "Käse 1.txt")
+    let two = join(deep, "two.txt")
+    try {
+        if (try write_text(one, "x")) is .Ok(_) || Desk.exists(join(folder, "a")) { return "Writing makes missing folders." }
+        Desk.make_folder(deep)?
+        Desk.make_folder(deep)?
+        write_text(one, "1")?
+        write_text(one, "twenty")?
+        if read_text(one)? != "twenty" || Desk.info(one).0 != 6 || !Desk.exists(one) || !Desk.exists(deep) { return "A written file is not what was written." }
+        if (try write_text(deep, "x")) is .Ok(_) || (try Desk.read(deep)) is .Ok(_) { return "A folder passes for a file." }
+        if (try Desk.read(two)) is .Ok(_) || (try Desk.list(two)) is .Ok(_) || (try Desk.list(one)) is .Ok(_) || (try Desk.rename(two, one)) is .Ok(_) || Desk.exists(two) || Desk.info(two).0 != 0 { return "A missing file is there." }
+        if Desk.list(folder)? != [Entry { name: "a", folder: true }] || Desk.list(deep)? != [Entry { name: "Käse 1.txt", folder: false }] { return "A folder lists something else than it holds." }
+        Desk.rename(one, two)?
+        write_text(one, "1")?
+        if (try Desk.rename(one, two)) is .Ok(_) || read_text(two)? != "twenty" { return "Renaming replaces another file." }
+        if (try Desk.rename(two, join(folder, "c/two.txt"))) is .Ok(_) || !Desk.exists(two) || Desk.exists(join(folder, "c")) { return "Renaming makes missing folders." }
+        if (try Desk.rename(join(folder, "a"), join(deep, "a"))) is .Ok(_) || !Desk.exists(two) { return "A folder moves into itself." }
+        Desk.rename(two, join(deep, "TWO.txt"))?
+        if !Desk.list(deep)?.contains(Entry { name: "TWO.txt", folder: false }) { return "A name does not change from small to big letters." }
+        // Some systems keep two files whose names differ only in capital letters, others take them for one.
+        let (small, big) = (join(deep, "three.txt"), join(deep, "THREE.txt"))
+        write_text(small, "small")?
+        write_text(big, "big")?
+        if read_text(small)? == "small" && ((try Desk.rename(small, big)) is .Ok(_) || read_text(big)? != "big") { return "Renaming replaces a file whose name has other capital letters." }
+        Desk.rename(join(folder, "a"), join(folder, "z"))?
+        if Desk.exists(deep) || read_text(join(folder, "z/b/TWO.txt"))? != "twenty" { return "A renamed folder loses what is in it." }
+        // Windows needs special care for paths of more than 260 letters.
+        let far = join(folder, "z")
+        for i in 0u64..6u64 { far = join(far, "a folder with quite a long name, number $i, and more") }
+        Desk.make_folder(far)?
+        write_text(join(far, "end.txt"), "end")?
+        if read_text(join(far, "end.txt"))? != "end" { return "Long paths do not work." }
+        ""
+    } catch { Trouble { why } => why }
+}
+
+/// Files that live only in memory: for tests, and for the browser, whose page keeps a copy.
+pub struct Memory { files: Map<str, Vec<u8>> = Map.new(), folders: Map<str, bool> = Map.new(), times: Map<str, i64> = Map.new() }
+
+pub fn Memory.new() -> Memory { let m = Memory {}; m.folders.insert("/", true); m }
+
+pub fn Memory.read(m: Memory, path: str) -> Vec<u8> fails { Trouble } {
+    let .Some(b) = m.files.get_cloned_str(path) else { fail Trouble { why: "There is no file $path." } }
+    b
+}
+pub fn Memory.exists(m: Memory, path: str) -> bool { m.files.contains_str(path) || m.folders.contains_str(path) }
+pub fn Memory.info(m: Memory, path: str) -> (u64, i64) { ((m.files.get_cloned_str(path) ?? []).len(), m.times.get_cloned_str(path) ?? 0) }
+pub fn Memory.write(mut m: Memory, path: str, bytes: [u8], time: i64) fails { Trouble } {
+    if m.folders.contains_str(path) { fail Trouble { why: "$path is a folder." } }
+    m.must_have(folder_of(path))?
+    m.files.insert(path.clone(), bytes.to_vec())
+    m.times.insert(path.clone(), time)
+}
+priv fn Memory.must_have(m: Memory, folder: str) fails { Trouble } { if !m.folders.contains_str(folder) { fail Trouble { why: "There is no folder $folder." } } }
+
+/// Returns the folders that were not there before.
+pub fn Memory.make_folder(mut m: Memory, path: str) -> Vec<str> fails { Trouble } {
+    let made: Vec<str> = []
+    let at = path.clone()
+    while !m.folders.contains_str(at) {
+        if m.files.contains_str(at) { fail Trouble { why: "$at is a file, not a folder." } }
+        made.push(at.clone())
+        at = folder_of(at)
+    }
+    for f in made { m.folders.insert(f.clone(), true) }
+    made
+}
+pub fn Memory.list(m: Memory, path: str) -> Vec<Entry> fails { Trouble } {
+    m.must_have(path)?
+    let out: Vec<Entry> = []
+    for k in m.folders.keys_view() { if k != "/" && folder_of(k) == path { out.push(Entry { name: base_name(k), folder: true }) } }
+    for k in m.files.keys_view() { if folder_of(k) == path { out.push(Entry { name: base_name(k), folder: false }) } }
+    out
+}
+/// Every path that is `path` or lies inside it.
+pub fn Memory.under(m: Memory, path: str) -> Vec<str> {
+    let start = if path == "/" { "/" } else { "$path/" }
+    let out = [k.clone() for k in m.files.keys_view() if k == path || k.starts_with(start)]
+    for k in m.folders.keys_view() { if k == path || k.starts_with(start) { out.push(k.clone()) } }
+    out
+}
+pub fn Memory.remove(mut m: Memory, path: str) fails { Trouble } {
+    if !m.exists(path) || path == "/" { fail Trouble { why: "There is no file or folder $path." } }
+    for p in m.under(path) { let _ = m.files.shift_remove(p); let _ = m.folders.shift_remove(p); let _ = m.times.shift_remove(p) }
+}
+pub fn Memory.rename(mut m: Memory, from: str, to: str) fails { Trouble } {
+    if !m.exists(from) { fail Trouble { why: "There is no file or folder $from." } }
+    if m.exists(to) { fail Trouble { why: "$to exists already." } }
+    if to.starts_with("$from/") { fail Trouble { why: "$from cannot move into itself." } }
+    m.must_have(folder_of(to))?
+    for p in m.under(from) {
+        let new = "$to${p[from.len()..p.len()]}"
+        if m.files.shift_remove(p) is .Some(b) { m.files.insert(new.clone(), b) }
+        if m.folders.shift_remove(p) is .Some(b) { m.folders.insert(new.clone(), b) }
+        if m.times.shift_remove(p) is .Some(t) { m.times.insert(new, t) }
+    }
+}
+
+/// A desk whose files are gone when the program ends.
+pub layer Desk.InMemory(): Desk {
+    let m: std.sync.Shared<std.sync.Mutex<Memory>> = std.sync.Shared.new_mutex<Memory>(Memory.new())
+    fn read(path: str) -> Vec<u8> fails { Trouble } { m.with_mutex({ mut x => x.read(path)? }) }
+    fn write(path: str, bytes: [u8]) fails { Trouble } { m.with_mutex({ mut x => x.write(path, bytes, 1_700_000_000)? }) }
+    fn list(path: str) -> Vec<Entry> fails { Trouble } { m.with_mutex({ mut x => x.list(path)? }) }
+    fn exists(path: str) -> bool { m.with_mutex({ mut x => x.exists(path) }) }
+    fn info(path: str) -> (u64, i64) { m.with_mutex({ mut x => x.info(path) }) }
+    fn make_folder(path: str) fails { Trouble } { let _ = m.with_mutex({ mut x => x.make_folder(path)? }) }
+    fn rename(from: str, to: str) fails { Trouble } { m.with_mutex({ mut x => x.rename(from, to)? }) }
+    fn trash(path: str) fails { Trouble } { m.with_mutex({ mut x => x.remove(path)? }) }
+    fn places() -> Vec<(str, str)> { [("Home", "/home")] }
+    fn show(path: str) {}
+    fn open_page(url: str) {}
+    fn now() -> (i64, i64) { (1_700_000_000, 0) }
+}

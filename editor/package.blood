@@ -1,0 +1,15 @@
+/// The editor: project manager, docks, views and settings. It draws itself with `gui` and reaches
+/// files only through the `Desk` service, so it is the same program on computers and in the browser.
+Package {
+    name: "editor"
+    deps: [
+        Dep { name: "gfx", source: .Path { path: "../gfx" }, caps: [] }
+        Dep { name: "gui", source: .Path { path: "../gui" }, caps: [] }
+        Dep { name: "pack", source: .Path { path: "../pack" }, caps: [] }
+        Dep { name: "math", source: .Blood, caps: [] }
+        Dep { name: "image", source: .Blood, caps: [] }
+        Dep { name: "svg", source: .Blood, caps: [] }
+        Dep { name: "fuzzy", source: .Blood, caps: [] }
+    ]
+    test_caps: [.Fs, .Stdio]
+}

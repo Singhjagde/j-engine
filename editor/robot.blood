@@ -1,0 +1,169 @@
+/// Uses the editor the way a person does, from written steps: for tests, for pictures, and for
+/// programs without a mouse. Steps find things by the words on the screen.
+namespace editor
+
+/// The steps that `Robot` knows, for help texts.
+pub const STEPS: str = r#"click PLACE        press the left button there (also: double, right, middle)
+move PLACE         move the mouse there
+drag PLACE to PLACE
+scroll NUMBER      turn the wheel at the mouse; negative is down
+type TEXT          type into the field that has the keyboard
+key KEYS           press keys, such as Enter, F or Ctrl+Shift+P
+hold KEYS SECONDS  keep a key down
+wait SECONDS
+see WORDS          wait until the words are on the screen
+gone WORDS         wait until the words are no longer on the screen
+size WIDTH HEIGHT  make the window this big, in points
+shot FILE          save a picture of the window as a .png file
+PLACE is words on the screen in quotes, such as "New Project" (add 2 for the second from the front),
+a button's hint, or two numbers: points from the left and from the top.
+A step waits up to 5 seconds for its words to show with nothing in front of them, then the work stops
+with an error."#
+
+/// How long a step waits for its words, in seconds.
+priv const PATIENCE: f64 = 5.0
+
+/// What a step looks for is not on the screen, or not yet.
+priv struct Missing { why: str }
+
+pub struct Robot {
+    priv steps: Vec<str>
+    priv at: u64 = 0
+    /// What goes into the next frames, one list for each.
+    priv next: Vec<Vec<gui.Event>> = []
+    priv until: f64 = 0.0
+    /// When to stop waiting for what the step looks for; 0 when it does not wait.
+    priv give_up: f64 = 0.0
+    priv x: f32 = 0.0
+    priv y: f32 = 0.0
+    /// Where to save the picture that `App.picture` holds after this frame.
+    picture_file: str = ""
+    /// The size the window should get, in points.
+    size: Option<(f32, f32)> = .None
+    /// Why the robot stopped early.
+    trouble: str = ""
+}
+
+/// Reads steps, one on each line. Lines that start with `#` are remarks.
+pub fn Robot.new(text: str) -> Robot { Robot { steps: [l.trim().clone() for l in text.lines() if !l.trim().is_empty() && !l.trim().starts_with("#")] } }
+
+pub fn Robot.is_done(r: Robot, time: f64) -> bool { !r.trouble.is_empty() || r.at >= r.steps.len() && r.next.is_empty() && time >= r.until }
+
+/// What the robot does in the next frame. Call it after each frame, with the same clock.
+pub fn Robot.act(mut r: Robot, mut a: App, time: f64) -> Vec<gui.Event> {
+    r.picture_file = ""
+    r.size = .None
+    if r.next.len() > 0 { return r.next.try_remove(0) ?? [] }
+    if time < r.until || r.is_done(time) || !a.ui.has_looked() { return [] }
+    let step = r.steps[r.at].clone()
+    let why = try { r.start(mut a, step, time)?; "" } catch {
+        Trouble { why } => why
+        Missing { why } => {
+            if r.give_up == 0.0 { r.give_up = time + PATIENCE }
+            if time < r.give_up { return [] }
+            why
+        }
+    }
+    r.at += 1
+    r.give_up = 0.0
+    if !why.is_empty() { r.trouble = "Step ${r.at}, $step: $why" }
+    if r.next.len() > 0 { r.next.try_remove(0) ?? [] } else { [] }
+}
+
+priv fn stop(why: str) -> Trouble { Trouble { why: why.clone() } }
+
+priv fn Robot.start(mut r: Robot, mut a: App, step: str, time: f64) fails { Trouble, Missing } {
+    let (verb, rest) = first_word(step)
+    match verb {
+        "click" => r.press(.Left, r.place(a, rest)?.0, 1)
+        "double" => r.press(.Left, r.place(a, rest)?.0, 2)
+        "right" => r.press(.Right, r.place(a, rest)?.0, 1)
+        "middle" => r.press(.Middle, r.place(a, rest)?.0, 1)
+        "move" => { let (to, _) = r.place(a, rest)?; r.go(to) }
+        "drag" => {
+            let (from, more) = r.place(a, rest)?
+            let (word, there) = first_word(more)
+            if word != "to" { fail stop("write drag PLACE to PLACE") }
+            let (to, _) = r.place(a, there)?
+            r.go(from)
+            r.next.push([.Button { button: .Left, down: true, mods: gui.Mods {} }])
+            // A person's hand passes through the places in between.
+            for i in 1u32..9u32 { let t = i.to_f32() / 8.0; r.go((from.0 + (to.0 - from.0) * t, from.1 + (to.1 - from.1) * t)) }
+            r.next.push([.Button { button: .Left, down: false, mods: gui.Mods {} }])
+        }
+        "scroll" => { let (n, _) = number(rest)?; r.next.push([.Scroll { x: 0.0, y: n.to_f32() }]) }
+        "type" => { let (text, _) = quoted(rest); for c in text.chars() { r.next.push([.Text(c)]) } }
+        "key" => {
+            let .Some(k) = read_shortcut(rest) else { fail stop("there is no key with this name") }
+            let mods = gui.Mods { shift: k.shift, ctrl: k.ctrl, alt: k.alt }
+            r.next.push([.Key { key: k.key, place: k.key, down: true, again: false, mods }])
+            // Plain letters also type themselves.
+            if k.key >= 32 && k.key < 127 && !k.ctrl && !k.alt { r.next[r.next.len() - 1].push(.Text(if k.key >= 'A' && k.key <= 'Z' && !k.shift { k.key + 32 } else { k.key })) }
+            r.next.push([.Key { key: k.key, place: k.key, down: false, again: false, mods }])
+        }
+        "hold" => {
+            let (name, more) = first_word(rest)
+            let .Some(k) = read_shortcut(name) else { fail stop("there is no key with this name") }
+            let (seconds, _) = number(more)?
+            r.next.push([.Key { key: k.key, place: k.key, down: true, again: false, mods: gui.Mods {} }])
+            for _ in 0u64..std.f64.max(seconds * 60.0, 1.0).to_u64() { r.next.push([]) }
+            r.next.push([.Key { key: k.key, place: k.key, down: false, again: false, mods: gui.Mods {} }])
+        }
+        "wait" => { let (seconds, _) = number(rest)?; r.until = time + seconds }
+        "see" => { let (text, _) = quoted(rest); if !a.ui.shows(text) { fail Missing { why: "these words are not on the screen" } } }
+        "gone" => { let (text, _) = quoted(rest); if a.ui.shows(text) { fail Missing { why: "these words are still on the screen" } } }
+        "size" => { let (w, more) = number(rest)?; let (h, _) = number(more)?; r.size = .Some((w.to_f32(), h.to_f32())) }
+        "shot" => { let (file, _) = quoted(rest); r.picture_file = file; a.shot = true }
+        _ => fail stop("there is no such step. The steps are:\n$STEPS")
+    }
+}
+
+/// The first word, and what follows it.
+priv fn first_word(text: str) -> (str, str) {
+    let t = text.trim().clone()
+    let at = 0u64
+    while at < t.len() && t.byte(at) != ' ' { at += 1 }
+    (t[0..at].clone(), t[at..t.len()].trim().clone())
+}
+
+/// Words in quotes, or everything when there are none.
+priv fn quoted(text: str) -> (str, str) {
+    let t = text.trim().clone()
+    if !t.starts_with("\"") { return (t, "") }
+    let at = 1u64
+    while at < t.len() && t.byte(at) != '"' { at += 1 }
+    (t[1..at].clone(), if at + 1 < t.len() { t[at + 1..t.len()].trim().clone() } else { "" })
+}
+
+priv fn number(text: str) -> (f64, str) fails { Trouble } {
+    let (w, rest) = first_word(text)
+    let n = std.num.parse_f64(w) catch { _ => fail stop("\"$w\" is not a number") }
+    (n, rest)
+}
+
+/// A place on the screen in pixels, and what follows it.
+priv fn Robot.place(r: Robot, a: App, text: str) -> ((f32, f32), str) fails { Trouble, Missing } {
+    if text.trim().is_empty() { return ((r.x, r.y), "") }
+    if text.trim().starts_with("\"") {
+        let (name, rest) = quoted(text)
+        let (count, more) = first_word(rest)
+        let n = std.num.parse_f64(count) ?? 0.0
+        let .Some(at) = a.ui.find(name, std.num.max(n.to_u64(), 1)) else {
+            fail Missing { why: if a.ui.find(name, 1, true).is_some() { "something is in front of \"$name\"" } else { "\"$name\" is not on the screen" } }
+        }
+        return (at, if n > 0.0 { more } else { rest })
+    }
+    let (x, more) = number(text)?
+    let (y, rest) = number(more)?
+    ((x.to_f32() * a.ui.scale, y.to_f32() * a.ui.scale), rest)
+}
+
+priv fn Robot.go(mut r: Robot, to: (f32, f32)) { r.x = to.0; r.y = to.1; r.next.push([.Move { x: to.0, y: to.1 }]) }
+
+priv fn Robot.press(mut r: Robot, button: gui.Button, at: (f32, f32), times: u32) {
+    r.go(at)
+    for _ in 0u32..times {
+        r.next.push([.Button { button, down: true, mods: gui.Mods {} }])
+        r.next.push([.Button { button, down: false, mods: gui.Mods {} }])
+    }
+}

@@ -1,0 +1,157 @@
+/// Projects on disk: the file that makes a folder a project, new projects, and the list of known ones.
+namespace editor
+
+/// A folder with this file in it is a project.
+pub const PROJECT_FILE: str = "jengine.json"
+pub const VERSION: str = "0.2.0"
+
+/// One line in the project manager.
+pub struct ProjectEntry {
+    path: str
+    name: str = ""
+    about: str = ""
+    icon: str = ""
+    engine: str = ""
+    /// When it was last opened, in seconds since 1970.
+    opened: i64 = 0
+    star: bool = false
+    /// The folder or its project file is gone.
+    missing: bool = false
+}
+
+@derive(std.Json) priv struct Listed { path: str, opened: i64 = 0, star: bool = false }
+
+/// Reads the list of known projects and looks at each one's project file.
+pub fn load_projects(text: str) -> Vec<ProjectEntry> needs { Desk } fails { Trouble } {
+    let list = read_json<Vec<Listed>>(text)?
+    let out: Vec<ProjectEntry> = []
+    for l in list {
+        let e = look_at_project(l.path)
+        e.opened = l.opened
+        e.star = l.star
+        out.push(move e)
+    }
+    out
+}
+
+pub fn save_projects(home: str, list: Vec<ProjectEntry>) needs { Desk } fails { Trouble } {
+    let out = [Listed { path: e.path.clone(), opened: e.opened, star: e.star } for e in list]
+    write_text(join(home, "projects.json"), std.json.format_pretty(std.json.encode(out)) ?? "[]")?
+}
+
+/// What the list shows about a project folder.
+pub fn look_at_project(path: str) -> ProjectEntry needs { Desk } {
+    let e = ProjectEntry { path: path.clone(), name: base_name(path) }
+    let text = read_text(join(path, PROJECT_FILE)) catch { _ => { e.missing = true; return e } }
+    let s = project_settings()
+    let _ = try s.load(text)
+    e.name = project_name(s, path)
+    e.about = s.text("application/config/description")
+    e.icon = join(path, s.text("application/config/icon"))
+    e.engine = engine_of(text)
+    e
+}
+
+/// What people call the project: its name, or that of its folder while it has none.
+pub fn project_name(s: Settings, path: str) -> str {
+    let name = s.text("application/config/name").trim().clone()
+    if name.is_empty() || name == "New game" { base_name(path) } else { name }
+}
+
+/// The engine version that a project file names.
+priv fn engine_of(text: str) -> str {
+    let bytes = std.bytes.of_str(text)
+    let c = std.json.Cursor.new(bytes)
+    (c.opt_str("engine") ?? .None) ?? ""
+}
+
+@derive(Copy, Eq, Show) pub enum Template { Empty, Game3D, Game2D }
+
+pub struct TemplateCard { template: Template, name: str, icon: str, about: str }
+
+pub fn templates() -> Vec<TemplateCard> {
+    [
+        TemplateCard { template: .Empty, name: "Empty", icon: "file", about: "Only the project file and an icon." }
+        TemplateCard { template: .Game3D, name: "3D game", icon: "node-3d", about: "Folders for scenes, scripts, models, textures and sounds. Opens in the 3D view." }
+        TemplateCard { template: .Game2D, name: "2D game", icon: "node-2d", about: "Folders for scenes, scripts, sprites and sounds. Opens in the 2D view." }
+    ]
+}
+
+/// Why a project cannot be made in this folder, or nothing.
+pub fn new_project_problem(name: str, path: str) -> str needs { Desk } {
+    if name.trim().is_empty() { return "Give the project a name." }
+    let p = clean_path(path)
+    if !(p.starts_with("/") || p.len() > 2 && p.byte(1) == ':') { return "Choose a folder for the project." }
+    if Desk.exists(join(p, PROJECT_FILE)) { return "There is a project in this folder already. Use Import to open it." }
+    let inside = Desk.list(p) ?? []
+    for e in inside { if !e.name.starts_with(".") { return "This folder is not empty. Choose a new or an empty one." } }
+    ""
+}
+
+/// Makes a new project and returns its entry for the list.
+pub fn create_project(name: str, path: str, template: Template) -> ProjectEntry needs { Desk } fails { Trouble } {
+    let problem = new_project_problem(name, path)
+    if !problem.is_empty() { fail Trouble { why: problem } }
+    let p = clean_path(path)
+    Desk.make_folder(p)?
+    let folders: Vec<str> = match template {
+        .Empty => []
+        .Game3D => ["scenes", "scripts", "models", "textures", "sounds"]
+        .Game2D => ["scenes", "scripts", "sprites", "sounds"]
+    }
+    for f in folders { Desk.make_folder(join(p, f))? }
+    write_text(join(p, "icon.svg"), ICON)?
+    write_text(join(p, ".gitignore"), "# Made by the editor on each computer\n.jengine/\n")?
+    write_text(join(p, "AGENTS.md"), "# ${name.trim()}\n\nA game made with J Engine $VERSION.\n\n- `jengine.json` holds the project's settings. Settings that are not in it have their start values.\n- `icon.svg` is the game's icon.\n- `.jengine/` is the editor's own folder: which docks and views are open here. Leave it out of version control.\n")?
+    let s = project_settings()
+    s.set("application/config/name", .Text(name.trim().clone()))
+    save_project(p, s)?
+    let view = if template == .Game2D { View.D2 } else { View.D3 }
+    save_state(p, ProjectState { view })?
+    look_at_project(p)
+}
+
+pub fn save_project(path: str, s: Settings) needs { Desk } fails { Trouble } {
+    write_text(join(path, PROJECT_FILE), s.save([("engine", std.json.encode(VERSION))]))?
+}
+
+/// Which part of the editor the middle shows.
+@derive(Copy, Eq, Show, std.Json) pub enum View { D2, D3, Script, Game, Assets }
+
+/// What the editor remembers about a project on this computer.
+@derive(std.Json) pub struct ProjectState { view: View = .D3, open_folders: Vec<str> = [], stars: Vec<str> = [] }
+
+pub fn save_state(path: str, s: ProjectState) needs { Desk } fails { Trouble } {
+    // A project that somebody deleted meanwhile must not come back as an empty folder.
+    if !Desk.exists(path) { return }
+    Desk.make_folder(join(path, ".jengine"))?
+    write_text(join(path, ".jengine/state.json"), std.json.format_pretty(std.json.encode(s)) ?? "{}")?
+}
+pub fn load_state(path: str) -> ProjectState needs { Desk } {
+    std.json.decode<ProjectState>(read_text(join(path, ".jengine/state.json")) ?? "{}") ?? ProjectState {}
+}
+
+/// A search for projects in a folder and in the folders inside it, a few levels deep. It goes on a
+/// little in every frame, so that the window stays alive.
+@derive(std.Default) pub struct Search { folder: str = "", look: Vec<(str, u64)> = [], at: u64 = 0, found: Vec<str> = [] }
+
+pub fn Search.start(folder: str) -> Search { let f = clean_path(folder); Search { look: [(f.clone(), 0)], folder: f } }
+pub fn Search.is_done(s: Search) -> bool { s.at >= s.look.len() }
+
+/// Looks into some more folders.
+pub fn Search.go_on(mut s: Search, folders: u64) needs { Desk } {
+    for _ in 0..folders {
+        if s.is_done() { return }
+        let (path, depth) = s.look[s.at].clone()
+        s.at += 1
+        let inside = Desk.list(path) ?? []
+        if inside.any({ e => e.name == PROJECT_FILE && !e.folder }) { s.found.push(path); continue }
+        // Whole drives hold hundreds of thousands of folders, so there is an end to it.
+        if depth >= 6 || s.look.len() > 50000 { continue }
+        for e in inside { if e.folder && !e.name.starts_with(".") && e.name != "node_modules" { s.look.push((join(path, e.name), depth + 1)) } }
+    }
+}
+
+/// The icon that new games start with.
+priv const ICON: str = r##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 128 128"><rect x="4" y="4" width="120" height="120" rx="22" fill="#2f5f9e"/><path d="M4 84l34-26 26 20 30-34 30 24v34a22 22 0 0 1-22 22H26A22 22 0 0 1 4 102z" fill="#3f86d6"/><circle cx="42" cy="38" r="13" fill="#ffd166"/></svg>
+"##

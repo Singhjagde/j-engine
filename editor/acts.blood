@@ -1,0 +1,145 @@
+/// Everything that menus, buttons, shortcuts and the command palette can start.
+namespace editor
+
+@derive(Copy, Eq, Show)
+pub enum Act {
+    NewScene, InheritScene, OpenScene, ReopenScene, CloseScene, SaveScene, SaveSceneAs, SaveAll, QuickOpen, Undo, Redo, Revert, Quit
+    ProjectSettings, FindInFiles, Export, ShowProject, Reload, ToProjects
+    ShowShapes, ShowPaths, SyncScenes, SyncScripts
+    EditorSettings, Palette, SaveLayout, DeleteLayout, DefaultLayout, Shot, FullScreen, SettingsFolder
+    SearchHelp, Docs, CopyInfo, ReportBug, Suggest, About
+    To(View), Wide
+    Play, Pause, Stop, PlayScene, PlayOther
+    FlipDock(Dock), FlipBottom(Bottom), UseLayout(u64), DropLayout(u64)
+}
+
+/// One line of the list of commands.
+pub struct ActInfo {
+    act: Act
+    /// The name in shortcut files. It must not change.
+    id: str
+    name: str
+    group: str
+    icon: str = ""
+    /// 0 when it works; otherwise the stage of the plan that brings it.
+    stage: u64 = 0
+    start: Option<gui.Shortcut> = .None
+    now: Option<gui.Shortcut> = .None
+}
+
+/// What each stage of the plan is called.
+pub fn stage_name(stage: u64) -> str {
+    match stage {
+        2 => "building a scene", 3 => "code in Blood", 4 => "3D", 5 => "2D", 6 => "animation, sound and game menus", 7 => "easy mode", 8 => "export and share"
+        _ => "a later stage"
+    }
+}
+pub fn later(stage: u64) -> str { "Not built yet: it comes in stage $stage (${stage_name(stage)})." }
+
+/// The answer to a command that a later stage brings.
+pub fn ActInfo.not_yet(x: ActInfo) -> str { "${x.name.replace("…", "")} is not built yet: it comes in stage ${x.stage} (${stage_name(x.stage)})." }
+
+priv fn key(k: u32) -> Option<gui.Shortcut> { .Some(gui.Shortcut { key: k }) }
+priv fn ctrl(k: u32) -> Option<gui.Shortcut> { .Some(gui.Shortcut { key: k, ctrl: true }) }
+priv fn ctrl_shift(k: u32) -> Option<gui.Shortcut> { .Some(gui.Shortcut { key: k, ctrl: true, shift: true }) }
+priv fn shift(k: u32) -> Option<gui.Shortcut> { .Some(gui.Shortcut { key: k, shift: true }) }
+
+priv fn row(mut out: Vec<ActInfo>, act: Act, id: str, group: str, name: str, icon: str, stage: u64, start: Option<gui.Shortcut>) {
+    out.push(ActInfo { act, id: id.clone(), name: name.clone(), group: group.clone(), icon: icon.clone(), stage, start, now: start })
+}
+
+pub fn all_acts() -> Vec<ActInfo> {
+    let a: Vec<ActInfo> = []
+    row(mut a, .NewScene, "new_scene", "Scene", "New Scene", "plus", 2, ctrl('N'))
+    row(mut a, .InheritScene, "new_inherited_scene", "Scene", "New Inherited Scene…", "", 2, ctrl_shift('N'))
+    row(mut a, .OpenScene, "open_scene", "Scene", "Open Scene…", "folder-open", 2, ctrl('O'))
+    row(mut a, .ReopenScene, "reopen_scene", "Scene", "Reopen Closed Scene", "", 2, ctrl_shift('T'))
+    row(mut a, .CloseScene, "close_scene", "Scene", "Close Scene", "close", 2, ctrl_shift('W'))
+    row(mut a, .SaveScene, "save_scene", "Scene", "Save Scene", "save", 2, ctrl('S'))
+    row(mut a, .SaveSceneAs, "save_scene_as", "Scene", "Save Scene As…", "", 2, ctrl_shift('S'))
+    row(mut a, .SaveAll, "save_all", "Scene", "Save All Scenes", "", 2, .None)
+    row(mut a, .QuickOpen, "quick_open", "Scene", "Quick Open…", "search", 0, .Some(gui.Shortcut { key: 'O', shift: true, alt: true }))
+    row(mut a, .Undo, "undo", "Scene", "Undo", "undo", 2, ctrl('Z'))
+    row(mut a, .Redo, "redo", "Scene", "Redo", "redo", 2, ctrl_shift('Z'))
+    row(mut a, .Revert, "revert_scene", "Scene", "Revert Scene", "", 2, .None)
+    row(mut a, .Quit, "quit", "Scene", "Quit", "quit", 0, ctrl('Q'))
+
+    row(mut a, .ProjectSettings, "project_settings", "Project", "Project Settings…", "settings", 0, .None)
+    row(mut a, .FindInFiles, "find_in_files", "Project", "Find in Files…", "search", 3, ctrl_shift('F'))
+    row(mut a, .Export, "export", "Project", "Export…", "export", 8, .None)
+    row(mut a, .ShowProject, "show_project", "Project", "Show Project in File Manager", "folder-open", 0, .None)
+    row(mut a, .Reload, "reload_project", "Project", "Reload Current Project", "refresh", 0, .None)
+    row(mut a, .ToProjects, "to_projects", "Project", "Quit to Project List", "list", 0, ctrl_shift('Q'))
+
+    row(mut a, .ShowShapes, "show_collision_shapes", "Debug", "Visible Collision Shapes", "", 2, .None)
+    row(mut a, .ShowPaths, "show_paths", "Debug", "Visible Paths", "", 6, .None)
+    row(mut a, .SyncScenes, "sync_scenes", "Debug", "Synchronize Scene Changes", "", 2, .None)
+    row(mut a, .SyncScripts, "sync_scripts", "Debug", "Synchronize Script Changes", "", 3, .None)
+
+    row(mut a, .EditorSettings, "editor_settings", "Editor", "Editor Settings…", "settings", 0, .None)
+    row(mut a, .Palette, "command_palette", "Editor", "Command Palette…", "search", 0, ctrl_shift('P'))
+    row(mut a, .SaveLayout, "save_layout", "Editor", "Save Layout…", "layout", 0, .None)
+    row(mut a, .DeleteLayout, "delete_layout", "Editor", "Delete Layout…", "trash", 0, .None)
+    row(mut a, .DefaultLayout, "default_layout", "Editor", "Default Layout", "layout", 0, .None)
+    row(mut a, .Shot, "take_screenshot", "Editor", "Take Screenshot", "camera", 0, ctrl(gui.F1 + 11))
+    row(mut a, .FullScreen, "full_screen", "Editor", "Toggle Full Screen", "maximize", 0, shift(gui.F1 + 10))
+    row(mut a, .SettingsFolder, "settings_folder", "Editor", "Open Editor Settings Folder", "folder-open", 0, .None)
+
+    row(mut a, .SearchHelp, "search_help", "Help", "Search Help…", "help", 3, key(gui.F1))
+    row(mut a, .Docs, "online_docs", "Help", "Online Documentation", "external", 0, .None)
+    row(mut a, .CopyInfo, "copy_system_info", "Help", "Copy System Info", "copy", 0, .None)
+    row(mut a, .ReportBug, "report_bug", "Help", "Report a Bug", "bug", 0, .None)
+    row(mut a, .Suggest, "suggest", "Help", "Suggest a Feature", "star", 0, .None)
+    row(mut a, .About, "about", "Help", "About J Engine…", "info", 0, .None)
+
+    row(mut a, .To(.D2), "view_2d", "Views", "Switch to 2D", "node-2d", 0, ctrl(gui.F1))
+    row(mut a, .To(.D3), "view_3d", "Views", "Switch to 3D", "node-3d", 0, ctrl(gui.F1 + 1))
+    row(mut a, .To(.Script), "view_script", "Views", "Switch to Script", "script", 0, ctrl(gui.F1 + 2))
+    row(mut a, .To(.Game), "view_game", "Views", "Switch to Game", "game", 0, ctrl(gui.F1 + 3))
+    row(mut a, .To(.Assets), "view_assets", "Views", "Switch to Assets", "assets", 0, ctrl(gui.F1 + 4))
+    row(mut a, .Wide, "wide", "Views", "Hide or Show the Docks", "maximize", 0, ctrl_shift(gui.F1 + 10))
+
+    row(mut a, .Play, "play", "Run", "Run Project", "play", 2, key(gui.F1 + 4))
+    row(mut a, .Pause, "pause", "Run", "Pause Running Project", "pause", 2, key(gui.F1 + 6))
+    row(mut a, .Stop, "stop", "Run", "Stop Running Project", "stop", 2, key(gui.F1 + 7))
+    row(mut a, .PlayScene, "play_scene", "Run", "Run Current Scene", "play-scene", 2, key(gui.F1 + 5))
+    row(mut a, .PlayOther, "play_other", "Run", "Run Specific Scene…", "scene", 2, ctrl_shift(gui.F1 + 4))
+    for d in all_docks() { row(mut a, .FlipDock(d), "dock_${d.title()}", "Docks", "${d.title()} Dock", d.icon(), 0, .None) }
+    for b in all_bottoms() { row(mut a, .FlipBottom(b), "panel_${b.title()}", "Docks", "${b.title()} Panel", b.icon(), 0, .None) }
+    a
+}
+
+/// Reads a shortcut that `Shortcut.text` wrote.
+pub fn read_shortcut(text: str) -> Option<gui.Shortcut> {
+    let s = gui.Shortcut { key: 0 }
+    let rest = text.trim().clone()
+    loop {
+        if rest.starts_with("Ctrl+") { s.ctrl = true; rest = rest[5..rest.len()].clone(); continue }
+        if rest.starts_with("Alt+") { s.alt = true; rest = rest[4..rest.len()].clone(); continue }
+        if rest.starts_with("Shift+") { s.shift = true; rest = rest[6..rest.len()].clone(); continue }
+        break
+    }
+    if rest == "Escape" { rest = "Esc" }
+    // Every key has its own name, so the name is looked up the other way round.
+    for k in 32u32..350u32 { if gui.key_name(k) == rest { s.key = k; return .Some(s) } }
+    .None
+}
+
+/// The shortcuts that differ from the start, as JSON.
+pub fn save_shortcuts(list: Vec<ActInfo>) -> str {
+    let out = "{"
+    let some = false
+    for a in list {
+        if a.now == a.start { continue }
+        if some { out.push(",") }
+        out.push("\n  ${std.json.encode(a.id)}: ${std.json.encode(if a.now is .Some(k) { k.text() } else { "" })}")
+        some = true
+    }
+    out.push("\n}\n")
+    out
+}
+
+pub fn load_shortcuts(mut list: Vec<ActInfo>, text: str) fails { Trouble } {
+    let own = read_json<Map<str, str>>(text)?
+    for a in mut list { if own.get_cloned_str(a.id) is .Some(s) { a.now = read_shortcut(s) } }
+}

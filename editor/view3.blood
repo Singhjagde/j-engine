@@ -1,0 +1,361 @@
+/// The 3D view: a camera that turns around a point, the sky and an endless grid. It is drawn into
+/// its own picture, which the window then shows.
+namespace editor
+
+/// The camera turns around the point (`x`, `y`, `z`) at a distance. Angles are in radians: 0 looks
+/// along -z from the front, and a positive `up` looks down from above.
+@derive(Copy, Eq, Show) pub struct Camera { turn: f32 = 0.7, up: f32 = 0.5, far: f32 = 9.0, x: f32 = 0.0, y: f32 = 0.0, z: f32 = 0.0 }
+
+/// What the mouse is doing with the camera.
+@derive(Copy, Eq, Show) enum Grab { Nothing, Orbit, Pan, Zoom, Fly }
+
+struct View3 {
+    camera: Camera = Camera {}
+    /// Where the camera is going; it glides there.
+    goal: Camera = Camera {}
+    /// Things far away look as large as near ones.
+    flat: bool = false
+    /// Looking along an axis turns the depth off by itself, and turning away brings it back.
+    auto: bool = true
+    auto_flat: bool = false
+    sky: bool = true
+    grab: Grab = .Nothing
+    fly_speed: f32 = 0.0
+    speed_until: f64 = 0.0
+    shader: Vec<u8> = []
+
+    /// What the card holds.
+    width: u32 = 0
+    height: u32 = 0
+    ready: bool = false
+    pipeline: gfx.Pipeline = gfx.Pipeline {}
+    uniforms: gfx.Buffer = gfx.Buffer {}
+    group: gfx.Group = gfx.Group {}
+    smooth: gfx.Texture = gfx.Texture {}
+    depth: gfx.Texture = gfx.Texture {}
+    picture: gfx.Texture = gfx.Texture {}
+    /// What the picture shows now, so that nothing is drawn twice.
+    drawn: Vec<f32> = []
+}
+
+priv const QUARTER: f32 = 1.570_796_3
+/// The camera stops just before it would look straight up or down, except in the views from there.
+priv const STEEP: f32 = 1.553
+
+@derive(Copy, Eq, Show) enum Side { Front, Rear, Left, Right, Top, Bottom }
+
+fn Side.name(s: Side) -> str { match s { .Front => "Front", .Rear => "Rear", .Left => "Left", .Right => "Right", .Top => "Top", .Bottom => "Bottom" } }
+priv fn Side.angles(s: Side) -> (f32, f32) {
+    match s { .Front => (0.0, 0.0), .Rear => (QUARTER * 2.0, 0.0), .Right => (QUARTER, 0.0), .Left => (-QUARTER, 0.0), .Top => (0.0, QUARTER), .Bottom => (0.0, -QUARTER) }
+}
+
+/// The three directions of the camera: to its right, up, and back towards the eye.
+priv fn Camera.axes(c: Camera) -> (math.Vec3, math.Vec3, math.Vec3) {
+    let (s, k) = (std.f32.sin(c.turn), std.f32.cos(c.turn))
+    let (su, ku) = (std.f32.sin(c.up), std.f32.cos(c.up))
+    let right = math.Vec3.new(k, 0.0, -s)
+    let back = math.Vec3.new(s * ku, su, k * ku)
+    (right, back.cross(right), back)
+}
+
+fn Camera.eye(c: Camera) -> math.Vec3 { let (_, _, back) = c.axes(); math.Vec3.new(c.x, c.y, c.z).add(back.scale(c.far)) }
+
+/// Which side the camera looks from, when it looks straight along an axis.
+fn Camera.side(c: Camera) -> Option<Side> {
+    for s in all_sides() {
+        let (turn, up) = s.angles()
+        let away = std.f32.abs(std.f32.sin((c.turn - turn) * 0.5))
+        if std.f32.abs(c.up - up) < 0.001 && away < 0.001 { return .Some(s) }
+    }
+    .None
+}
+fn all_sides() -> Vec<Side> { [.Top, .Bottom, .Left, .Right, .Front, .Rear] }
+
+fn View3.look_from(mut v: View3, s: Side) {
+    let (turn, up) = s.angles()
+    // The shorter way round.
+    let turns = std.f32.round((v.camera.turn - turn) / (QUARTER * 4.0))
+    v.goal.turn = turn + turns * QUARTER * 4.0
+    v.goal.up = up
+    if v.auto && !v.flat { v.flat = true; v.auto_flat = true }
+}
+fn View3.home(mut v: View3) { v.goal = Camera {}; v.leave_axis() }
+
+/// Brings the depth back when only a look along an axis had turned it off.
+priv fn View3.leave_axis(mut v: View3) { if v.auto_flat { v.flat = false; v.auto_flat = false } }
+
+/// Makes the pictures that the view is drawn into fit its size.
+priv fn View3.fit(mut v: View3, mut ui: gui.Ui, mut g: gfx.Gpu, width: u32, height: u32) {
+    if !v.ready {
+        v.ready = true
+        let layout = g.layout([gfx.Slot { kind: .Uniform, vertex: true }])
+        v.uniforms = g.buffer(.Uniform, 160)
+        v.group = g.group(layout, [.Buffer { buffer: v.uniforms, at: 0, size: 160 }])
+        v.pipeline = g.pipeline(gfx.PipelineInfo { shader: g.shader(v.shader), layouts: [layout], depth: .Depth32, depth_write: false, depth_test: .Always, samples: 4 })
+    }
+    if width == v.width && height == v.height || width == 0 || height == 0 { return }
+    ui.paint.forget(mut g, v.picture)
+    for t in [v.smooth, v.depth, v.picture] { g.free_texture(t) }
+    let info = gfx.TextureInfo { width, height, target: true, samples: 4 }
+    v.smooth = g.texture(info)
+    v.depth = g.texture(gfx.TextureInfo { format: .Depth32, ..info })
+    v.picture = g.texture(gfx.TextureInfo { samples: 1, ..info })
+    v.width = width
+    v.height = height
+    v.drawn = []
+}
+
+/// Draws the picture again when something in it changed.
+fn View3.draw(mut v: View3, mut g: gfx.Gpu, s: Settings) {
+    if v.picture.id == 0 { return }
+    let all: Vec<f32> = []
+    let (right, up, back) = v.camera.axes()
+    // Half the height of what the view shows: one meter ahead, or anywhere when it has no perspective.
+    let half = std.f32.tan(s.number("editors/3d/field_of_view").to_f32() * QUARTER / 180.0) * if v.flat { v.camera.far } else { 1.0 }
+    for p in [v.camera.eye(), right.scale(half * v.width.to_f32() / v.height.to_f32()), up.scale(half), back.scale(-1.0)] { for n in [p.x, p.y, p.z, 0.0f32] { all.push(n) } }
+    let plain = s.color("editors/3d/ground_color")
+    let colors = [s.color("editors/3d/sky_top_color"), s.color("editors/3d/sky_horizon_color"), gui.mix(plain, s.color("editors/3d/sky_horizon_color"), 0.25), plain]
+    for c in colors { let x = if v.sky { c } else { plain }; for n in [x.r, x.g, x.b, 1.0f32] { all.push(n) } }
+    // Squares grow tenfold as the camera moves away, and fade over on the way.
+    let size = std.f32.log10(std.f32.max(v.camera.far, 0.001) / 9.0)
+    let whole = std.f32.floor(size)
+    let grid = s.on("editors/3d/show_grid")
+    for n in [s.number("editors/3d/grid_opacity").to_f32(), std.f32.pow(10.0, whole), if v.flat { 1.0f32 } else { 0.0 }, if grid { 1.0f32 } else { 0.0 }] { all.push(n) }
+    let side: Option<Side> = if v.flat { v.camera.side() } else { .None }
+    let normal: [f32; 3] = match side { .Some(.Left) | .Some(.Right) => [1.0, 0.0, 0.0], .Some(.Front) | .Some(.Rear) => [0.0, 0.0, 1.0], _ => [0.0, 1.0, 0.0] }
+    for n in normal { all.push(n) }
+    all.push(size - whole)
+    if all == v.drawn { return }
+    let at = g.start()
+    for n in all { g.bytes.push_u32_le(n.to_bits()) }
+    g.write_since(v.uniforms, 0, at)
+    v.drawn = all
+    g.begin(gfx.Pass {
+        color: .Some(gfx.Target { texture: v.smooth, clear: .Some(plain), resolve: .Some(v.picture) })
+        depth: .Some(gfx.DepthTarget { texture: v.depth, clear: .Some(1.0) })
+    })
+    g.use_pipeline(v.pipeline)
+    g.use_group(0, v.group)
+    g.draw(3, 1, 0, 0)
+    g.end()
+}
+
+/// Lines of the menu at the corner of the view.
+@derive(Copy, Eq, Show) enum See { From(Side), Lens(bool), Auto, Grid, Sky, Home }
+
+/// The view in the middle of the window.
+fn View3.show(mut v: View3, mut ui: gui.Ui, mut g: gfx.Gpu, mut s: Settings) {
+    let id = ui.key("view3")
+    let r = ui.rect(id)
+    let k = ui.scale
+    v.fit(mut ui, mut g, std.f32.round(r.w * k).to_u32(), std.f32.round(r.h * k).to_u32())
+    ui.open(id, dir: .Stack, w: gui.GROW, h: gui.GROW, solid: true, clip: true)
+    if v.picture.id != 0 { ui.draw_picture(gui.Rect { w: r.w, h: r.h }, v.picture) }
+    v.steer(mut ui, id, s)
+    v.glide(mut ui)
+    v.gizmo(mut ui)
+    v.corner_menu(mut ui, mut s)
+    if v.speed_until > ui.input.time {
+        ui.draw_text("${gui.number_text(v.speed(s).to_f64())} m/s", r.w * 0.5, r.h - 24.0, 0.5, ui.text_size * 1.2, gui.WHITE, .Strong)
+        ui.wake_in(v.speed_until - ui.input.time)
+    }
+    if s.on("interface/editor/show_frame_rate") {
+        ui.draw_text("${gui.number_text(std.f64.round(ui.step * 10000.0) / 10.0)} ms", r.w - 12.0, r.h - 16.0, 1.0, ui.text_size, gui.fade(gui.WHITE, 0.8))
+    }
+    ui.close()
+}
+
+priv fn View3.speed(v: View3, s: Settings) -> f32 { if v.fly_speed > 0.0 { v.fly_speed } else { s.number("editors/3d/fly_speed").to_f32() } }
+
+/// Middle button turns, with Shift it moves and with Ctrl it zooms; Alt with the left button turns
+/// too, for touchpads. The right button flies.
+priv fn View3.steer(mut v: View3, mut ui: gui.Ui, id: u64, s: Settings) {
+    let m = ui.touch(id)
+    let i = ui.input
+    let mods = i.mods
+    if v.grab == .Nothing {
+        if m.middle || m.pressed && mods.alt { v.grab = if mods.shift { .Pan } else if mods.ctrl { .Zoom } else { .Orbit } }
+        if m.right { v.grab = .Fly }
+    } else {
+        let still = if v.grab == .Fly { i.down[1] } else { i.down[2] || i.down[0] }
+        if !still { v.grab = .Nothing }
+    }
+    let (dx, dy) = (i.dx / ui.scale, i.dy / ui.scale)
+    let height = std.f32.max(ui.rect(id).h, 1.0)
+    match v.grab {
+        .Orbit => {
+            v.turn_by(dx * 0.008 * s.number("editors/3d/orbit_speed").to_f32(), dy * 0.008 * s.number("editors/3d/orbit_speed").to_f32())
+            v.camera.turn = v.goal.turn
+            v.camera.up = v.goal.up
+        }
+        .Pan => {
+            let (right, up, _) = v.camera.axes()
+            let per_point = v.camera.far * 2.0 * std.f32.tan(s.number("editors/3d/field_of_view").to_f32() * QUARTER / 180.0) / height
+            let d = right.scale(-dx * per_point).add(up.scale(dy * per_point))
+            v.move_by(d)
+        }
+        .Zoom => { v.goal.far = std.f32.clamp(v.goal.far * std.f32.pow(1.01, dy), 0.02, 20000.0) }
+        .Fly => {
+            ui.cursor = .Hidden
+            // The eye stays where it is and the point in front of it moves.
+            let eye = v.camera.eye()
+            v.turn_by(i.turn_x * 0.0035, i.turn_y * 0.0035)
+            v.camera = v.goal
+            let (right, up, back) = v.camera.axes()
+            let way = math.Vec3.new(0.0, 0.0, 0.0)
+            if i.is_held('W') { way = way.sub(back) }
+            if i.is_held('S') { way = way.add(back) }
+            if i.is_held('D') { way = way.add(right) }
+            if i.is_held('A') { way = way.sub(right) }
+            if i.is_held('E') { way = way.add(up) }
+            if i.is_held('Q') { way = way.sub(up) }
+            let speed = v.speed(s) * if mods.shift { 3.0 } else if mods.alt { 0.33 } else { 1.0 }
+            let to = eye.add(way.normalize_or_zero().scale(speed * ui.step.to_f32())).sub(back.scale(v.camera.far))
+            v.goal.x = to.x
+            v.goal.y = to.y
+            v.goal.z = to.z
+            v.camera = v.goal
+            if i.scroll_y != 0.0 { v.fly_speed = std.f32.clamp(v.speed(s) * std.f32.pow(1.15, i.scroll_y), 0.05, 1000.0); v.speed_until = i.time + 1.2 }
+            if way.length() > 0.0 { ui.wake_in(0.0) }
+            // Letters steer here, so nothing else may see them.
+            ui.input.keys.retain { x => x.key >= 256 }
+            return
+        }
+        .Nothing => {}
+    }
+    if m.over && i.scroll_y != 0.0 {
+        let way = std.f32.pow(0.88, i.scroll_y * s.number("editors/3d/zoom_speed").to_f32())
+        v.goal.far = std.f32.clamp(v.goal.far * way, 0.02, 20000.0)
+    }
+    if !m.over || ui.focus != 0 { return }
+    ui.take_keys(id)
+    let pad = gui.NUMPAD_0
+    for (key, side, other) in [(pad + 1, Side.Front, Side.Rear), (pad + 3, Side.Right, Side.Left), (pad + 7, Side.Top, Side.Bottom)] {
+        if ui.input.take_shortcut(gui.Shortcut { key }) { v.look_from(side) }
+        if ui.input.take_shortcut(gui.Shortcut { key, alt: true }) { v.look_from(other) }
+    }
+    if ui.input.take_shortcut(gui.Shortcut { key: pad + 5 }) { v.flat = !v.flat; v.auto_flat = false }
+    if ui.input.take_shortcut(gui.Shortcut { key: 'F' }) { v.home() }
+}
+
+priv fn View3.turn_by(mut v: View3, x: f32, y: f32) {
+    if x != 0.0 || y != 0.0 { v.leave_axis() }
+    v.goal.turn -= x
+    v.goal.up = std.f32.clamp(v.goal.up + y, -STEEP, STEEP)
+}
+priv fn View3.move_by(mut v: View3, d: math.Vec3) {
+    v.goal.x += d.x
+    v.goal.y += d.y
+    v.goal.z += d.z
+    v.camera.x += d.x
+    v.camera.y += d.y
+    v.camera.z += d.z
+}
+
+/// Moves the camera a part of the way to where it is going.
+priv fn View3.glide(mut v: View3, mut ui: gui.Ui) {
+    if v.camera == v.goal { return }
+    let part = (1.0 - std.f64.exp(-ui.step * 16.0)).to_f32()
+    let (a, b) = (v.camera, v.goal)
+    let to = Camera {
+        turn: a.turn + (b.turn - a.turn) * part, up: a.up + (b.up - a.up) * part, far: a.far * std.f32.pow(b.far / a.far, part)
+        x: a.x + (b.x - a.x) * part, y: a.y + (b.y - a.y) * part, z: a.z + (b.z - a.z) * part
+    }
+    let left = std.f32.abs(b.turn - to.turn) + std.f32.abs(b.up - to.up) + std.f32.abs(b.far / to.far - 1.0) + (std.f32.abs(b.x - to.x) + std.f32.abs(b.y - to.y) + std.f32.abs(b.z - to.z)) / to.far
+    v.camera = if left < 0.0004 { b } else { to }
+    ui.wake_in(0.0)
+}
+
+@derive(Copy) priv struct Ball { x: f32, y: f32, deep: f32, side: Side, color: gfx.Color, main: bool, letter: u32 }
+
+/// The three axes at the corner: drag them to turn the view, click one to look along it.
+priv fn View3.gizmo(mut v: View3, mut ui: gui.Ui) {
+    let t = ui.theme
+    let size = 92.0f32
+    let mid = size * 0.5
+    let id = ui.key("gizmo")
+    let m = ui.touch(id)
+    ui.open(id, w: .Px(size), h: .Px(size), solid: true, radius: gui.corners(mid), fill: if m.over || m.held { gui.fade(gui.WHITE, 0.12) } else { gui.CLEAR }, float: .Some(gui.Float { on_x: 1.0, at_x: 1.0, dx: -8.0, dy: 8.0, keep_inside: false }))
+    if m.held && ui.dragged {
+        v.turn_by(m.dx * 0.015, m.dy * 0.015)
+        v.camera.turn = v.goal.turn
+        v.camera.up = v.goal.up
+    }
+    let (right, up, back) = v.camera.axes()
+    let balls: Vec<Ball> = []
+    let reach = mid - 11.0
+    for (axis, color, letter, plus, minus) in [
+        (math.Vec3.new(1.0, 0.0, 0.0), t.axis_x, 88u32, Side.Right, Side.Left)
+        (math.Vec3.new(0.0, 1.0, 0.0), t.axis_y, 89u32, Side.Top, Side.Bottom)
+        (math.Vec3.new(0.0, 0.0, 1.0), t.axis_z, 90u32, Side.Front, Side.Rear)
+    ] {
+        let (x, y, z) = (axis.dot(right) * reach, -axis.dot(up) * reach, axis.dot(back))
+        balls.push(Ball { x: mid + x, y: mid + y, deep: z, side: plus, color, main: true, letter })
+        balls.push(Ball { x: mid - x, y: mid - y, deep: -z, side: minus, color, main: false, letter })
+    }
+    // Far ones first, so that near ones cover them.
+    balls.sort_by_key({ b => (b.deep * 100000.0).to_i64() })
+    let (mx, my) = ui.mouse()
+    let place = ui.rect(id)
+    let near: Option<Side> = .None
+    for b in balls { if (mx - place.x - b.x) * (mx - place.x - b.x) + (my - place.y - b.y) * (my - place.y - b.y) < 100.0 { near = .Some(b.side) } }
+    for b in balls {
+        let lit = m.over && near == .Some(b.side)
+        let color = gui.mix(b.color, gui.BLACK, std.f32.clamp(0.28 - b.deep * 0.28, 0.0, 0.5))
+        if b.main {
+            ui.draw_line(mid, mid, b.x, b.y, 2.0, color)
+            ui.draw_box(gui.Rect { x: b.x - 9.0, y: b.y - 9.0, w: 18.0, h: 18.0 }, if lit { gui.WHITE } else { color }, radius: 9.0)
+            let name = ""
+            std.text.push_scalar(mut name, b.letter)
+            ui.draw_text(name, b.x, b.y, 0.5, 11.0, gui.fade(gui.BLACK, 0.85), .Strong)
+        } else {
+            ui.draw_box(gui.Rect { x: b.x - 7.0, y: b.y - 7.0, w: 14.0, h: 14.0 }, if lit { gui.WHITE } else { gui.fade(color, 0.35) }, radius: 7.0, border: color, width: 1.5)
+        }
+    }
+    ui.close()
+    if near is .Some(side) { if m.clicked && !ui.dragged { v.look_from(side) } }
+}
+
+/// The button that says how the view looks, and its menu.
+priv fn View3.corner_menu(mut v: View3, mut ui: gui.Ui, mut s: Settings) {
+    let t = ui.theme
+    let lens = if v.auto_flat { "Orthogonal [auto]" } else if v.flat { "Orthogonal" } else { "Perspective" }
+    let name = if v.goal.side() is .Some(side) { "${side.name()} $lens" } else { lens.clone() }
+    let id = ui.key("corner")
+    let menu = ui.key("corner menu")
+    let m = ui.touch(id)
+    let r = ui.rect(id)
+    ui.open(id, pad: gui.sides(9.0, 4.0), gap: 6.0, y: .Middle, solid: true, radius: gui.corners(t.radius + 1.0), fill: gui.fade(gui.BLACK, if m.over || ui.popup_shows(menu) { 0.55 } else { 0.35 }), float: .Some(gui.Float { dx: 9.0, dy: 9.0, keep_inside: false }))
+    ui.icon("more", gui.WHITE, 14.0)
+    ui.text(name, color: .Some(gui.WHITE))
+    ui.close()
+    if m.pressed { ui.show_popup(menu, r.x, r.bottom() + 3.0) }
+    let items: Vec<gui.Item<See>> = []
+    let pad = gui.NUMPAD_0
+    for x in all_sides() {
+        let key: u32 = match x { .Top | .Bottom => 7, .Left | .Right => 3, .Front | .Rear => 1 }
+        let other = x == .Bottom || x == .Left || x == .Rear
+        items.push(gui.Item { text: "${x.name()} View", act: .Some(.From(x)), keys: .Some(gui.Shortcut { key: pad + key, alt: other }) })
+    }
+    items.push(gui.Item { line: true })
+    items.push(gui.Item { text: "Perspective", act: .Some(.Lens(false)), on: .Some(!v.flat), keys: .Some(gui.Shortcut { key: pad + 5 }) })
+    items.push(gui.Item { text: "Orthogonal", act: .Some(.Lens(true)), on: .Some(v.flat), keys: .Some(gui.Shortcut { key: pad + 5 }) })
+    items.push(gui.Item { text: "Auto Orthogonal", act: .Some(.Auto), on: .Some(v.auto), tip: "Views along an axis have no depth, until you turn away." })
+    items.push(gui.Item { line: true })
+    items.push(gui.Item { text: "Grid", act: .Some(.Grid), on: .Some(s.on("editors/3d/show_grid")) })
+    items.push(gui.Item { text: "Sky", act: .Some(.Sky), on: .Some(v.sky) })
+    items.push(gui.Item { line: true })
+    items.push(gui.Item { text: "Focus Origin", act: .Some(.Home), keys: .Some(gui.Shortcut { key: 'F' }) })
+    if ui.menu(menu, move items) is .Some(x) { v.choose(x, mut s) }
+}
+
+fn View3.choose(mut v: View3, x: See, mut s: Settings) {
+    match x {
+        .From(side) => v.look_from(side)
+        .Lens(flat) => { v.flat = flat; v.auto_flat = false }
+        .Auto => { v.auto = !v.auto; if !v.auto { v.auto_flat = false } }
+        .Grid => s.set("editors/3d/show_grid", .On(!s.on("editors/3d/show_grid")))
+        .Sky => v.sky = !v.sky
+        .Home => v.home()
+    }
+}

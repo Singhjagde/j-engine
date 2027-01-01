@@ -1,0 +1,80 @@
+/// The license texts of everything that J Engine contains.
+namespace editor
+
+@derive(std.Default)
+struct Licenses {
+    names: Vec<str>
+    texts: Vec<str>
+    chosen: u64
+    /// The chosen text in lines of at most `letters` letters.
+    lines: Vec<str>
+    letters: u64
+}
+
+fn Licenses.read(p: pack.Pack) -> Licenses {
+    let l = Licenses { names: [], texts: [], chosen: 0, lines: [], letters: 0 }
+    for file in p.names("licenses/") {
+        let name = base_name(file).replace(".txt", "")
+        let text = std.text.from_utf8_lossy(p.get(file) ?? [])
+        // Our own comes first.
+        let at = if name == "J Engine" { 0 } else { l.names.len() }
+        l.names.insert(at, name) catch { _ => continue }
+        l.texts.insert(at, text) catch { _ => continue }
+    }
+    l
+}
+
+/// Cuts a text into lines of at most `most` letters, between two words where it can.
+fn cut_lines(text: str, most: u64) -> Vec<str> {
+    let out: Vec<str> = []
+    for line in text.lines() {
+        let now = ""
+        let count = 0u64
+        for word in line.split(" ") {
+            let long = std.text.char_count(word)
+            if count > 0 && count + 1 + long > most { out.push(std.mem.take(mut now)); count = 0 } else if count > 0 { now.push(" "); count += 1 }
+            now.push(word)
+            count += long
+        }
+        out.push(now)
+    }
+    out
+}
+
+fn App.show_licenses(mut a: App) {
+    let t = a.ui.theme
+    let gone = a.ui.dialog("licenses", "Licenses", 900.0, .Px(640.0))
+    a.ui.group(w: gui.GROW, h: gui.GROW, gap: 8.0)
+    a.ui.group(dir: .Column, w: .Px(140.0 * a.text_part()), h: gui.GROW, pad: gui.edges(4.0), fill: t.inner, radius: gui.corners(t.radius), clip: true)
+    for i in 0..a.licenses.names.len() {
+        let id = a.ui.key_at("license", i)
+        let name = a.licenses.names[i].clone()
+        if a.ui.row(id, name, chosen: a.licenses.chosen == i).picked {
+            a.licenses.chosen = i
+            a.licenses.letters = 0
+            let list = a.ui.key("text")
+            a.ui.set_scroll(list, 0.0, 0.0)
+        }
+        a.ui.close()
+    }
+    a.ui.close()
+    let size = a.ui.text_size * 0.86
+    let wide = a.ui.rect(a.ui.key("text")).w - 26.0
+    let letters = std.f32.floor(std.f32.max(wide, 100.0) / a.ui.measure("0", .Code, size)).to_u64()
+    if letters != a.licenses.letters && a.licenses.chosen < a.licenses.texts.len() {
+        a.licenses.lines = cut_lines(a.licenses.texts[a.licenses.chosen], letters)
+        a.licenses.letters = letters
+        a.ui.again = true
+    }
+    let (list, first, last) = a.ui.rows("text", gui.Style { fill: t.inner, pad: gui.edges(8.0), radius: gui.corners(t.radius) }, a.licenses.lines.len(), size * 1.45)
+    for i in first..last {
+        a.ui.group(h: .Px(size * 1.45), y: .Middle)
+        let line = a.licenses.lines[i].clone()
+        a.ui.text(line, font: .Code, size: size)
+        a.ui.close()
+    }
+    a.ui.end_rows(list)
+    a.ui.close()
+    a.ui.end_dialog()
+    if gone { a.leave() }
+}

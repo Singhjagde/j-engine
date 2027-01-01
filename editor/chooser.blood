@@ -1,0 +1,89 @@
+/// A window for choosing a folder on this computer.
+namespace editor
+
+/// What the chosen folder is for.
+@derive(Copy, Eq, Show) enum Wanted { Nothing, NewProject, Import, Scan, Setting }
+
+struct Chooser {
+    wanted: Wanted = .Nothing
+    path: str = ""
+    typed: str = ""
+    chosen: str = ""
+    /// The folders inside, and whether each holds a project.
+    folders: Vec<(str, bool)> = []
+    places: Vec<(str, str)> = []
+    problem: str = ""
+}
+
+fn Chooser.open(mut c: Chooser, wanted: Wanted, path: str) needs { Desk } {
+    c.wanted = wanted
+    c.places = Desk.places()
+    let start = clean_path(path)
+    // The nearest folder that exists.
+    while !Desk.exists(start) && folder_of(start) != start { start = folder_of(start) }
+    c.go(start)
+    if !c.problem.is_empty() && c.places.len() > 0 { let home = c.places[0].1.clone(); c.go(home) }
+}
+
+priv fn Chooser.go(mut c: Chooser, path: str) needs { Desk } {
+    c.path = path.clone()
+    c.typed = path.clone()
+    c.chosen = ""
+    c.problem = ""
+    c.folders = []
+    let inside = Desk.list(path) catch { e => { c.problem = e.why.clone(); return } }
+    for e in inside { if e.folder && !e.name.starts_with(".") && !e.name.starts_with("$") { c.folders.push((e.name.clone(), Desk.exists(join(join(path, e.name), PROJECT_FILE)))) } }
+    c.folders.sort_by_key({ f => sort_key(f.0) })
+}
+
+/// Shows the window while it is open. Returns the folder once it was chosen.
+fn Chooser.show(mut c: Chooser, mut ui: gui.Ui) -> Option<str> needs { Desk } {
+    let t = ui.theme
+    let title = match c.wanted { .Nothing => return .None, .NewProject => "Choose Where the Project Goes", .Import => "Choose a Project's Folder", .Scan => "Choose a Folder to Search", .Setting => "Choose a Folder" }
+    let gone = ui.dialog("chooser", title, 760.0, .Px(540.0))
+    let next: Option<str> = .None
+    let done: Option<str> = .None
+    ui.group(w: gui.GROW, gap: 6.0, y: .Middle)
+    if ui.button("", icon: "up", tip: "Go to the folder above", off: folder_of(c.path) == c.path) { next = .Some(folder_of(c.path)) }
+    let e = ui.field("path", mut c.typed, hint: "Path of the folder")
+    if e.entered { next = .Some(clean_path(c.typed)) }
+    if ui.button("", icon: "refresh", tip: "Read the folder again") { next = .Some(c.path.clone()) }
+    ui.close()
+
+    ui.group(w: gui.GROW, h: gui.GROW, gap: 8.0)
+    ui.group(w: .Px(170.0 * ui.text_size / 14.0), h: gui.GROW)
+    let places = ui.area("places", gui.Style { fill: t.inner, pad: gui.edges(4.0), radius: gui.corners(t.radius) })
+    for p in c.places {
+        let id = ui.key(p.1)
+        if ui.row(id, p.0, icon: if p.0.contains(":") { "package" } else { "folder" }, chosen: p.1 == c.path).picked { next = .Some(p.1.clone()) }
+        ui.close()
+    }
+    ui.end_area(places)
+    ui.close()
+    let row = ui.row_height()
+    let (list, first, last) = ui.rows("folders", gui.Style { fill: t.inner, pad: gui.edges(4.0), radius: gui.corners(t.radius) }, c.folders.len(), row)
+    for i in first..last {
+        let name = c.folders[i].0.clone()
+        let project = c.folders[i].1
+        let e = ui.row(ui.key(name), name, icon: if project { "logo" } else { "folder" }, color: if project { gui.WHITE } else { t.accent }, chosen: name == c.chosen)
+        if e.picked { c.chosen = name.clone() }
+        if e.double { next = .Some(join(c.path, name)) }
+        ui.close()
+    }
+    ui.end_rows(list)
+    ui.close()
+
+    ui.group(w: gui.GROW, gap: 8.0, y: .Middle)
+    let to = if c.chosen.is_empty() { c.path.clone() } else { join(c.path, c.chosen) }
+    let is_project = c.chosen.is_empty() && Desk.exists(join(c.path, PROJECT_FILE)) || c.folders.any({ f => f.0 == c.chosen && f.1 })
+    let ready = c.problem.is_empty() && (c.wanted != .Import || is_project)
+    let note = if !c.problem.is_empty() { c.problem.clone() } else if c.wanted == .Import && !is_project { "Choose a folder that holds a project: it has the file $PROJECT_FILE." } else { to.clone() }
+    ui.text(note, w: gui.GROW, color: .Some(if c.problem.is_empty() { t.text_dim } else { t.bad }))
+    if ui.button("Cancel") { gone = true }
+    if ui.button(if c.chosen.is_empty() { "Choose Current Folder" } else { "Choose This Folder" }, main: true, off: !ready) { done = .Some(to) }
+    ui.close()
+    ui.end_dialog()
+    if next is .Some(p) { c.go(p); ui.again = true }
+    if gone || done.is_some() { c.wanted = .Nothing; ui.again = true }
+    done
+}

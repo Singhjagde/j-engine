@@ -1,0 +1,266 @@
+/// The window of an open project: menus, docks, views and the panels at the bottom.
+namespace editor
+
+/// The open project and how its window looks.
+struct Work {
+    /// Empty while the list of projects shows.
+    path: str = ""
+    name: str = ""
+    project: Settings = Settings {}
+    changed: bool = false
+    view: View = .D3
+    /// The docks are hidden, so that the view has the whole window.
+    wide: bool = false
+    /// How wide the middle of the window is, in points at the usual text size.
+    middle: f32 = 0.0
+    view3: View3 = View3 {}
+    view2: View2 = View2 {}
+    files: Files = Files {}
+}
+
+fn Work.state(w: Work) -> ProjectState { ProjectState { view: w.view, open_folders: w.files.open.clone(), stars: w.files.stars.clone() } }
+
+/// Opens a project's window.
+pub fn App.open_project(mut a: App, path: str) needs { Desk } {
+    let p = clean_path(path)
+    let text = read_text(join(p, PROJECT_FILE)) catch { e => {
+        a.say(.Error, "The project in $p could not be opened: ${e.why}")
+        for x in mut a.projects { if x.path == p { x.missing = true } }
+        return
+    } }
+    let project = project_settings()
+    match try project.load(text) {
+        .Ok(problems) => { for x in problems { a.log.add(.Warning, "$PROJECT_FILE: $x.") } }
+        .Err(e) => { a.say(.Error, "The file $PROJECT_FILE in $p is damaged: ${e.why}"); return }
+    }
+    let state = load_state(p)
+    a.work.path = p.clone()
+    a.work.name = project_name(project, p)
+    a.work.project = move project
+    a.work.changed = false
+    a.work.view = state.view
+    a.work.wide = false
+    a.work.view3.camera = Camera {}
+    a.work.view3.goal = Camera {}
+    a.work.view2 = View2 {}
+    a.work.files = Files { open: state.open_folders.clone(), stars: state.stars.clone() }
+    if !a.work.files.open.contains("") { a.work.files.open.push("") }
+    for x in mut a.projects { if x.path == p { x.opened = a.now; x.missing = false } }
+    a.save_list()
+    a.log.add(.Message, "Opened ${a.work.name} in $p")
+    a.front = .Nothing
+    a.ui.again = true
+}
+
+/// Goes back to the list of projects.
+fn App.close_project(mut a: App) needs { Desk } {
+    a.save_all()
+    let path = a.work.path.clone()
+    a.work.path = ""
+    a.front = .Nothing
+    for i in 0..a.projects.len() {
+        if a.projects[i].path != path { continue }
+        let (opened, star) = (a.projects[i].opened, a.projects[i].star)
+        a.projects[i] = look_at_project(path)
+        a.projects[i].opened = opened
+        a.projects[i].star = star
+    }
+    a.pictures.clear()
+    a.manager.chosen = path
+    a.sort_projects()
+    a.ui.again = true
+}
+
+fn App.show_window(mut a: App, mut g: gfx.Gpu) needs { Desk } {
+    a.title = "${a.work.name} - J Engine"
+    a.top_bar()
+    a.ui.group(w: gui.GROW, h: gui.GROW, pad: gui.sides(4.0, 0.0))
+    a.show_column(0)
+    a.show_column(1)
+    let middle = a.ui.key("middle")
+    a.work.middle = a.ui.rect(middle).w / a.text_part()
+    a.ui.open(middle, dir: .Column, w: gui.GROW, h: gui.GROW, min_w: 200.0)
+    a.show_middle(mut g)
+    a.show_bottom_area(middle)
+    a.ui.close()
+    a.show_column(2)
+    a.show_column(3)
+    a.ui.close()
+    a.drag_dock(middle)
+}
+
+/// The menus at the left, the views in the middle and the buttons that run the game at the right.
+priv fn App.top_bar(mut a: App) needs { Desk } {
+    let t = a.ui.theme
+    let room = a.room()
+    a.ui.group(w: gui.GROW, pad: gui.sides(6.0, 4.0), y: .Middle)
+    a.ui.group(w: gui.GROW, y: .Middle, gap: 1.0)
+    let picked = a.ui.menu_bar(a.menus(), room < 760.0)
+    a.ui.close()
+    for (v, name, icon, color) in [(View.D2, "2D", "node-2d", t.node_2d), (View.D3, "3D", "node-3d", t.node_3d), (View.Script, "Script", "script", t.accent), (View.Game, "Game", "game", t.node_ui), (View.Assets, "Assets", "assets", t.warning)] {
+        let on = a.work.view == v
+        if a.ui.button(name, icon: icon, color: if on { color } else { t.text }, flat: true, on: on, tight: room < 980.0) { a.run(.To(v)) }
+    }
+    a.ui.group(w: gui.GROW, y: .Middle, gap: 2.0)
+    a.ui.fill()
+    a.ui.group(gap: 1.0, pad: gui.edges(1.0), fill: t.strip, radius: gui.corners(t.radius + 1.0))
+    for act in [Act.Play, .Pause, .Stop, .PlayScene, .PlayOther] {
+        if room < 480.0 && (act == .PlayScene || act == .PlayOther) { continue }
+        let i = a.info(act)
+        let icon = a.acts[i].icon.clone()
+        let name = a.acts[i].name.clone()
+        let keys = if a.acts[i].now is .Some(k) { " (${k.text()})" } else { "" }
+        let why = a.why_off(a.acts[i])
+        if a.ui.button("", icon: icon, flat: true, off: !why.is_empty(), tip: "$name$keys${if why.is_empty() { "" } else { "\n$why" }}") { a.run(act) }
+    }
+    a.ui.close()
+    if room >= 640.0 {
+        a.ui.space(.Px(8.0), .Px(1.0))
+        let id = a.ui.key("renderer")
+        a.ui.tip(id, "The editor and its views are drawn with ${a.renderer} on ${a.card}.")
+        a.ui.open(id, solid: true, pad: gui.sides(5.0, 2.0))
+        let renderer = a.renderer.clone()
+        a.ui.text(renderer, color: .Some(t.node_ui), font: .Strong)
+        a.ui.close()
+    }
+    a.ui.close()
+    a.ui.close()
+    if picked is .Some(act) { a.run(act) }
+}
+
+priv fn App.menus(a: App) -> Vec<(str, Vec<gui.Item<Act>>)> {
+    let docks: Vec<gui.Item<Act>> = []
+    for d in all_docks() { docks.push(gui.Item { text: d.title(), icon: d.icon(), act: .Some(.FlipDock(d)), on: .Some(a.layout.find(d).is_some()) }) }
+    docks.push(line())
+    for b in all_bottoms() { docks.push(gui.Item { text: b.title(), icon: b.icon(), act: .Some(.FlipBottom(b)), on: .Some(a.layout.bottom == .Some(b)) }) }
+    let layouts: Vec<gui.Item<Act>> = [a.item(.SaveLayout), a.item(.DeleteLayout), a.item(.DefaultLayout)]
+    if a.layouts.len() > 0 { layouts.push(line()) }
+    for i in 0..a.layouts.len() { layouts.push(gui.Item { text: a.layouts[i].name.clone(), icon: "layout", act: .Some(.UseLayout(i)) }) }
+    [
+        ("Scene", [
+            a.item(.NewScene), a.item(.InheritScene), a.item(.OpenScene), a.item(.ReopenScene), a.item(.CloseScene), line()
+            a.item(.SaveScene), a.item(.SaveSceneAs), a.item(.SaveAll), line(), a.item(.QuickOpen), line(), a.item(.Undo), a.item(.Redo), a.item(.Revert), line(), a.item(.Quit)
+        ])
+        ("Project", [a.item(.ProjectSettings), a.item(.FindInFiles), line(), a.item(.Export), a.item(.ShowProject), line(), a.item(.Reload), a.item(.ToProjects)])
+        ("Debug", [a.item(.ShowShapes), a.item(.ShowPaths), line(), a.item(.SyncScenes), a.item(.SyncScripts)])
+        ("Editor", [
+            a.item(.EditorSettings), a.item(.Palette), line()
+            gui.Item { text: "Editor Docks", icon: "layout", more: move docks }, gui.Item { text: "Editor Layout", icon: "layout", more: move layouts }, line()
+            a.item(.Shot), a.item(.FullScreen), a.item(.Wide), line(), a.item(.SettingsFolder)
+        ])
+        ("Help", [a.item(.SearchHelp), line(), a.item(.Docs), a.item(.CopyInfo), a.item(.ReportBug), a.item(.Suggest), line(), a.item(.About)])
+    ]
+}
+
+/// The scene tabs, the tools and the view itself.
+priv fn App.show_middle(mut a: App, mut g: gfx.Gpu) needs { Desk } {
+    let t = a.ui.theme
+    let round = t.radius + 1.0
+    a.ui.group(w: gui.GROW, fill: t.strip, y: .End, radius: gui.Corners { tl: round, tr: round })
+    let _ = a.ui.tabs("scenes", [gui.Tab { name: "[empty]", icon: "scene" }], 0)
+    a.ui.group(h: gui.GROW, y: .Middle, pad: gui.sides(3.0, 0.0))
+    let _ = a.ui.button("", icon: "plus", flat: true, small: true, off: true, tip: "Add a new scene. ${later(2)}")
+    a.ui.close()
+    a.ui.fill()
+    a.ui.group(h: gui.GROW, y: .Middle, pad: gui.sides(4.0, 0.0))
+    if a.ui.button("", icon: "maximize", flat: true, small: true, on: a.work.wide, tip: "Hide or show the docks (Ctrl+Shift+F11)") { a.run(.Wide) }
+    a.ui.close()
+    a.ui.close()
+    match a.work.view {
+        .D3 => { a.tools_3d(); a.work.view3.show(mut a.ui, mut g, mut a.settings) }
+        .D2 => { a.tools_2d(); a.work.view2.show(mut a.ui, a.settings, a.work.project) }
+        .Script => a.show_note("script", "The script editor", "You will write your game's code here, in Blood, with help while you type. ${later(3)}")
+        .Game => a.show_note("game", "Your running game", "The game will play right here, and you can pause it and look inside. ${later(2)}")
+        .Assets => a.show_note("assets", "Free models, pictures and sounds", "Everything here will be free to use, and one click adds it to your game. ${later(7)}")
+    }
+}
+
+fn App.show_note(mut a: App, icon: str, title: str, text: str) {
+    let t = a.ui.theme
+    a.ui.group(w: gui.GROW, h: gui.GROW, fill: t.inner)
+    a.ui.notice(icon, title, text)
+    a.ui.close()
+}
+
+priv fn App.start_tools(mut a: App) { let t = a.ui.theme; a.ui.open(a.ui.key("tools"), w: gui.GROW, pad: gui.sides(5.0, 4.0), gap: 2.0, y: .Middle, fill: t.panel, scroll_x: true) }
+
+/// Ends the tools with a word on what the mouse does, when the middle is at least `least` wide.
+priv fn App.end_tools(mut a: App, hint: str, least: f32) {
+    if a.work.middle > least {
+        a.ui.fill()
+        let t = a.ui.theme
+        a.ui.text(hint, color: .Some(t.text_off), size: a.ui.text_size * 0.92)
+        a.ui.space(.Px(4.0), .Px(1.0))
+    }
+    a.ui.close()
+}
+
+/// A tool that works on nodes, so it waits for stage 2.
+priv fn App.tool(mut a: App, icon: str, name: str, stage: u64) { let _ = a.ui.button("", icon: icon, flat: true, off: true, tip: "$name\n${later(stage)}") }
+
+priv fn App.tools_3d(mut a: App) {
+    a.start_tools()
+    a.tool("select", "Select", 2)
+    a.tool("move", "Move (W)", 2)
+    a.tool("rotate", "Rotate (E)", 2)
+    a.tool("scale", "Scale (R)", 2)
+    a.ui.divider()
+    a.tool("lock", "Lock the chosen node", 2)
+    a.tool("ruler", "Measure (M)", 2)
+    a.tool("snap", "Snap to steps (Y)", 2)
+    a.ui.divider()
+    a.tool("sun", "Preview sunlight", 4)
+    if a.ui.button("", icon: "world", flat: true, on: a.work.view3.sky, tip: "Show the sky") { a.work.view3.sky = !a.work.view3.sky }
+    if a.ui.button("", icon: "grid", flat: true, on: a.settings.on("editors/3d/show_grid"), tip: "Show the grid") { a.work.view3.choose(.Grid, mut a.settings); a.changed() }
+    a.ui.divider()
+    let words = a.work.middle > 490.0
+    if a.ui.button("Focus Origin", icon: if words { "" } else { "home" }, flat: true, tight: !words, tip: "Bring the camera back to the middle of the world (F)") { a.work.view3.home() }
+    a.end_tools("Right button: fly · middle: turn · wheel: zoom", 790.0)
+}
+
+priv fn App.tools_2d(mut a: App) {
+    a.start_tools()
+    a.tool("select", "Select", 2)
+    a.tool("move", "Move (W)", 2)
+    a.tool("rotate", "Rotate (E)", 2)
+    a.tool("scale", "Scale (S)", 2)
+    a.ui.divider()
+    if a.ui.button("", icon: "hand", flat: true, on: a.work.view2.hand, tip: "Move the view by dragging (or hold Space)") { a.work.view2.hand = !a.work.view2.hand }
+    a.tool("ruler", "Measure", 2)
+    a.tool("snap", "Snap to things nearby", 2)
+    a.ui.divider()
+    for (icon, tip, on, x) in [("grid", "Show the grid", a.work.view2.grid, Flat.Grid), ("ruler", "Show the rulers", a.work.view2.rulers, .Rulers), ("control", "Show the frame of the game's window", a.work.view2.frame, .Frame)] {
+        if a.ui.button("", icon: icon, flat: true, on: on, tip: tip.clone()) { a.work.view2.choose(x) }
+    }
+    a.end_tools("Middle or right button: move · wheel: zoom", 620.0)
+}
+
+/// The panel at the bottom and the buttons that open one.
+priv fn App.show_bottom_area(mut a: App, middle: u64) {
+    let t = a.ui.theme
+    let round = t.radius + 1.0
+    if a.layout.bottom is .Some(b) {
+        let most = std.f32.max(a.ui.rect(middle).h - 200.0, 100.0)
+        let height = std.f32.clamp(a.layout.bottom_height, 90.0, most)
+        if a.ui.splitter("bottom size", false, mut height, 90.0, most, -1.0) { a.layout.bottom_height = height; a.changed() }
+        a.ui.open(a.ui.key(b.title()), dir: .Column, w: gui.GROW, h: .Px(height), clip: true, fill: t.panel, radius: gui.Corners { tl: round, tr: round })
+        a.show_bottom(b)
+        a.ui.close()
+    } else { a.ui.space(.Px(1.0), .Px(4.0)) }
+    let square = a.layout.bottom.is_some()
+    a.ui.group(w: gui.GROW, y: .Middle, gap: 1.0, pad: gui.sides(5.0, 3.0), fill: t.panel, radius: gui.Corners { tl: if square { 0.0 } else { round }, tr: if square { 0.0 } else { round }, br: round, bl: round })
+    let flip: Option<Bottom> = .None
+    let tight = a.work.middle < 520.0
+    for b in all_bottoms() { if a.ui.button(b.title(), icon: if tight { b.icon() } else { "" }, flat: true, on: a.layout.bottom == .Some(b), tight: tight) { flip = .Some(b) } }
+    a.ui.fill()
+    for (kind, icon, color) in [(LineKind.Error, "error", t.bad), (LineKind.Warning, "warning", t.warning)] {
+        let n = a.log.count(kind)
+        if n > 0 { if a.ui.button("$n", icon: icon, color: color, flat: true, tip: "Show them in the output") { a.layout.bottom = .Some(.Output); a.ui.again = true } }
+    }
+    a.ui.space(.Px(6.0), .Px(1.0))
+    a.ui.text("$VERSION", color: .Some(t.text_dim), size: a.ui.text_size * 0.93)
+    a.ui.space(.Px(4.0), .Px(1.0))
+    a.ui.close()
+    a.ui.space(.Px(1.0), .Px(4.0))
+    if flip is .Some(b) { a.layout.bottom = if a.layout.bottom == .Some(b) { .None } else { .Some(b) }; a.changed(); a.ui.again = true }
+}
