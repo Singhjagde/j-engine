@@ -2,7 +2,7 @@
 
 A free game engine with an editor modeled on the layout and way of working of [Unity](https://unity.com), written in the [Blood](https://github.com/anomalyco/blood) language. The editor runs as a program on a computer and as a page in a browser. Everything can also be done from a terminal, so that Claude Code and other AI coding tools can work with it.
 
-![The new editor with a physics scene open](docs/editor.png)
+![The new editor with a physics scene open](docs/editor-scene.png)
 
 *This is the new editor, which is still being built in the [`unity-way` branch](https://github.com/Singhjagde/j-engine/tree/unity-way). This main branch still holds version 0.2.0, whose window looks different and cannot build scenes yet.*
 
