@@ -730,6 +730,7 @@ fn App.open_file(mut a: App, path: str) needs { Desk } {
     match asset_kind(path) {
         "scene" => a.leave_scene(.OpenScene(path.clone()))
         "prefab" => a.open_prefab(path)
+        "palette" => { a.open_palette(path); a.open_win(.TilePalette) }
         "script" | "shader" | "text" => a.edit_script(path, 1)
         "other" => { if (try Desk.list(join(a.work.path, path))) is .Ok(_) { a.go_to_folder(path) } else if !a.web { Desk.show(join(a.work.path, path)) } }
         _ => { a.choose_files([path.clone()]); a.open_win(.Inspector) }

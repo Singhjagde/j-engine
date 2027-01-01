@@ -11,7 +11,7 @@ pub enum Act {
     AddPart, AddKind(u64)
     NextWin, LastWin, Show(Win), Use(u64), UseOwn(u64), SaveLayout, DropLayout(u64), ResetLayouts, Maximize, FullScreen, Shot
     Manual, Scripting, ReportBug, Suggest, CopyInfo, SettingsFolder, Licenses, About
-    Tool(u64), Pivot, Space, FlipSnap, GridLess, GridMore, GridPush, GridReset, Flat2D
+    Tool(u64), Brush(u64), Pivot, Space, FlipSnap, GridLess, GridMore, GridPush, GridReset, Flat2D
 }
 
 /// One line of the list of commands.
@@ -148,7 +148,7 @@ pub fn all_acts() -> Vec<ActInfo> {
 
     row(mut a, .NextWin, "next_window", "Window", "Next Window", "", 0, ctrl(gui.TAB))
     row(mut a, .LastWin, "previous_window", "Window", "Previous Window", "", 0, ctrl_shift(gui.TAB))
-    for (w, keys) in [(Win.Scene, ctrl('1')), (.Game, ctrl('2')), (.Inspector, ctrl('3')), (.Hierarchy, ctrl('4')), (.Project, ctrl('5')), (.Console, ctrl_shift('C')), (.Lighting, ctrl('9')), (.Profiler, ctrl('7')), (.Statistics, .None), (.SpriteEditor, .None)] {
+    for (w, keys) in [(Win.Scene, ctrl('1')), (.Game, ctrl('2')), (.Inspector, ctrl('3')), (.Hierarchy, ctrl('4')), (.Project, ctrl('5')), (.Console, ctrl_shift('C')), (.Lighting, ctrl('9')), (.Profiler, ctrl('7')), (.Statistics, .None), (.SpriteEditor, .None), (.TilePalette, .None)] {
         row(mut a, .Show(w), "window_${w.title()}", "Window", w.title(), w.icon(), 0, keys)
     }
     let names = layout_names()
@@ -169,6 +169,11 @@ pub fn all_acts() -> Vec<ActInfo> {
     row(mut a, .Licenses, "licenses", "Help", "Software Licenses", "", 0, .None)
 
     for (i, name, k) in [(0u64, "View Tool", 81u32), (1, "Move Tool", 87), (2, "Rotate Tool", 69), (3, "Scale Tool", 82), (4, "Rect Tool", 84), (5, "Transform Tool", 89)] { row(mut a, .Tool(i), "tool_$i", "Scene View", name, ["hand", "move", "rotate", "scale", "tool-rect", "tool-transform"][i], 0, key(k)) }
+    for (i, name, icon, k) in [(0u64, "Select Tiles", "select-area", 83u32), (1, "Move Tiles", "move", 77), (2, "Paint Tiles", "brush", 66), (3, "Fill a Box", "fill-box", 85), (4, "Pick Tiles", "eyedropper", 73), (5, "Erase Tiles", "eraser", 68), (6, "Flood Fill", "bucket", 71)] { row(mut a, .Brush(i), "brush_$i", "Tile Palette", name, icon, 0, key(k)) }
+    row(mut a, .Brush(7), "brush_left", "Tile Palette", "Turn the Brush Left", "turn-left", 0, key('['))
+    row(mut a, .Brush(8), "brush_right", "Tile Palette", "Turn the Brush Right", "turn-right", 0, key(']'))
+    row(mut a, .Brush(9), "brush_sideways", "Tile Palette", "Mirror the Brush Sideways", "flip-x", 0, shift('['))
+    row(mut a, .Brush(10), "brush_upside_down", "Tile Palette", "Mirror the Brush Upside Down", "flip-y", 0, shift(']'))
     row(mut a, .Pivot, "toggle_pivot", "Scene View", "Toggle Pivot or Center", "pivot", 0, key('Z'))
     row(mut a, .Space, "toggle_space", "Scene View", "Toggle Local or Global", "local", 0, key('X'))
     row(mut a, .Flat2D, "toggle_2d", "Scene View", "Toggle 2D Mode", "", 0, key('2'))

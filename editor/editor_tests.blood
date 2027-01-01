@@ -959,3 +959,115 @@ test "dots in the Scene view change 2D colliders, lights and joints" {
     }
 }
 priv fn fn_corners(s: Session, id: u64) -> u64 { s.app.kinds.points(s.app.doc.scene.copy_of(id).parts[2], "points").len() }
+
+priv fn tiles_of(s: Session, id: u64) -> str {
+    let o = s.app.doc.scene.copy_of(id)
+    if o.part(s.app.kinds.find("Tilemap") ?? 0) is .Some(i) { std.text.join(s.app.kinds.texts(o.parts[i], "cells"), " | ") } else { "?" }
+}
+
+priv fn Session.cell(s: Session, x: f64, y: f64) -> str { s.at(v(x + 0.5, y + 0.5, 0.0)) }
+
+test "pictures become tiles, and the tools paint with them" {
+    provide { std.sys.Host, editor.Desk.InMemory } {
+        let s = started()?
+        s.paints("Assets/Two.png", TWO.to_vec())
+        s.puts("Assets/Two.png.meta", TWO_CUT)
+        s.app.make(.Tiles, 0)
+        let id = s.app.doc.active()
+        s.app.open_win(.TilePalette)
+        for _ in 0..3 { s.show([]) }
+        assert s.app.painter.map == id && s.app.painting().is_none()
+        // A palette, and both sprites of the sheet as tiles beside each other.
+        s.app.make_palette("Ground", 0)
+        for _ in 0..3 { s.show([]) }
+        s.app.add_to_palette(["Assets/Two.png"], (0, 0))
+        for _ in 0..3 { s.show([]) }
+        let path = s.app.painter.path.clone()
+        assert path == "Assets/Ground.palette"
+        let board = s.app.board_now(true) ?? scene.Board {}
+        assert board.cells.write() == ["0 0: 1 2"] && board.tiles == ["Assets/Two Tiles/Left.tile", "Assets/Two Tiles/Right.tile"]
+        assert s.gets("Assets/Two Tiles/Right.tile").contains("Assets/Two.png#Right")
+        // The same sheet again makes no new files.
+        s.app.add_to_palette(["Assets/Two.png#Left"], (0, 0))
+        assert (s.app.board_now(true) ?? scene.Board {}).tiles.len() == 2
+        s.app.undo()
+        // Painting: a click, a line, and the other tools by their keys.
+        if !s.app.views[0].two_d { s.app.flip_2d(0) }
+        s.app.choose([])
+        s.app.views[0].goal.size = 5.0
+        assert s.does("wait 1")
+        s.app.painter.take(scene.brush_of("Assets/Two Tiles/Left.tile"))
+        assert s.does("key Enter\nwait 0.1")
+        s.app.focus_win(editor.Tab { win: .Scene })
+        assert s.does("key B\nwait 0.1")
+        assert s.app.painting() == .Some(editor.PaintTool.Paint)
+        assert s.does("drag ${s.cell(0.0, 0.0)} to ${s.cell(3.0, 0.0)}\nwait 0.1")
+        assert tiles_of(s, id) == "0 0: 1*4"
+        assert s.does("key U\ndrag ${s.cell(0.0, 2.0)} to ${s.cell(2.0, 1.0)}\nwait 0.1") && tiles_of(s, id) == "0 0: 1*4 | 1 0: 1*3 | 2 0: 1*3"
+        assert s.does("key D\nclick ${s.cell(1.0, 1.0)}\nwait 0.1") && tiles_of(s, id) == "0 0: 1*4 | 1 0: 1 . 1 | 2 0: 1*3"
+        // The bucket fills the hole with another tile, turned to the left.
+        s.app.painter.take(scene.brush_of("Assets/Two Tiles/Right.tile"))
+        assert s.does("key G\nkey [\nclick ${s.cell(1.0, 1.0)}\nwait 0.1") && tiles_of(s, id) == "0 0: 1*4 | 1 0: 1 2^1 1 | 2 0: 1*3"
+        // Two tiles are taken as a brush and painted elsewhere.
+        assert s.does("key I\ndrag ${s.cell(1.0, 1.0)} to ${s.cell(2.0, 1.0)}\nwait 0.1")
+        assert s.app.painter.brush.dabs.len() == 2 && s.app.painting() == .Some(editor.PaintTool.Paint)
+        assert s.does("click ${s.cell(-2.0, 0.0)}\nwait 0.1") && tiles_of(s, id) == "0 -3: 2^1 1 . 1*4 | 1 0: 1 2^1 1 | 2 0: 1*3"
+        // Chosen cells move, and Delete takes them away.
+        assert s.does("key M\ndrag ${s.cell(-3.0, 0.0)} to ${s.cell(-2.0, 0.0)}\ndrag ${s.cell(-2.0, 0.0)} to ${s.cell(-2.0, 1.0)}\nwait 0.1")
+        assert tiles_of(s, id) == "0 0: 1*4 | 1 -3: 2^1 1 . 1 2^1 1 | 2 0: 1*3"
+        assert s.does("key Delete\nwait 0.1") && tiles_of(s, id) == "0 0: 1*4 | 1 0: 1 2^1 1 | 2 0: 1*3"
+        // Every stroke is one step back.
+        assert s.does("key Ctrl+Z\nkey Ctrl+Z\nwait 0.1") && tiles_of(s, id) == "0 -3: 2^1 1 . 1*4 | 1 0: 1 2^1 1 | 2 0: 1*3"
+        // Another tool puts the tiles away.
+        assert s.does("key W\nwait 0.1") && s.app.painting().is_none()
+    }
+}
+
+test "what the brush would do shows before, and only there" {
+    provide { std.sys.Host, editor.Desk.InMemory } {
+        let s = started()?
+        s.app.make(.Tiles, 0)
+        let id = s.app.doc.active()
+        s.app.open_win(.TilePalette)
+        s.app.make_palette("A", 0)
+        for _ in 0..3 { s.show([]) }
+        if !s.app.views[0].two_d { s.app.flip_2d(0) }
+        s.app.views[0].goal.size = 5.0
+        assert s.does("wait 1")
+        s.app.painter.take(scene.brush_of("Assets/Grass.tile"))
+        s.app.start_painting(.Paint)
+        s.app.focus_win(editor.Tab { win: .Scene })
+        assert s.does("move ${s.at(v(1.5, 0.5, 0.0))}\nwait 0.1")
+        assert s.app.stage.ghost is .Some(g) && g.map == id && g.cells == ["0 1: 1"] && g.tiles == ["Assets/Grass.tile"]
+        assert tiles_of(s, id) == ""
+        // Away from the view, it is gone.
+        assert s.does("move 2 2\nwait 0.1") && s.app.stage.ghost.is_none()
+    }
+}
+
+test "the palette itself is laid out with the same tools, and its grid fits" {
+    provide { std.sys.Host, editor.Desk.InMemory } {
+        let s = started()?
+        s.app.make(.Tiles, 0)
+        let id = s.app.doc.active()
+        s.app.make_palette("A", 0)
+        s.app.open_win(.TilePalette)
+        for _ in 0..3 { s.show([]) }
+        s.app.add_to_palette(["Assets/A.tile", "Assets/B.tile"], (0, 0))
+        assert s.does("wait 0.1")
+        // A click into the palette takes the tile.
+        let (mx, my) = s.app.ui.find("Palette tiles") ?? (0.0, 0.0)
+        let (x, y) = (mx / s.scale + s.app.painter.zoom * 0.5, my / s.scale)
+        assert s.does("click $x $y\nwait 0.1")
+        assert s.app.painter.brush == scene.brush_of("Assets/B.tile") && s.app.painter.tool == .Some(editor.PaintTool.Paint)
+        // While the palette is edited, the same click paints into it.
+        s.app.painter.edit = true
+        assert s.does("click $x ${y - s.app.painter.zoom}\nwait 0.1")
+        assert (s.app.board_now(true) ?? scene.Board {}).cells.write() == ["0 0: 1 2", "1 1: 2"]
+        assert s.does("key Ctrl+Z\nwait 0.1") && (s.app.board_now(true) ?? scene.Board {}).cells.write() == ["0 0: 1 2"]
+        // The Grid of the tilemap takes over the cells.
+        s.app.fit_grid(scene.Lattice { layout: .Isometric, size: math.DVec3 { x: 2.0, y: 1.0, z: 0.0 } })
+        let l = s.app.doc.scene.lattice(s.app.kinds, id)
+        assert l.layout == .Isometric && l.size.x == 2.0 && l.size.y == 1.0
+    }
+}

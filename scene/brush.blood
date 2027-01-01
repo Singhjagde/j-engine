@@ -1,0 +1,254 @@
+/// Painting with tiles: what a brush holds, and what it does to the cells of a tilemap or a palette.
+namespace scene
+
+/// The cells of a tilemap or a palette with the files of their tiles.
+@derive(Eq) pub struct Board { cells: Cells = Cells {}, tiles: Vec<str> = [] }
+
+/// One cell of a brush: its place beside the cell under the mouse, and its tile. A cell without a tile
+/// leaves what is there.
+@derive(Eq, Show) pub struct Dab { x: i32, y: i32, tile: str, turn: u32 = 0 }
+
+/// The tiles to paint with. With hexagons, `odd` tells whether the cell under the mouse was in a row that
+/// lies half a cell to the right, because that changes who is beside whom.
+@derive(Eq, Show) pub struct Brush { dabs: Vec<Dab> = [], odd: bool = false }
+
+/// Some cells: from the left and from below, and how many. Never empty.
+@derive(Copy, Eq, Show) pub struct Patch { x: i32, y: i32, w: i32 = 1, h: i32 = 1 }
+
+/// The cells between two corners, both included.
+pub fn patch_of(a: (i32, i32), b: (i32, i32)) -> Patch {
+    let (x, y) = (std.num.min(a.0, b.0), std.num.min(a.1, b.1))
+    Patch { x, y, w: std.num.max(a.0, b.0) - x + 1, h: std.num.max(a.1, b.1) - y + 1 }
+}
+pub fn Patch.has(p: Patch, x: i32, y: i32) -> bool { x >= p.x && y >= p.y && x < p.x + p.w && y < p.y + p.h }
+
+/// The most cells that one stroke changes.
+pub const MOST_CELLS: i64 = 200_000
+pub fn Patch.fits(p: Patch) -> bool { p.w.to_i64() * p.h.to_i64() <= MOST_CELLS }
+
+pub fn Kinds.board(k: Kinds, p: Part) -> Board { Board { cells: read_cells(k.texts(p, "cells")), tiles: k.assets(p, "tiles") } }
+/// Writes the cells into a Tilemap or a palette.
+pub fn Board.write(b: Board, k: Kinds, mut p: Part) {
+    k.set(mut p, "cells", .List([.Text(t.clone()) for t in b.cells.write()]))
+    k.set(mut p, "tiles", .List([.Asset(t.clone()) for t in b.tiles]))
+}
+
+/// The tile of a cell and how it lies, or nothing.
+pub fn Board.at(b: Board, x: i32, y: i32) -> Option<(str, u32)> {
+    let c = b.cells.at(x, y)
+    if c.tile == 0 || c.tile.to_u64() > b.tiles.len() { .None } else { .Some((b.tiles[c.tile.to_u64() - 1].clone(), c.turn)) }
+}
+/// The number of a tile, which joins the list when it is new.
+pub fn Board.number(mut b: Board, tile: str) -> u32 {
+    if tile.is_empty() { return 0 }
+    if b.tiles.find_index({ t => t == tile }) is .Some(i) { return i.to_u32() + 1 }
+    b.tiles.push(tile.clone())
+    b.tiles.len().to_u32()
+}
+pub fn Board.put(mut b: Board, x: i32, y: i32, tile: str, turn: u32 = 0) { let n = b.number(tile); b.cells.set(x, y, Cell { tile: n, turn: if n == 0 { 0 } else { turn & 7 } }) }
+
+pub fn Brush.is_empty(b: Brush) -> bool { b.dabs.is_empty() }
+/// The brush that paints one tile.
+pub fn brush_of(tile: str, turn: u32 = 0) -> Brush { Brush { dabs: [Dab { x: 0, y: 0, tile: tile.clone(), turn }] } }
+/// The cells that a brush covers, seen from the mouse.
+pub fn Brush.patch(b: Brush) -> Patch {
+    if b.dabs.is_empty() { return Patch { x: 0, y: 0 } }
+    let (x0, y0, x1, y1) = (b.dabs[0].x, b.dabs[0].y, b.dabs[0].x, b.dabs[0].y)
+    for d in b.dabs { x0 = std.num.min(x0, d.x); y0 = std.num.min(y0, d.y); x1 = std.num.max(x1, d.x); y1 = std.num.max(y1, d.y) }
+    patch_of((x0, y0), (x1, y1))
+}
+
+/// Takes cells as a brush. `hold` is the cell that will be under the mouse.
+pub fn Board.pick(b: Board, from: Patch, hold: (i32, i32)) -> Brush {
+    let out = Brush { odd: hold.1 & 1 == 1 }
+    if !from.fits() { return out }
+    for y in from.y..from.y + from.h { for x in from.x..from.x + from.w { if b.at(x, y) is .Some(t) { out.dabs.push(Dab { x: x - hold.0, y: y - hold.1, tile: t.0, turn: t.1 }) } } }
+    out
+}
+
+/// How a turned tile lies after the whole brush is turned to the left or mirrored.
+fn turn_left(turn: u32) -> u32 { turn & 4 | (turn + 1) & 3 }
+fn mirror(turn: u32, sideways: bool) -> u32 { (turn & 4) ^ 4 | ((if sideways { 4u32 } else { 6u32 }) - (turn & 3)) & 3 }
+
+/// Turns the brush by a quarter. Hexagons have no quarters, so they stay as they are.
+pub fn Brush.turned(b: Brush, left: bool, l: Lattice) -> Brush {
+    if l.layout == .Hexagon { return b.clone() }
+    let out = Brush { odd: b.odd }
+    for d in b.dabs {
+        let turn = if left { turn_left(d.turn) } else { turn_left(turn_left(turn_left(d.turn))) }
+        out.dabs.push(Dab { x: if left { -d.y } else { d.y }, y: if left { d.x } else { -d.x }, tile: d.tile.clone(), turn })
+    }
+    out
+}
+/// Mirrors the brush from left to right, or upside down.
+pub fn Brush.mirrored(b: Brush, sideways: bool, l: Lattice) -> Brush {
+    let out = Brush { odd: b.odd }
+    for d in b.dabs {
+        let (x, y) = (if sideways { -d.x } else { d.x }, if sideways { d.y } else { -d.y })
+        // The odd rows of hexagons lie half a cell to the right, so their mirror is one further.
+        if sideways && l.layout == .Hexagon && d.y & 1 == 1 { x += if b.odd { 1 } else { -1 } }
+        out.dabs.push(Dab { x, y, tile: d.tile.clone(), turn: mirror(d.turn, sideways) })
+    }
+    out
+}
+
+priv fn rest(a: i32, n: i32) -> i32 { let r = a % n; if r < 0 { r + n } else { r } }
+
+/// The brush as a pattern that goes on in all directions: for each of its places the dab, or nothing.
+priv struct Pattern { patch: Patch, at: Vec<Option<u64>> }
+priv fn Brush.pattern(b: Brush) -> Pattern {
+    let p = b.patch()
+    let at: Vec<Option<u64>> = [.None for _ in 0..(p.w * p.h).to_u64()]
+    for i in 0..b.dabs.len() { at[((b.dabs[i].y - p.y) * p.w + b.dabs[i].x - p.x).to_u64()] = .Some(i) }
+    Pattern { patch: p, at: move at }
+}
+/// What the pattern has for a cell when its lower left corner lies at `from`.
+priv fn Pattern.dab(p: Pattern, x: i32, y: i32, from: (i32, i32)) -> Option<u64> { p.at[(rest(y - from.1, p.patch.h) * p.patch.w + rest(x - from.0, p.patch.w)).to_u64()] }
+
+/// Puts the brush on a cell. `start` is where the stroke began, so that the pattern of a large brush goes
+/// on without a seam.
+pub fn Board.stamp(mut b: Board, brush: Brush, at: (i32, i32), start: (i32, i32), l: Lattice) {
+    if brush.is_empty() { return }
+    if l.layout == .Hexagon {
+        let odd = at.1 & 1 == 1
+        for d in brush.dabs {
+            let move_by = if d.y & 1 == 0 || odd == brush.odd { 0 } else if odd { 1 } else { -1 }
+            b.put(at.0 + d.x + move_by, at.1 + d.y, d.tile, d.turn)
+        }
+        return
+    }
+    let p = brush.pattern()
+    let (x, y) = (at.0 + p.patch.x, at.1 + p.patch.y)
+    b.cover(brush, p, Patch { x, y, w: p.patch.w, h: p.patch.h }, (start.0 + p.patch.x, start.1 + p.patch.y))
+}
+priv fn Board.cover(mut b: Board, brush: Brush, p: Pattern, over: Patch, from: (i32, i32)) {
+    for y in over.y..over.y + over.h { for x in over.x..over.x + over.w { if p.dab(x, y, from) is .Some(i) { b.put(x, y, brush.dabs[i].tile, brush.dabs[i].turn) } } }
+}
+/// Covers a rectangle with the brush, from its lower left corner on.
+pub fn Board.fill_box(mut b: Board, brush: Brush, over: Patch) { if !brush.is_empty() && over.fits() { b.cover(brush, brush.pattern(), over, (over.x, over.y)) } }
+
+pub fn Board.clear(mut b: Board, over: Patch) {
+    if !over.fits() { return }
+    for y in over.y..over.y + over.h { for x in over.x..over.x + over.w { if b.cells.at(x, y).tile != 0 { b.cells.set(x, y, Cell {}) } } }
+}
+
+/// Covers all cells that hang together and hold the same as one of them. Empty cells end at the edge of
+/// what is painted.
+pub fn Board.flood(mut b: Board, brush: Brush, at: (i32, i32), l: Lattice) {
+    if brush.is_empty() { return }
+    let (x0, y0, x1, y1) = b.cells.bounds() ?? (at.0, at.1, at.0 + 1, at.1 + 1)
+    let all = Patch { x: std.num.min(x0, at.0), y: std.num.min(y0, at.1), w: 1, h: 1 }
+    all.w = std.num.max(x1, at.0 + 1) - all.x
+    all.h = std.num.max(y1, at.1 + 1) - all.y
+    if !all.fits() { return }
+    let what = b.cells.at(at.0, at.1).tile
+    let seen: Vec<bool> = [false for _ in 0..(all.w * all.h).to_u64()]
+    let list: Vec<(i32, i32)> = [at]
+    seen[((at.1 - all.y) * all.w + at.0 - all.x).to_u64()] = true
+    let i: u64 = 0
+    while i < list.len() {
+        let (x, y) = list[i]
+        i += 1
+        let near = l.around(x, y)
+        for n in 0..8 {
+            // Squares and diamonds touch at four sides, hexagons at all six.
+            if l.layout != .Hexagon && (n == 0 || n == 2 || n == 5 || n == 7) { continue }
+            if near[n] is .Some(q) {
+                if !all.has(q.0, q.1) || b.cells.at(q.0, q.1).tile != what { continue }
+                let place = ((q.1 - all.y) * all.w + q.0 - all.x).to_u64()
+                if !seen[place] { seen[place] = true; list.push(q) }
+            }
+        }
+    }
+    let p = brush.pattern()
+    let from = (at.0 + p.patch.x, at.1 + p.patch.y)
+    for (x, y) in list { if p.dab(x, y, from) is .Some(n) { b.put(x, y, brush.dabs[n].tile, brush.dabs[n].turn) } }
+}
+
+/// Moves the tiles of some cells by whole cells. Gaps between them leave what is there.
+pub fn Board.shift(mut b: Board, from: Patch, by: (i32, i32), l: Lattice) {
+    if by == (0i32, 0i32) { return }
+    let taken = b.pick(from, (from.x, from.y))
+    b.clear(from)
+    b.stamp(taken, (from.x + by.0, from.y + by.1), (from.x + by.0, from.y + by.1), l)
+}
+
+/// The cells on the straight way from one cell to another, without the first. The mouse may jump over some.
+pub fn cells_between(a: (i32, i32), b: (i32, i32)) -> Vec<(i32, i32)> {
+    let (dx, dy) = (b.0 - a.0, b.1 - a.1)
+    let n = std.num.max(std.num.max(dx, -dx), std.num.max(dy, -dy))
+    if n > 4096 { return [b] }
+    [(a.0 + std.f64.round((dx * i).to_f64() / n.to_f64()).to_i32(), a.1 + std.f64.round((dy * i).to_f64() / n.to_f64()).to_i32()) for i in 1..n + 1]
+}
+
+/// Lays out sprites of a sheet as they lie in their picture. Each has the place of its lower left corner
+/// and its size in pixels. Returns the cell of each, with the first row at the top at 0.
+pub fn sheet_cells(pieces: Vec<Piece>) -> Vec<(i32, i32)> {
+    if pieces.is_empty() { return [] }
+    // The smallest sprite tells how large the cells of the sheet are.
+    let (w, h) = (1_000_000u32, 1_000_000u32)
+    for p in pieces { w = std.num.min(w, std.num.max(p.w, 1)); h = std.num.min(h, std.num.max(p.h, 1)) }
+    let (left, top) = (pieces[0].x, pieces[0].y)
+    for p in pieces { left = std.num.min(left, p.x); top = std.num.min(top, p.y) }
+    let out: Vec<(i32, i32)> = []
+    for p in pieces {
+        let (x, y) = (((p.x - left + w / 2) / w).to_i32(), -((p.y - top + h / 2) / h).to_i32())
+        // Two small sprites may fall into the same cell. Then the next free one below everything is used.
+        let down = y
+        while out.contains((x, down)) { down -= 1 }
+        out.push((x, down))
+    }
+    out
+}
+
+/// The cells that a rectangle of the grid touches, and a few around it.
+pub fn Lattice.cells_in(l: Lattice, low: math.DVec2, high: math.DVec2) -> Patch {
+    let all = [l.cell(low), l.cell(high), l.cell(math.DVec2 { x: low.x, y: high.y }), l.cell(math.DVec2 { x: high.x, y: low.y })]
+    let (x0, y0, x1, y1) = (all[0].0, all[0].1, all[0].0, all[0].1)
+    for c in all { x0 = std.num.min(x0, c.0); y0 = std.num.min(y0, c.1); x1 = std.num.max(x1, c.0); y1 = std.num.max(y1, c.1) }
+    patch_of((x0 - 1, y0 - 1), (x1 + 1, y1 + 1))
+}
+
+/// The lines of the grid around some cells. There are none when it would be too many.
+pub fn Lattice.lines(l: Lattice, over: Patch) -> Vec<(math.DVec2, math.DVec2)> {
+    let out: Vec<(math.DVec2, math.DVec2)> = []
+    if over.w > 400 || over.h > 400 { return out }
+    if l.layout != .Hexagon && l.gap.x == 0.0 && l.gap.y == 0.0 {
+        let (x0, y0, x1, y1) = (over.x.to_f64(), over.y.to_f64(), (over.x + over.w).to_f64(), (over.y + over.h).to_f64())
+        for i in 0..over.w + 1 { let x = x0 + i.to_f64(); out.push((l.corner(x, y0), l.corner(x, y1))) }
+        for i in 0..over.h + 1 { let y = y0 + i.to_f64(); out.push((l.corner(x0, y), l.corner(x1, y))) }
+        return out
+    }
+    if over.w * over.h > 2500 { return out }
+    for y in over.y..over.y + over.h { for x in over.x..over.x + over.w {
+        let p = l.outline(x, y)
+        // Hexagons share their sides, so three of each are enough.
+        let sides = if l.layout == .Hexagon && l.gap.x == 0.0 && l.gap.y == 0.0 { 3 } else { p.len() }
+        for i in 0..sides { out.push((p[i], p[(i + 1) % p.len()])) }
+    } }
+    out
+}
+
+/// The sides around a patch of cells that no other cell of it shares.
+pub fn Lattice.edge(l: Lattice, over: Patch) -> Vec<(math.DVec2, math.DVec2)> {
+    let out: Vec<(math.DVec2, math.DVec2)> = []
+    if l.layout != .Hexagon && l.gap.x == 0.0 && l.gap.y == 0.0 {
+        let (x0, y0, x1, y1) = (over.x.to_f64(), over.y.to_f64(), (over.x + over.w).to_f64(), (over.y + over.h).to_f64())
+        let c = [l.corner(x0, y0), l.corner(x1, y0), l.corner(x1, y1), l.corner(x0, y1)]
+        for i in 0u64..4 { out.push((c[i], c[(i + 1) % 4])) }
+        return out
+    }
+    if over.w * over.h > 2500 { return out }
+    for y in over.y..over.y + over.h { for x in over.x..over.x + over.w {
+        // Only the cells at the rim have such sides.
+        if x > over.x + 1 && y > over.y + 1 && x < over.x + over.w - 2 && y < over.y + over.h - 2 { continue }
+        let p = l.outline(x, y)
+        for i in 0..p.len() {
+            let (a, b) = (p[i], p[(i + 1) % p.len()])
+            let m = a.add(b).scale(0.5)
+            let beyond = l.cell(m.add(m.sub(l.middle(x, y)).scale(0.2)))
+            if !over.has(beyond.0, beyond.1) || l.gap.x > 0.0 || l.gap.y > 0.0 { out.push((a, b)) }
+        }
+    } }
+    out
+}

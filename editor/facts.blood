@@ -40,7 +40,7 @@ fn App.show_asset(mut a: App, path: str) needs { Desk } {
             a.ui.close()
         } else if a.stage.assets.contains_str(path) { a.asset_fields(path) } else { a.ui.group(w: gui.GROW, pad: gui.edges(8.0)); a.ui.help_box("This file cannot be read. The Console says what is wrong with it.", .Error); a.ui.close() }
     }
-    if a.stage.assets.contains_str(path) { match kind { "atlas" => a.show_atlas(path), "tile" | "animated tile" => a.show_tile(path), "rule tile" => a.show_rules(path), _ => {} } }
+    if a.stage.assets.contains_str(path) { match kind { "atlas" => a.show_atlas(path), "tile" | "animated tile" => a.show_tile(path), "rule tile" => a.show_rules(path), "palette" => a.palette_button(path), _ => {} } }
     if kind == "texture" { a.show_import(path); a.show_texture(full) }
     if kind == "script" { a.script_facts(path) }
     if kind == "text" || kind == "scene" || kind == "script" || kind == "shader" || kind == "other" && !folder { a.show_start_of(full) }

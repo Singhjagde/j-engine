@@ -5,7 +5,7 @@ namespace editor
 struct ReadSheet { path: str = "", picture: Option<(u32, u32, Vec<u8>)> = .None, settings: Option<str> = .None }
 
 /// Reads the picture of a sprite, unless it is the same as before.
-priv fn App.read_sheet(a: App, sprite: str, mut last: ReadSheet) needs { Desk } {
+fn App.read_sheet(a: App, sprite: str, mut last: ReadSheet) needs { Desk } {
     let path = scene.file_of(sprite)
     if last.path == path { return }
     let full = join(a.work.path, path)
@@ -46,7 +46,7 @@ fn App.hand_flat_files(mut a: App) needs { Desk } {
     }
 }
 /// The settings in a file as they are now, even when they were not written yet.
-priv fn App.part_now(mut a: App, path: str, kind: str) -> Option<scene.Part> needs { Desk } {
+fn App.part_now(mut a: App, path: str, kind: str) -> Option<scene.Part> needs { Desk } {
     if a.stage.assets.get_view(path) is .Some(x) { return .Some(x.part.clone()) }
     let problems: Vec<str> = []
     match try { let text = read_text(join(a.work.path, path))?; a.kinds.load_part(scene.settings_kind(kind), text, mut problems) catch { e => fail Trouble { why: e.why } } } { .Ok(p) => .Some(p), .Err(e) => { a.log.add(.Warning, "$path: ${e.why}"); .None } }

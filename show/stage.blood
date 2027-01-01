@@ -59,6 +59,7 @@ pub struct Stage {
     clock: f64 = 0.0
     /// Objects that show another sprite than their own for now, while somebody looks at an animation.
     previews: Map<str, str> = Map.new()
+    ghost: Option<Ghost> = .None
     /// 2D lights, shadows and masks by object, and whether the lists must be gathered again.
     glows: Map<u64, Glow> = Map.new()
     glow_changed: bool = false
@@ -245,7 +246,7 @@ pub fn plain_box(name: str) -> Option<(math.DVec2, math.DVec2)> {
     for p in all { low = math.DVec2 { x: std.f64.min(low.x, p.x), y: std.f64.min(low.y, p.y) }; high = math.DVec2 { x: std.f64.max(high.x, p.x), y: std.f64.max(high.y, p.y) } }
     .Some((low, high))
 }
-priv fn read_import(k: scene.Kinds, settings: Option<str>) -> scene.Part {
+pub fn read_import(k: scene.Kinds, settings: Option<str>) -> scene.Part {
     let problems: Vec<str> = []
     if settings is .Some(text) { if (try k.load_part("TextureImporter", text, mut problems)).ok() is .Some(x) { return x } }
     k.make("TextureImporter")

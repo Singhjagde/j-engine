@@ -14,6 +14,14 @@ struct MapHold {
     at: f64 = 0.0
 }
 
+/// Other tiles that a tilemap shows for now, while somebody is about to paint.
+@derive(Eq) pub struct Ghost { map: u64, cells: Vec<str>, tiles: Vec<str> }
+pub fn Stage.set_ghost(mut st: Stage, move new: Option<Ghost>) {
+    if st.ghost == new { return }
+    for g in [st.ghost.clone(), new.clone()] { if g is .Some(x) { st.touched.push(x.map) } }
+    st.ghost = new
+}
+
 /// Tiles of one chunk with the same surface. A chunk is 32 cells wide and high.
 priv struct Run { chunk: (i32, i32), surface: u64, ones: Vec<render.One> = [] }
 
@@ -48,13 +56,13 @@ priv fn round_points(n: u64, from: f64) -> Vec<math.DVec2> { [{ let (s, c) = std
 /// Adds all tiles of a tilemap. `p` is its renderer.
 fn Stage.add_tilemap(mut st: Stage, mut r: render.Renderer, mut g: gfx.Gpu, s: scene.Scene, k: scene.Kinds, o: scene.Object, p: scene.Part, map: scene.Part, here: math.DMat4, mark: u32, flank: Option<Flank>) {
     let hold = st.maps.shift_remove(o.id) ?? MapHold {}
-    let rows = k.texts(map, "cells")
+    let (rows, files) = match st.ghost { .Some(g) if g.map == o.id => (g.cells.clone(), g.tiles.clone()), _ => (k.texts(map, "cells"), k.assets(map, "tiles")) }
     if hold.rows != rows { hold.cells = scene.read_cells(rows); hold.rows = rows }
     let l = s.lattice(k, o.id)
     let anchor = k.vector(map, "tile_anchor")
     let rate = k.number(map, "animation_frame_rate")
     let looks: Vec<Option<scene.TileLook>> = []
-    for path in k.assets(map, "tiles") { looks.push(st.tile_look(k, path)) }
+    for path in files { looks.push(st.tile_look(k, path)) }
     let laid = scene.lay_tiles(hold.cells, looks, l)
     match k.picked(p, "sort_order") {
         "Bottom Right" => laid.sort_by_key({ t => (t.y, -t.x) }), "Top Left" => laid.sort_by_key({ t => (-t.y, t.x) }), "Top Right" => laid.sort_by_key({ t => (-t.y, -t.x) }), _ => {}

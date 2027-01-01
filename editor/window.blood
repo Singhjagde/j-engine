@@ -261,7 +261,7 @@ priv fn App.menu_lines(a: App, name: str) -> Vec<gui.Item<Act>> {
             a.item(.NextWin), a.item(.LastWin), line(), gui.Item { text: "Layouts", more: a.layout_items() }, a.item(.Maximize), a.item(.FullScreen), line()
             gui.Item { text: "General", more: [a.item(.Show(.Scene)), a.item(.Show(.Game)), a.item(.Show(.Inspector)), a.item(.Show(.Hierarchy)), a.item(.Show(.Project)), a.item(.Show(.Console))] }
             gui.Item { text: "Rendering", more: [a.item(.Show(.Lighting))] }
-            gui.Item { text: "2D", more: [a.item(.Show(.SpriteEditor))] }, gui.Item { text: "Analysis", more: [a.item(.Show(.Profiler)), a.item(.Show(.Statistics))] }
+            gui.Item { text: "2D", more: [a.item(.Show(.SpriteEditor)), a.item(.Show(.TilePalette))] }, gui.Item { text: "Analysis", more: [a.item(.Show(.Profiler)), a.item(.Show(.Statistics))] }
             line(), a.item(.Shot)
         ]
         _ => [a.item(.About), line(), a.item(.Manual), a.item(.Scripting), line(), a.item(.ReportBug), a.item(.Suggest), line(), a.item(.CopyInfo), a.item(.SettingsFolder), a.item(.Licenses)]
@@ -336,6 +336,8 @@ fn App.why_off(a: App, x: ActInfo) -> str {
         .Frame | .LockView | .SelectChildren | .MakeParent | .Center | .ClearParent | .First | .Last | .MoveToView | .AlignWithView | .AlignView | .FlipActive | .AddPart | .AddKind(_) | .Cut | .Copy | .Make(.EmptyChild) | .Dependencies => {
             if x.act == .Dependencies { if files { "" } else { "off" } } else if some { "" } else { "off" }
         }
+        .Delete if a.has_cells() => ""
+        .Brush(i) => if a.layout.find_win(.TilePalette).is_none() || i < 7 && a.painter.map == 0 && !a.painter.edit || i >= 7 && a.painter.brush.is_empty() { "off" } else { "" }
         .Duplicate | .Rename | .Delete => if some || files { "" } else { "off" }
         .OpenFile | .CopyPath | .Properties => if files || some { "" } else { "off" }
         .PasteInside => if a.clip.is_empty() || !some { "off" } else { "" }

@@ -1,0 +1,120 @@
+/// Tests for painting with tiles.
+namespace scene
+
+priv fn rows(b: Board) -> str { std.text.join(b.cells.write(), " | ") }
+priv fn two_by_two() -> Brush { Brush { dabs: [Dab { x: 0, y: 0, tile: "a" }, Dab { x: 1, y: 0, tile: "b" }, Dab { x: 0, y: 1, tile: "c" }, Dab { x: 1, y: 1, tile: "d" }] } }
+
+test "a stroke with a large brush goes on without a seam" {
+    let b = Board {}
+    let (brush, l) = (two_by_two(), Lattice {})
+    for at in [(0i32, 0i32), (1, 0), (2, 0), (2, 1)] { b.stamp(brush, at, (0, 0), l) }
+    assert rows(b) == "0 0: 1 2 1 2 | 1 0: 3 4 3 4 | 2 2: 1 2"
+    assert b.tiles == ["a", "b", "c", "d"]
+    // To the left of the start and below it, the pattern goes on too.
+    b.stamp(brush, (-1, -1), (0, 0), l)
+    assert b.at(-1, -1) == .Some(("d", 0u32)) && b.at(0, -1) == .Some(("c", 0u32))
+}
+
+test "a box, a flood and clearing" {
+    let (b, l) = (Board {}, Lattice {})
+    b.fill_box(brush_of("wall"), patch_of((4, 3), (0, 0)))
+    b.clear(patch_of((1, 1), (3, 2)))
+    assert rows(b) == "0 0: 1*5 | 1 0: 1 .*3 1 | 2 0: 1 .*3 1 | 3 0: 1*5"
+    b.flood(brush_of("water", 1), (2, 1), l)
+    assert rows(b) == "0 0: 1*5 | 1 0: 1 2^1*3 1 | 2 0: 1 2^1*3 1 | 3 0: 1*5"
+    // Another flood replaces only what hangs together.
+    b.flood(brush_of("sand"), (0, 0), l)
+    assert rows(b) == "0 0: 3*5 | 1 0: 3 2^1*3 3 | 2 0: 3 2^1*3 3 | 3 0: 3*5"
+    // Outside there is no end, so nothing but the cells up to the edge of the painted ones is filled.
+    b.flood(brush_of("sky"), (6, 0), l)
+    assert b.at(5, 0) == .Some(("sky", 0u32)) && b.at(6, 3) == .Some(("sky", 0u32)) && b.at(7, 0).is_none() && b.at(5, 4).is_none()
+    // An empty tilemap has no edge at all: one cell is painted.
+    let empty = Board {}
+    empty.flood(two_by_two(), (3, 3), l)
+    assert rows(empty) == "3 3: 1"
+}
+
+test "picking, turning and mirroring a brush" {
+    let (b, l) = (Board {}, Lattice {})
+    b.put(0, 0, "a")
+    b.put(1, 0, "b", 1)
+    b.put(1, 1, "c", 4)
+    let p = b.pick(patch_of((0, 0), (1, 1)), (1, 0))
+    assert p.dabs.len() == 3 && p.dabs[0] == Dab { x: -1, y: 0, tile: "a" } && p.patch() == Patch { x: -1, y: 0, w: 2, h: 2 }
+    let left = p.turned(true, l)
+    assert left.dabs[0] == Dab { x: 0, y: -1, tile: "a", turn: 1 } && left.dabs[1].turn == 2 && left.dabs[2] == Dab { x: -1, y: 0, tile: "c", turn: 5 }
+    assert left.turned(false, l) == p
+    let all = p.turned(true, l).turned(true, l).turned(true, l).turned(true, l)
+    assert all == p
+    assert p.mirrored(true, l).mirrored(true, l) == p && p.mirrored(false, l).mirrored(false, l) == p
+    // Mirrored both ways is the same as half a turn.
+    assert p.mirrored(true, l).mirrored(false, l) == p.turned(true, l).turned(true, l)
+}
+
+test "a turned brush turns every picture the same way as the whole" {
+    // A point of a picture goes where the turned brush puts it, whatever was done before.
+    for turn in 0u32..8 {
+        let (x, y) = turned_sides(turn)
+        let (lx, ly) = turned_sides(turn_left(turn))
+        assert std.f64.abs(lx.x + x.y) < 0.001 && std.f64.abs(lx.y - x.x) < 0.001 && std.f64.abs(ly.x + y.y) < 0.001 && std.f64.abs(ly.y - y.x) < 0.001
+        let (mx, my) = turned_sides(mirror(turn, true))
+        assert std.f64.abs(mx.x + x.x) < 0.001 && std.f64.abs(mx.y - x.y) < 0.001 && std.f64.abs(my.x + y.x) < 0.001 && std.f64.abs(my.y - y.y) < 0.001
+        let (ux, uy) = turned_sides(mirror(turn, false))
+        assert std.f64.abs(ux.x - x.x) < 0.001 && std.f64.abs(ux.y + x.y) < 0.001 && std.f64.abs(uy.x - y.x) < 0.001 && std.f64.abs(uy.y + y.y) < 0.001
+    }
+}
+
+test "hexagons keep their neighbors in every row" {
+    let l = Lattice { layout: .Hexagon }
+    let b = Board {}
+    // A cell and the one to its upper right, in an even row.
+    b.put(0, 0, "a")
+    b.put(0, 1, "b")
+    let p = b.pick(patch_of((0, 0), (0, 1)), (0, 0))
+    b.stamp(p, (5, 3), (5, 3), l)
+    assert b.at(5, 3) == .Some(("a", 0u32)) && b.at(6, 4) == .Some(("b", 0u32))
+    let near = l.middle(6, 4).sub(l.middle(5, 3))
+    let was = l.middle(0, 1).sub(l.middle(0, 0))
+    assert near.sub(was).length() < 0.0001
+    // The mirror of the upper right is the upper left.
+    let m = p.mirrored(true, l)
+    let c = Board {}
+    c.stamp(m, (0, 0), (0, 0), l)
+    assert c.at(-1, 1) == .Some(("b", 4u32))
+    assert m.mirrored(true, l) == p
+}
+
+test "moving cells and the way between two" {
+    let (b, l) = (Board {}, Lattice {})
+    b.put(0, 0, "a")
+    b.put(1, 1, "b")
+    b.put(2, 0, "c")
+    b.shift(patch_of((0, 0), (1, 1)), (1, 0), l)
+    // The gap at the lower right left the tile that was there.
+    assert rows(b) == "0 1: 1 3 | 1 2: 2"
+    assert cells_between((0, 0), (3, 1)) == [(1, 0), (2, 1), (3, 1)] && cells_between((2, 2), (2, 2)).is_empty()
+}
+
+test "a sheet lies in a palette as in its picture" {
+    let p: Vec<Piece> = [Piece { x: 0, y: 0, w: 16, h: 16 }, Piece { x: 18, y: 0, w: 16, h: 16 }, Piece { x: 0, y: 18, w: 16, h: 16 }, Piece { x: 20, y: 18, w: 16, h: 16 }]
+    assert sheet_cells(p) == [(0, 0), (1, 0), (0, -1), (1, -1)]
+}
+
+test "painting writes the files of new tiles" {
+    let k = Kinds.standard()?
+    let p = k.make("Tilemap")
+    let b = k.board(p)
+    b.put(2, -1, "Assets/Ground.tile", 3)
+    b.write(k, mut p)
+    assert k.texts(p, "cells") == ["-1 2: 1^3"] && k.assets(p, "tiles") == ["Assets/Ground.tile"]
+    assert k.board(p) == b
+}
+
+test "the lines of a grid and the edge of some cells" {
+    let l = Lattice { size: math.DVec3 { x: 2.0, y: 1.0, z: 0.0 } }
+    assert l.cells_in(math.DVec2 { x: 0.5, y: 0.5 }, math.DVec2 { x: 5.0, y: 1.5 }) == Patch { x: -1, y: -1, w: 5, h: 4 }
+    assert l.lines(Patch { x: 0, y: 0, w: 2, h: 3 }).len() == 7 && l.edge(Patch { x: 0, y: 0, w: 2, h: 3 }).len() == 4
+    // Two hexagons side by side share one of their twelve sides.
+    let h = Lattice { layout: .Hexagon }
+    assert h.edge(Patch { x: 0, y: 0, w: 2, h: 1 }).len() == 10 && h.edge(Patch { x: 3, y: 1 }).len() == 6
+}

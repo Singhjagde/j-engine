@@ -130,10 +130,12 @@ pub struct Lattice {
     flat: bool = false
 }
 
+/// Reads a Grid or a palette, whose cells have no gaps and always stand upright.
 pub fn Kinds.lattice(k: Kinds, grid: Part) -> Lattice {
+    let real = k.of(grid).name == "Grid"
     Lattice {
         layout: match k.picked(grid, "cell_layout") { "Hexagon" => .Hexagon, "Isometric" => .Isometric, _ => .Rectangle }
-        size: k.vector(grid, "cell_size").vec3(), gap: k.vector(grid, "cell_gap").vec3(), flat: k.of(grid).name == "Grid" && k.picked(grid, "cell_swizzle") == "XZY"
+        size: k.vector(grid, "cell_size").vec3(), gap: if real { k.vector(grid, "cell_gap").vec3() } else { math.DVec3 { x: 0.0, y: 0.0, z: 0.0 } }, flat: real && k.picked(grid, "cell_swizzle") == "XZY"
     }
 }
 

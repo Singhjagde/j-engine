@@ -35,7 +35,7 @@ fn App.run(mut a: App, act: Act) needs { Desk } {
         .PasteInside => { let text = a.clip.clone(); a.paste_objects(text, true) }
         .Duplicate => { if files { a.duplicate_files() } else { a.duplicate_objects() } }
         .Rename => { if files { let path = a.chosen_file(); a.layout.open(.Project, a.dock_room()); a.start_file_name(path) } else { let id = a.doc.active(); a.layout.open(.Hierarchy, a.dock_room()); a.rename_object(id) } }
-        .Delete => { if files { a.ask_trash() } else { a.delete_objects() } }
+        .Delete => { if a.has_cells() { a.delete_cells() } else if files { a.ask_trash() } else { a.delete_objects() } }
         .Frame => a.frame_chosen()
         .LockView => { let n = a.view_at(); a.frame_chosen(); a.views[n].follow = if a.views[n].follow == a.doc.active() { 0 } else { a.doc.active() } }
         .Search => a.show(.Search)
@@ -95,7 +95,8 @@ fn App.run(mut a: App, act: Act) needs { Desk } {
         .Licenses => a.show(.Licenses)
         .About => a.show(.About)
 
-        .Tool(i) => { a.tools.tool = i; a.changed() }
+        .Tool(i) => { a.tools.tool = i; a.stop_painting(); a.changed() }
+        .Brush(i) => { if i < 7 { a.start_painting(paint_tools()[i].0) } else { a.turn_brush(i - 7) } }
         .Pivot => { a.tools.center = !a.tools.center; a.changed() }
         .Space => { a.tools.local = !a.tools.local; a.changed() }
         .FlipSnap => { a.tools.grid_snap = !a.tools.grid_snap; if a.tools.grid_snap { a.tools.local = false }; a.changed() }

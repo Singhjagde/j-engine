@@ -41,6 +41,14 @@ fn App.show_tile(mut a: App, path: str) {
     a.ui.close()
 }
 
+/// The Inspector of a palette leads to the window where its tiles are.
+fn App.palette_button(mut a: App, path: str) {
+    a.ui.group(w: gui.GROW, pad: gui.edges(8.0))
+    a.ui.fill()
+    if a.ui.button("Open Tile Palette") { a.open_palette(path); a.open_win(.TilePalette) }
+    a.ui.close()
+}
+
 /// How the three signs of a rule show: anything, the same tile, and no such tile.
 priv fn next_sign(s: u8) -> u8 { if s == '.' { '#' } else if s == '#' { 'x' } else { '.' } }
 
