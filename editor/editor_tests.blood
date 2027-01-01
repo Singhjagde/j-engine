@@ -1203,3 +1203,33 @@ test "arrows with Shift choose several files" {
         assert s.does("key Right") && s.app.work.files.chosen == ["Assets/B.txt"]
     }
 }
+
+test "pictures in a new 2D scene keep their colors" {
+    provide { std.sys.Host, editor.Desk.InMemory } {
+        let s = session()?
+        assert s.does("click \"New project\"\nclick \"2D\"\nclick \"Create project\"\nwait 0.1\nsee \"Hierarchy\"\nadd circle\nsave")
+        // Neither view changes them: the Scene view and the game both follow these settings.
+        let (k, light) = (s.app.kinds.clone(), s.app.doc.scene.light.clone())
+        assert k.picked(light, "tonemapping") == "None" && k.number(light, "bloom") == 0.0 && k.number(light, "vignette") == 0.0
+        assert s.gets("Assets/Scenes/SampleScene.scene").contains("\"lighting\": {\"tonemapping\": \"None\", \"bloom\": 0, \"vignette\": 0}")
+    }
+}
+
+test "the palette fits its window again when that gets another size" {
+    provide { std.sys.Host, editor.Desk.InMemory } {
+        let s = started()?
+        s.app.make(.Tiles, 0)
+        s.app.make_palette("A", 0)
+        s.app.open_win(.TilePalette)
+        for _ in 0..3 { s.show([]) }
+        for y in 0i32..6i32 { s.app.add_to_palette(["Assets/A.tile"], (0, -y)) }
+        // Under the Hierarchy there is little room.
+        assert s.does("drag \"Tile Palette\" to 100 480\nwait 0.3")
+        let little = s.app.painter.zoom
+        assert s.does("size 1280 1300\nwait 0.3") && s.app.painter.zoom > little * 1.5
+        // What someone zoomed by hand stays.
+        assert s.does("move \"Palette tiles\"\nscroll 2\nwait 0.1")
+        let own = s.app.painter.zoom
+        assert s.does("size 1280 800\nwait 0.3") && s.app.painter.zoom == own
+    }
+}

@@ -2,15 +2,15 @@
 
 A free game engine with an editor modeled on the layout and way of working of [Unity](https://unity.com), written in the [Blood](https://github.com/anomalyco/blood) language. The editor runs as a program on a computer and as a page in a browser. Everything can also be done from a terminal, so that Claude Code and other AI coding tools can work with it.
 
-![A small game running in the editor: a blue ball collects coins that turn. The Inspector shows the fields of its script, and the Console what it says](docs/plan/editor-0.4.0.png)
+![A small 2D game running in the editor at night: a hero in a red shirt jumps and knocks a crate over, under a lantern and the moon. Around the game are the Hierarchy, the Tile Palette, the Animation window and the Inspector](docs/plan/editor-0.5.0.png)
 
 | Stage | What you can do after it | |
 | --- | --- | --- |
 | 1. The editor window | Open it, look around and make a project | done |
 | 2. Building a scene | Put a scene together with the mouse, and play it | done |
 | 3. Scripts in Blood | Write a script and see the change at once | done |
-| 4. 3D worlds | Models, sky, effects and better light. Materials, lights, shadows and physics work already | next |
-| 5. 2D | Sprites, tile maps, 2D physics and lights | |
+| 4. 3D worlds | Models, sky, effects and better light. Materials, lights, shadows and physics work already | begun |
+| 5. 2D | Sprites, tile maps, 2D physics and lights | done |
 | 6. Animation, sound and game menus | | |
 | 7. Easy mode | Make a game from ready-made parts, without code | |
 | 8. Build and share | Web, Windows, Linux, Mac, Android, iPhone | |
@@ -55,6 +55,10 @@ In the browser, projects stay inside the browser on your computer. They cannot b
 - **Prefabs:** drag an object into the Project window to keep it as a prefab. Copies follow their prefab, and what a copy has of its own is bold and can be applied or taken back. Prefabs can hold other prefabs.
 - **Play:** the Game window shows what the cameras see, while physics moves things. When you stop, the scene is as before.
 - **Scripts:** write how an object behaves in the Blood language, and add it like any other component. Its fields show in the Inspector, mistakes show in the Console with their line, and a changed script is ready in a second or two. The [scripting guide](docs/SCRIPTING.md) has examples and everything that scripts can do. Scripts run in the program for computers, not in the browser yet.
+- **2D games:** sprites with sorting layers, masks and stretching borders, and pixels that stay sharp. The Sprite Editor cuts a sheet into sprites by itself, by size or by hand.
+- **Tilemaps:** paint levels with the Tile Palette: brush, box, fill, eraser and picker, on squares, hexagons or diamonds. Rule tiles choose the right edge by themselves, and tiles can move.
+- **2D physics and light:** boxes, circles, capsules, drawn shapes and whole tilemaps as colliders, joints, platforms that let you jump through, and lights that throw shadows.
+- **Animation from pictures:** drag several pictures into the scene, or arrange them in the Animation window. Scripts start and change animations.
 - **Input:** keyboard, mouse and gamepad, with names such as Jump that people can give other keys.
 - **Data files:** describe an item, an enemy or a level once, and fill in as many files of it as you like.
 - **Profiler:** shows what each frame costs, down to the single function of a script.
@@ -63,7 +67,7 @@ In the browser, projects stay inside the browser on your computer. They cannot b
 - **Undo** for everything in a scene, with a list of steps.
 - **Window:** tabs that you drag to another place or let float, saved layouts, a dark and a light theme, every shortcut can change, and windows down to the width of a phone.
 
-Not there yet: 3D models from files, terrain, sound, animation, menus for games, and building games. Buttons for them are gray.
+Not there yet: 3D models from files, terrain, sound, animation of anything but pictures, menus for games, and building games. Buttons for them are gray.
 
 ## Work with an AI, or from a terminal
 
@@ -81,7 +85,7 @@ bengine scene add Sphere name=Ball "position=[0,3,0]" Rigidbody
 bengine play "hold D 1" --objects --shot ball.png
 ```
 
-The first one makes a project in the folder where you are, and the others belong into the project's folder. `play` runs the game without a window, presses the keys, prints the Console and where everything is, and saves a picture. `bengine check` finds mistakes, and `bengine describe components` explains what there is. Put the `bin` folder into your PATH, or write the whole path of `bengine.exe`.
+The first one makes a project in the folder where you are, and the others belong into the project's folder. `play` runs the game without a window, presses the keys, prints the Console and where everything is, and saves a picture. `bengine use` does one step after the other, such as cutting pictures into sprites and painting tiles; `bengine describe steps` lists them. `bengine check` finds mistakes, and `bengine describe components` explains what there is. Put the `bin` folder into your PATH, or write the whole path of `bengine.exe`.
 
 ## Where it was tested
 

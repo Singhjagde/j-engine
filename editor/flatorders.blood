@@ -62,7 +62,7 @@ fn App.order_slice(mut a: App, words: Vec<str>) -> str needs { Desk } fails { Tr
     let root = a.work.path.clone()
     a.work.files.look(a.kinds, root)
     if a.sprites.single { return "$path is one sprite" }
-    "Cut $path into ${a.sprites.list.len()} sprites: ${std.text.join([s.name.clone() for s in a.sprites.list], ", ")}"
+    "Cut $path into ${a.sprites.list.len()} ${if a.sprites.list.len() == 1 { "sprite" } else { "sprites" }}: ${std.text.join([s.name.clone() for s in a.sprites.list], ", ")}"
 }
 
 /// The sprites that a word means: a whole sheet, one sprite by its name, or some by their places, such as

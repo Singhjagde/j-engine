@@ -199,11 +199,13 @@ priv fn App.palette_canvas(mut a: App) needs { Desk } {
     let here = a.board_now(true)
     if here.is_none() || r.w < 8.0 { a.ui.close(); return }
     let b = here ?? scene.Board {}
-    if a.painter.zoom <= 0.0 {
+    let side = l.size.x.to_f32()
+    if a.painter.zoom <= 0.0 || a.painter.fit_w > 0.0 && (a.painter.fit_w != r.w || a.painter.fit_h != r.h) {
+        a.painter.fit_w = r.w
+        a.painter.fit_h = r.h
         let (low, high) = room_of(l, b)
         let (w, h) = ((high.x - low.x).to_f32(), (high.y - low.y).to_f32())
-        let most = 64.0 / std.f32.max(l.size.x.to_f32(), 0.0001)
-        a.painter.zoom = std.f32.min(std.f32.min((r.w - 24.0) / std.f32.max(w, 0.0001), (r.h - 24.0) / std.f32.max(h, 0.0001)), most)
+        a.painter.zoom = std.f32.clamp(std.f32.min((r.w - 24.0) / std.f32.max(w, 0.0001), (r.h - 24.0) / std.f32.max(h, 0.0001)), 4.0 / side, 64.0 / side)
         a.painter.x = (low.x + high.x) * 0.5
         a.painter.y = (low.y + high.y) * 0.5
     }
@@ -211,18 +213,18 @@ priv fn App.palette_canvas(mut a: App) needs { Desk } {
     let free = !a.ui.is_covered()
     // The wheel zooms around the mouse. The middle or the right button moves the cells, and Alt with the left one.
     let turned = a.ui.input.scroll_y
-    let side = l.size.x.to_f32()
     if m.over && turned != 0.0 && free {
         let (old, new) = (a.painter.zoom, std.f32.clamp(a.painter.zoom * std.f32.pow(1.15, std.f32.clamp(turned, -5.0, 5.0)), 4.0 / side, 400.0 / side))
         a.painter.x += ((mx - r.w * 0.5) * (1.0 / old - 1.0 / new)).to_f64()
         a.painter.y -= ((my - r.h * 0.5) * (1.0 / old - 1.0 / new)).to_f64()
         a.painter.zoom = new
+        a.painter.fit_w = 0.0
         a.ui.input.scroll_y = 0.0
         a.ui.again = true
     }
     if m.over && free && (a.ui.input.pressed[1] || a.ui.input.pressed[2] || m.pressed && a.ui.input.mods.alt) { a.painter.pan = true }
     if !(a.ui.input.down[0] || a.ui.input.down[1] || a.ui.input.down[2]) { a.painter.pan = false }
-    if a.painter.pan { a.ui.cursor = .Hand; a.painter.x -= (a.ui.input.dx / a.ui.scale / a.painter.zoom).to_f64(); a.painter.y += (a.ui.input.dy / a.ui.scale / a.painter.zoom).to_f64() }
+    if a.painter.pan { a.ui.cursor = .Hand; a.painter.fit_w = 0.0; a.painter.x -= (a.ui.input.dx / a.ui.scale / a.painter.zoom).to_f64(); a.painter.y += (a.ui.input.dy / a.ui.scale / a.painter.zoom).to_f64() }
     let s = Sheetmap { w: r.w, h: r.h, x: a.painter.x, y: a.painter.y, zoom: a.painter.zoom }
 
     let goes = if a.painter.going is .Some(g) { g.palette } else { false }

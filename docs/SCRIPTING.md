@@ -170,6 +170,8 @@ pub fn Digger.update(mut me: Digger, mut g: play.Game) {
 
 2D physics is a world of its own: a Rigidbody 2D only meets 2D colliders, and `g.raycast_2d`, `g.overlap_circle` and the others only find those. `g.add_force`, `g.linear_velocity` and `g.set_linear_velocity` work with both kinds.
 
+When a hero sticks to a wall that it jumps against, the two rub on each other. Make a file with **Assets > Create > 2D > Physics Material 2D**, set its Friction to 0, and choose it as the Material of the hero's collider.
+
 ## Keys, mouse and gamepad
 
 `g.get_axis("Horizontal")` and `g.get_button_down("Jump")` use the names in **Edit > Project Settings > Input Manager**, where people can give them other keys. `Horizontal`, `Vertical`, `Jump`, `Fire1`, `Fire2`, `Fire3`, `Mouse X`, `Mouse Y` and `Mouse ScrollWheel` are there from the start, and the gamepad moves them too.

@@ -40,6 +40,9 @@ struct Painter {
     ghost_key: Option<GhostKey> = .None
     /// How many points a meter takes up in the window, and which place is in its middle. 0 fits everything in.
     zoom: f32 = 0.0
+    /// The room that everything was fitted into. It fits again in another room until someone zooms or moves.
+    fit_w: f32 = 0.0
+    fit_h: f32 = 0.0
     x: f64 = 0.0
     y: f64 = 0.0
     pan: bool = false
