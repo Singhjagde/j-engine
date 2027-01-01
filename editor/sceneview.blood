@@ -16,7 +16,8 @@ struct View {
     flat: bool = false
     two_d: bool = false
     /// How it looked before the 2D mode.
-    before: (Look, bool) = (Look {}, false)
+    before: Look = Look {}
+    before_flat: bool = false
     shade: Shade = .Shaded
     sky: bool = true
     effects: bool = true
@@ -31,7 +32,7 @@ struct View {
     over: Grip = .Nothing
     drag: Drag = Drag {}
     /// Where and when a button went down.
-    press: (f32, f32) = (0.0, 0.0)
+    press: Point = Point {}
     press_time: f64 = 0.0
     /// The object that the view follows.
     follow: u64 = 0
@@ -62,6 +63,8 @@ struct Tools {
     size_by: f64 = 1.0
     /// Steps without holding Ctrl.
     steps: bool = false
+    /// The layers that show, one bit for each.
+    layers: u32 = 0xffff_ffff
 }
 fn Tools.now(t: Tools) -> Tool { all_tools().get_cloned(t.tool) ?? .Move }
 
@@ -69,13 +72,13 @@ fn Look.turn(l: Look) -> math.DQuat { math.DQuat.from_rotation_y(l.yaw * 0.017_4
 fn Look.ahead(l: Look) -> math.DVec3 { l.turn().mul_vec3(math.DVec3.Z) }
 fn Look.away(l: Look, angle: f64) -> f64 { l.size / std.f64.sin(angle * 0.008_726_646_259_971_648) }
 
-fn View.eye_now(v: View, angle: f64) -> render.Eye {
+fn View.eye_now(v: View, angle: f64, layers: u32) -> render.Eye {
     let away = v.now.away(angle)
     let far = std.f64.max(1000.0, away * 20.0)
     render.Eye {
         position: v.now.pivot.sub(v.now.ahead().scale(if v.flat { far * 0.5 } else { away })).to_f32(), turn: v.now.turn().to_f32(), angle: angle.to_f32(), flat: v.flat, half: v.now.size.to_f32()
         near: (if v.flat { 0.0 } else { std.f64.clamp(away * 0.01, 0.01, 0.3) }).to_f32(), far: far.to_f32(), sky: v.sky && !v.flat && !v.two_d, back: gfx.Color { r: 0.22, g: 0.22, b: 0.22, a: 1.0 }
-        post: v.effects, shadows: v.lights, unlit: v.shade == .Unlit || v.two_d
+        mask: layers, post: v.effects, shadows: v.lights, unlit: v.shade == .Unlit || v.two_d
     }
 }
 
@@ -92,7 +95,7 @@ fn App.is_locked(a: App, id: u64) -> bool {
     false
 }
 
-fn App.show_scene(mut a: App, mut g: gfx.Gpu, n: u64) {
+fn App.show_scene(mut a: App, mut g: gfx.Gpu, n: u64) needs { Desk } {
     a.scene_bar(n)
     let id = a.ui.key("view")
     let r = a.ui.rect(id)
@@ -110,7 +113,7 @@ fn App.show_scene(mut a: App, mut g: gfx.Gpu, n: u64) {
         if picture.id != 0 { a.ui.draw_picture(gui.Rect { w: r.w, h: r.h }, picture) }
         a.stage.open(mut a.draw, mut g)
         let angle = a.prefs.number("Scene View", "field_of_view")
-        let f = Frame { eye: a.views[n].eye_now(angle), w: r.w, h: r.h, at: math.Vec3.ZERO, turn: math.Quat.IDENTITY }
+        let f = Frame { eye: a.views[n].eye_now(angle, a.tools.layers), w: r.w, h: r.h, at: math.Vec3.ZERO, turn: math.Quat.IDENTITY }
         a.steer(n, id, r, f)
         a.glide(n)
         a.look_for_view(n, r)
@@ -185,7 +188,7 @@ priv fn App.steer(mut a: App, n: u64, id: u64, r: gui.Rect, f: Frame) {
         if a.views[n].over != over { a.views[n].over = over; a.ui.again = true }
     }
     if a.views[n].grab == .Nothing {
-        a.views[n].press = (x, y)
+        a.views[n].press = Point { x, y }
         a.views[n].press_time = i.time
         if m.middle { a.views[n].grab = if mods.alt && !a.views[n].two_d { .Orbit } else { .Pan } }
         if m.right { a.views[n].grab = if mods.alt { .Zoom } else if a.views[n].two_d { .Pan } else { .Wait } }
@@ -221,7 +224,7 @@ priv fn App.steer(mut a: App, n: u64, id: u64, r: gui.Rect, f: Frame) {
         .Wait => { if !near(a.views[n].press, x, y) || i.time - a.views[n].press_time > 0.25 || i.is_held('W') || i.is_held('A') || i.is_held('S') || i.is_held('D') { a.views[n].grab = .Fly }; a.ui.wake_in(0.05) }
         .Fly => { a.fly(n, right, up, ahead); return }
         .Handle => { a.drag_handle(n, x, y) }
-        .Box => { if !near(a.views[n].press, x, y) { let (px, py) = a.views[n].press; let b = gui.Rect { x: std.f32.min(px, x), y: std.f32.min(py, y), w: std.f32.abs(x - px), h: std.f32.abs(y - py) }; a.ui.draw_box(b, gfx.Color { r: 0.45, g: 0.62, b: 0.9, a: 0.18 }, radius: gui.corners(0.0), border: gfx.Color { r: 0.62, g: 0.76, b: 0.98, a: 0.9 }, width: 1.0) } }
+        .Box => { if !near(a.views[n].press, x, y) { let Point { x: px, y: py } = a.views[n].press; let b = gui.Rect { x: std.f32.min(px, x), y: std.f32.min(py, y), w: std.f32.abs(x - px), h: std.f32.abs(y - py) }; a.ui.draw_box(b, gfx.Color { r: 0.45, g: 0.62, b: 0.9, a: 0.18 }, radius: 0.0, border: gfx.Color { r: 0.62, g: 0.76, b: 0.98, a: 0.9 }, width: 1.0) } }
         .Nothing => {}
     }
     if m.over && i.scroll_y != 0.0 {
@@ -243,7 +246,7 @@ priv fn App.steer(mut a: App, n: u64, id: u64, r: gui.Rect, f: Frame) {
         for (key, d) in [(gui.UP, if to { up } else { ahead }), (gui.DOWN, (if to { up } else { ahead }).neg()), (gui.RIGHT, right), (gui.LEFT, right.neg())] { if a.ui.input.take_key(key).is_some() { a.views[n].goal.pivot = a.views[n].goal.pivot.add(d.scale(step)); a.ui.again = true } }
     }
 }
-priv fn near(p: (f32, f32), x: f32, y: f32) -> bool { std.f32.abs(p.0 - x) < 4.0 && std.f32.abs(p.1 - y) < 4.0 }
+priv fn near(p: Point, x: f32, y: f32) -> bool { std.f32.abs(p.x - x) < 4.0 && std.f32.abs(p.y - y) < 4.0 }
 
 priv fn App.turn_view(mut a: App, n: u64, x: f64, y: f64) {
     let speed = a.prefs.number("Scene View", "orbit_speed")
@@ -262,7 +265,8 @@ priv fn App.fly(mut a: App, n: u64, right: math.DVec3, up: math.DVec3, ahead: ma
     let eye = a.views[n].now.pivot.sub(ahead.scale(a.views[n].now.away(angle)))
     a.turn_view(n, i.turn_x.to_f64() * 0.16, i.turn_y.to_f64() * 0.16)
     let way = math.DVec3 { x: 0.0, y: 0.0, z: 0.0 }
-    for (key, d) in [('W', ahead), ('S', ahead.neg()), ('D', right), ('A', right.neg()), ('E', up), ('Q', up.neg())] { if i.is_held(key.to_u32()) { way = way.add(d) } }
+    let ways: Vec<(u32, math.DVec3)> = [('W', ahead), ('S', ahead.neg()), ('D', right), ('A', right.neg()), ('E', up), ('Q', up.neg())]
+    for (key, d) in ways { if i.is_held(key) { way = way.add(d) } }
     let own = a.views[n].fly_speed
     let speed = (if own > 0.0 { own } else { a.prefs.number("Scene View", "camera_speed") }) * if i.mods.shift { 4.0 } else { 1.0 }
     let want = way.normalize_or_zero().scale(speed)
@@ -327,10 +331,11 @@ fn App.flip_2d(mut a: App, n: u64) {
     if a.views[n].two_d {
         a.views[n].two_d = false
         let pivot = a.views[n].goal.pivot
-        a.views[n].goal = Look { pivot, size: a.views[n].goal.size, ..a.views[n].before.0 }
-        a.views[n].flat = a.views[n].before.1
+        a.views[n].goal = Look { pivot, size: a.views[n].goal.size, ..a.views[n].before }
+        a.views[n].flat = a.views[n].before_flat
     } else {
-        a.views[n].before = (a.views[n].goal, a.views[n].flat)
+        a.views[n].before = a.views[n].goal
+        a.views[n].before_flat = a.views[n].flat
         a.views[n].two_d = true
         a.views[n].flat = true
         let yaw = a.views[n].now.yaw
@@ -461,7 +466,7 @@ priv fn with_number(v: math.DVec3, i: u64, x: f64) -> math.DVec3 { match i { 0 =
 /// The place on the nearest surface under the mouse that does not belong to what is chosen.
 priv fn App.surface_under(a: App, f: Frame, x: f32, y: f32) -> Option<math.Vec3> {
     let (from, way) = f.ray(x, y)
-    for (i, d) in a.draw.pick_all(a.stage.seen, from, way) {
+    for (i, d) in a.draw.pick_all(a.stage.seen, from, way, a.tools.layers) {
         let id = a.stage.seen.things[i].id
         if !a.doc.chosen.any({ c => a.doc.scene.is_inside(id, c) }) { return .Some(from.add(way.scale(d))) }
     }
@@ -470,8 +475,8 @@ priv fn App.surface_under(a: App, f: Frame, x: f32, y: f32) -> Option<math.Vec3>
 
 /// Ends a click or a box: chooses what is under the mouse or inside the box.
 priv fn App.end_box(mut a: App, n: u64, f: Frame, x: f32, y: f32, add: bool, flip: bool) {
-    let (px, py) = a.views[n].press
-    if near((px, py), x, y) {
+    let Point { x: px, y: py } = a.views[n].press
+    if near(Point { x: px, y: py }, x, y) {
         let found = a.objects_at(n, f, x, y)
         if found.is_empty() { if !add && !flip { a.choose([]) }; return }
         // A click on what is chosen already goes on to what lies behind it.
@@ -499,13 +504,13 @@ priv fn App.objects_at(a: App, n: u64, f: Frame, x: f32, y: f32) -> Vec<u64> {
     let out: Vec<u64> = []
     if a.views[n].gizmos { for s in a.views[n].signs { if f.point(s.at) is .Some(p) { if std.f32.abs(p.0 - x) < 14.0 && std.f32.abs(p.1 - y) < 14.0 && !a.is_locked(s.id) && !out.contains(s.id) { out.push(s.id) } } } }
     let (from, way) = f.ray(x, y)
-    for (i, _) in a.draw.pick_all(a.stage.seen, from, way) { let id = a.stage.seen.things[i].id; if !out.contains(id) && !a.is_locked(id) { out.push(id) } }
+    for (i, _) in a.draw.pick_all(a.stage.seen, from, way, a.tools.layers) { let id = a.stage.seen.things[i].id; if !out.contains(id) && !a.is_locked(id) { out.push(id) } }
     out
 }
 
 /// Works out what the view draws this time: its camera, the grid, the handles and the lines.
 priv fn App.look_for_view(mut a: App, n: u64, r: gui.Rect) {
-    let eye = a.views[n].eye_now(a.prefs.number("Scene View", "field_of_view"))
+    let eye = a.views[n].eye_now(a.prefs.number("Scene View", "field_of_view"), a.tools.layers)
     let f = Frame { eye, w: r.w, h: r.h, at: math.Vec3.ZERO, turn: math.Quat.IDENTITY }
     let help = render.Helpers { edge: a.prefs.color("Colors", "selected_outline"), inner_edge: a.prefs.color("Colors", "selected_children_outline"), wires: a.views[n].shade == .ShadedWire, only_wires: a.views[n].shade == .Wire }
     if a.views[n].grid && a.tools.grid_strength > 0.0 { help.grid = .Some(a.grid_now(n, r.h)) }
@@ -513,7 +518,7 @@ priv fn App.look_for_view(mut a: App, n: u64, r: gui.Rect) {
     if a.handle_frame(f) is .Some(h) {
         let tool = a.tools.now()
         let corners: Vec<math.Vec3> = if tool == .Rect { a.rect_corners(h).0 } else { [] }
-        let over = if a.views[n].grab == .Handle { a.views[n].drag.grip } else if a.views[n].grab == .Nothing { a.views[n].over } else { .Nothing }
+        let over: Grip = if a.views[n].grab == .Handle { a.views[n].drag.grip } else if a.views[n].grab == .Nothing { a.views[n].over } else { .Nothing }
         // While the handles turn something, they keep lying as they did.
         let place = if a.views[n].grab == .Handle && a.tools.local == false { if a.views[n].drag.frame is .Some(old) { Frame { turn: old.turn, ..h } } else { h } } else { h }
         if tool == .Rect { place.at = h.at }
@@ -542,7 +547,7 @@ priv const SIGN: f32 = 92.0
 /// The sign at the corner: three colored cones and three gray ones around a cube.
 priv fn App.axis_sign(a: App, n: u64, r: gui.Rect, mut help: render.Helpers) {
     let s = a.ui.scale
-    help.corner_at = ((r.w - SIGN - 6.0) * s, 6.0 * s, SIGN * s, SIGN * s)
+    help.corner_at = render.Area { x: (r.w - SIGN - 6.0) * s, y: 6.0 * s, w: SIGN * s, h: SIGN * s }
     if r.w < SIGN * 1.8 || r.h < SIGN * 1.5 { return }
     let turn = a.views[n].now.turn().to_f32()
     help.corner_eye = render.Eye { position: turn.mul_vec3(math.Vec3.Z).scale(-5.0), turn, angle: 36.0, flat: a.views[n].flat, half: 1.62, near: 0.5, far: 20.0 }
@@ -588,8 +593,6 @@ priv fn App.sign_part(a: App, n: u64, r: gui.Rect) -> Option<(u64, bool)> {
 /// The pictures that stand for cameras and lights.
 priv fn App.show_signs(mut a: App, n: u64) {
     let size = a.prefs.number("Scene View", "icon_size").to_f32()
-    let id = a.ui.key("view")
-    let _ = id
     let (w, h) = (a.views[n].screen.width.to_f32() / a.ui.scale, a.views[n].screen.height.to_f32() / a.ui.scale)
     let f = Frame { eye: a.views[n].eye, w, h, at: math.Vec3.ZERO, turn: math.Quat.IDENTITY }
     for s in a.views[n].signs.clone() {
@@ -620,7 +623,7 @@ priv fn App.view_overlays(mut a: App, mut g: gfx.Gpu, n: u64, r: gui.Rect) {
     if a.views[n].grab == .Handle && a.views[n].drag.moved && !a.views[n].drag.note.is_empty() && !a.views[n].drag.note.starts_with("rect") {
         let (x, y) = a.ui.mouse()
         let note = a.views[n].drag.note.clone()
-        a.ui.draw_box(gui.Rect { x: x - r.x + 16.0, y: y - r.y - 24.0, w: a.ui.measure(note) + 12.0, h: 20.0 }, gui.fade(t.popup, 0.95), radius: gui.corners(3.0))
+        a.ui.draw_box(gui.Rect { x: x - r.x + 16.0, y: y - r.y - 24.0, w: a.ui.measure(note) + 12.0, h: 20.0 }, gui.fade(t.popup, 0.95), radius: 3.0)
         a.ui.draw_text(note, x - r.x + 22.0, y - r.y - 14.0, 0.0, a.ui.text_size, t.text_strong)
     }
     a.camera_preview(mut g, n, r)

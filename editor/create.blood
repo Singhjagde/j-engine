@@ -97,11 +97,11 @@ fn App.to_end(mut a: App, first: bool) {
     a.acting(if first { "Set as First Sibling" } else { "Set as Last Sibling" })
 }
 
-/// Adds a component to every chosen object, with those that it needs. `kind` is its place in the table.
-fn App.add_part(mut a: App, kind: u64) {
+/// Adds a component to objects, with those that it needs. `kind` is its place in the table.
+fn App.add_part(mut a: App, objects: Vec<u64>, kind: u64) {
     let k = a.kinds.list[kind]
     let (name, label) = (k.name.clone(), k.label.clone())
-    for id in a.doc.chosen.clone() {
+    for id in objects {
         for n in a.kinds.list[kind].needs.clone() {
             let need = a.kinds.find(n) ?? 0
             if a.doc.scene.copy_of(id).part(need).is_none() { let p = a.kinds.make_at(need); a.doc.scene.change(id) { mut o => o.parts.push(p.clone()) } }

@@ -23,6 +23,9 @@ struct Frame {
     turn: math.Quat
 }
 
+/// A place on the screen, or a way.
+@derive(Copy, Eq, Show) struct Point { x: f32 = 0.0, y: f32 = 0.0 }
+
 /// What goes on while somebody drags a handle.
 @derive(std.Default)
 struct Drag {
@@ -34,7 +37,7 @@ struct Drag {
     /// Where the ray of the mouse met the handle when it began.
     start: math.Vec3 = math.Vec3 { x: 0.0, y: 0.0, z: 0.0 }
     /// The way on the screen that turns a ring.
-    way: (f32, f32) = (1.0, 0.0)
+    way: Point = Point { x: 1.0 }
     /// The places of the chosen objects when it began.
     old: Vec<(u64, math.DMat4, scene.Place)> = []
     /// Words beside the mouse, such as the angle.
@@ -143,7 +146,7 @@ fn Frame.over(f: Frame, tool: Tool, x: f32, y: f32, corners: Vec<math.Vec3>) -> 
             let last: Option<(f32, f32)> = .None
             for n in 0..49u32 {
                 let p = ring_point(f, normal, a, ring, n.to_f32() / 48.0 * 6.283_185_5)
-                let here = if f.behind(p) { .None } else { f.point(p) }
+                let here: Option<(f32, f32)> = if f.behind(p) { .None } else { f.point(p) }
                 if last is .Some(q) { if here is .Some(h) { let (d, _) = to_segment(x, y, q, h); if d < best { best = d; out = .Ring(i) } } }
                 last = here
             }
@@ -300,7 +303,7 @@ fn Drag.turned_by(d: Drag, x: f32, y: f32, snap: Snap) -> (math.DVec3, f64) {
         return (math.DVec3.from_f32(around), in_steps(long * 0.7, snap.turn_by))
     }
     let around = if d.grip is .Ring(i) { f.axis(i) } else { ahead }
-    let long = ((x - d.x) * d.way.0 + (y - d.y) * d.way.1).to_f64()
+    let long = ((x - d.x) * d.way.x + (y - d.y) * d.way.y).to_f64()
     (math.DVec3.from_f32(around), in_steps(long / 82.0 * 57.295_779_513, snap.turn_by))
 }
 
@@ -334,12 +337,13 @@ fn Drag.begin(f: Frame, grip: Grip, x: f32, y: f32) -> Drag {
         let normal = f.axis(i)
         let p = meet_ring(f, normal, from, way)
         let along = normal.cross(p.sub(f.at)).normalize_or_zero()
-        if f.point(p) is .Some(a) { if f.point(p.add(along.scale(f.size() * 0.1))) is .Some(b) { d.way = unit((b.0 - a.0, b.1 - a.1)) } }
+        if f.point(p) is .Some(a) { if f.point(p.add(along.scale(f.size() * 0.1))) is .Some(b) { d.way = unit(b.0 - a.0, b.1 - a.1) } }
     }
-    if grip == .ViewRing { if f.point(f.at) is .Some(m) { d.way = unit((y - m.1, m.0 - x)) } }
+    if grip == .ViewRing { if f.point(f.at) is .Some(m) { d.way = unit(y - m.1, m.0 - x) } }
     d
 }
-priv fn unit(v: (f32, f32)) -> (f32, f32) { let long = std.f32.sqrt(v.0 * v.0 + v.1 * v.1); if long < 0.0001 { (1.0, 0.0) } else { (v.0 / long, v.1 / long) } }
+/// The same way, one point long.
+priv fn unit(x: f32, y: f32) -> Point { let long = std.f32.sqrt(x * x + y * y); if long < 0.0001 { Point { x: 1.0 } } else { Point { x: x / long, y: y / long } } }
 
 /// The place on a ring that is nearest to a ray.
 priv fn meet_ring(f: Frame, normal: math.Vec3, from: math.Vec3, way: math.Vec3) -> math.Vec3 {

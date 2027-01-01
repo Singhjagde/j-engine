@@ -61,7 +61,7 @@ pub fn Doc.reveal(mut d: Doc, id: u64) { let at = d.scene.parent(id); while at !
 /// Forgets what was chosen and is gone.
 priv fn Doc.mend(mut d: Doc) { d.chosen = [id for id in d.chosen if d.scene.has(id)] }
 
-priv fn blank(k: scene.Kinds) -> Doc { Doc { scene: scene.Scene.start(k) } }
+fn blank(k: scene.Kinds) -> Doc { Doc { scene: scene.Scene.start(k) } }
 
 /// Chooses objects of the scene. Files that were chosen are let go, because the Inspector shows one kind
 /// of thing at a time.
@@ -97,7 +97,20 @@ fn App.redo(mut a: App) {
     a.doc.chosen = a.doc.history.redo(mut a.doc.scene)
     a.after_undo()
 }
-fn App.after_undo(mut a: App) { a.doc.mend(); for id in a.doc.chosen.clone() { a.doc.reveal(id) }; if !a.doc.chosen.is_empty() { a.work.files.chosen = [] }; a.ui.again = true }
+fn App.after_undo(mut a: App) { a.restore_files(); a.doc.mend(); for id in a.doc.chosen.clone() { a.doc.reveal(id) }; if !a.doc.chosen.is_empty() { a.work.files.chosen = [] }; a.ui.again = true }
+
+/// Puts materials back that an undo or redo changed.
+priv fn App.restore_files(mut a: App) {
+    for (path, part) in std.mem.take(mut a.doc.history.restored) {
+        let .Some(x) = a.stage.assets.get_cloned_str(path) else { continue }
+        x.part = part.clone()
+        x.changed = true
+        x.stale = true
+        a.stage.assets.insert(path.clone(), x)
+        a.stage.dirty = true
+        a.changed()
+    }
+}
 
 /// What was copied, as text that other programs can keep too.
 fn App.copy_objects(mut a: App) -> bool {
@@ -153,7 +166,7 @@ fn App.duplicate_objects(mut a: App) {
     // Together they come after the last original, in their own order.
     let last = tops[tops.len() - 1]
     let (parent, at) = (a.doc.scene.parent(last), a.doc.scene.rank(last) + 1)
-    if !out.any({ id => a.doc.scene.parent(id) != parent }) { let _ = a.doc.scene.move_to(out, parent, at, keep: false) }
+    if !out.any({ id => a.doc.scene.parent(id) != parent }) { let _ = a.doc.scene.move_to(out, parent, at, false) }
     a.acting("Duplicate ${a.doc.chosen_words()}")
     a.choose(out)
 }
@@ -174,7 +187,7 @@ fn App.change_chosen(mut a: App, name: str, f: (mut scene.Object) -> ()) {
 }
 
 /// What goes on after the question about changes that are not saved.
-@derive(Eq, Show) pub enum Then { Nothing, NewScene, OpenScene(str), CloseProject, OpenProject(str), Quit }
+@derive(Eq, Show) pub enum Then { Nothing, NewScene, OpenScene(str), CloseProject, NewProject, OpenProject(str), Quit }
 
 /// Does something that closes the scene. With unsaved changes, people are asked first.
 fn App.leave_scene(mut a: App, move then: Then) needs { Desk } {
@@ -185,6 +198,9 @@ fn App.leave_scene(mut a: App, move then: Then) needs { Desk } {
     a.ask(Question { what: .SaveFirst, title: "Scene Has Been Modified", text: "Do you want to save the changes you made in \"${a.doc.name()}\"?\n\nYour changes will be lost if you don't save them.", yes: "Save", no: "Don't Save" })
 }
 
+/// Somebody closes the window: changes that are not saved are asked about first.
+pub fn App.ask_to_quit(mut a: App) needs { Desk } { if a.work.path.is_empty() { a.quit = true } else { a.leave_scene(.Quit) } }
+
 fn App.go_on(mut a: App, then: Then) needs { Desk } {
     a.then = .Nothing
     match then {
@@ -192,6 +208,7 @@ fn App.go_on(mut a: App, then: Then) needs { Desk } {
         .NewScene => { a.set_doc(blank(a.kinds)); a.log.add(.Message, "New scene") }
         .OpenScene(path) => a.load_scene(path)
         .CloseProject => a.close_project()
+        .NewProject => { a.close_project(); a.start_new_project() }
         .OpenProject(path) => a.open_project(path)
         .Quit => a.quit = true
     }
@@ -208,7 +225,10 @@ fn App.set_doc(mut a: App, move d: Doc) {
 /// Opens a scene file of the project.
 fn App.load_scene(mut a: App, path: str) needs { Desk } {
     let problems: Vec<str> = []
-    let done = try { scene.Scene.load(a.kinds, read_text(join(a.work.path, path))?, mut problems) catch { e => fail Trouble { why: e.why } } }
+    let done = try {
+        let text = read_text(join(a.work.path, path))?
+        scene.Scene.load(a.kinds, text, mut problems) catch { e => fail Trouble { why: e.why } }
+    }
     match move done {
         .Ok(s) => {
             a.set_doc(Doc { scene: s, path: path.clone() })
@@ -255,4 +275,4 @@ fn App.save_scene_as(mut a: App, name: str) -> str needs { Desk } {
 /// The folder for a new scene: where the open one lies, or `Assets/Scenes`.
 fn App.scene_folder(a: App) -> str { if a.doc.path.is_empty() { "$ASSETS/Scenes" } else { parent(a.doc.path) } }
 
-priv fn App.start_save_as(mut a: App) { a.text = if a.doc.path.is_empty() { "New Scene" } else { a.doc.name() }; a.show(.SaveScene) }
+fn App.start_save_as(mut a: App) { a.text = if a.doc.path.is_empty() { "New Scene" } else { a.doc.name() }; a.show(.SaveScene) }

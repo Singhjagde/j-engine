@@ -1,0 +1,352 @@
+/// The windows with settings: Project Settings, Preferences, Shortcuts and Lighting, and the lists of
+/// Undo History and Statistics.
+namespace editor
+
+/// What these windows show.
+@derive(std.Default)
+struct Pages {
+    /// The page of the project's settings and of the preferences, and what is searched in them.
+    project: str = "Player"
+    own: str = "General"
+    find_project: str = ""
+    find_own: str = ""
+    /// The command that gets the next keys as its shortcut.
+    listening: Option<Act> = .None
+    group: str = ""
+    find_keys: str = ""
+    /// The height of the lower part of the Console.
+    detail: f32 = 52.0
+    /// The width of the lists of pages.
+    wide: f32 = 170.0
+    /// A new tag that is being typed.
+    tag: str = ""
+    /// How long the list of steps was last time.
+    seen_steps: u64 = 0
+}
+
+/// Opens the window with a page of the project's settings or of the preferences.
+fn App.open_page(mut a: App, project: bool, page: str) {
+    if project { a.pages.project = page.clone(); a.pages.find_project = "" } else { a.pages.own = page.clone(); a.pages.find_own = "" }
+    if a.work.path.is_empty() { a.hub.page = 2 } else { a.open_win(if project { .ProjectSettings } else { .Preferences }) }
+}
+
+/// The pages of a book whose name or fields hold the words.
+priv fn Book.pages_with(b: Book, find: str) -> Vec<u64> {
+    let words = std.text.lower(find.trim())
+    let out: Vec<u64> = []
+    for i in 1..b.kinds.list.len() {
+        let k = b.kinds.list[i]
+        if words.is_empty() || std.text.lower(k.label).contains(words) || k.fields.any({ f => std.text.lower(f.label).contains(words) }) { out.push(i) }
+    }
+    out.sort_by_key({ i => b.kinds.list[i].label.clone() })
+    out
+}
+
+/// A window with a list of pages at the left and the settings of one beside it.
+fn App.show_book(mut a: App, project: bool) needs { Desk } {
+    let t = a.ui.theme
+    let z = a.text_part()
+    let whole = a.ui.key("book")
+    let wide = a.ui.rect(whole).w
+    let find = if project { a.pages.find_project.clone() } else { a.pages.find_own.clone() }
+    a.ui.group(w: gui.GROW, pad: gui.sides(4.0, 2.0), fill: t.bar)
+    a.ui.fill()
+    if a.ui.field("search", mut find, hint: "Search", icon: "search", clear: true, w: .Px(std.f32.clamp(wide * 0.4, 110.0, 230.0 * z))).changed { a.ui.again = true }
+    a.ui.close()
+    a.ui.rule()
+    let found = if project { a.work.project.pages_with(find) } else { a.prefs.pages_with(find) }
+    if project { a.pages.find_project = find } else { a.pages.find_own = find }
+    let now = if project { a.pages.project.clone() } else { a.pages.own.clone() }
+    let names = [if project { a.work.project.kinds.list[i].name.clone() } else { a.prefs.kinds.list[i].name.clone() } for i in found]
+    // A page that the search hides makes room for the first one that it finds.
+    if !names.is_empty() && !names.contains(now) { now = names[0].clone() }
+
+    a.ui.open(whole, w: gui.GROW, h: gui.GROW)
+    let size = a.pages.wide
+    a.ui.group(dir: .Column, w: .Px(std.f32.min(size * z, wide * 0.4)), h: gui.GROW, pad: gui.Edges { t: 4.0 }, clip: true)
+    for n in names {
+        let e = a.ui.row(a.ui.key("page $n"), n, plain: true, left: 10.0, chosen: n == now, away: !a.has_focus(if project { .ProjectSettings } else { .Preferences }))
+        a.ui.close()
+        if e.picked { now = n.clone(); a.ui.again = true; let area = a.ui.key("settings"); a.ui.set_scroll(area, 0.0, 0.0) }
+    }
+    if names.is_empty() { a.ui.group(pad: gui.sides(10.0, 2.0)); a.ui.text("Nothing found", color: .Some(t.text_dim)); a.ui.close() }
+    a.ui.close()
+    if project { a.pages.project = now.clone() } else { a.pages.own = now.clone() }
+    if a.ui.splitter("pages", true, mut size, 90.0, std.f32.max(wide * 0.4, 100.0)) { a.pages.wide = size }
+    if !names.is_empty() { a.show_page(project, now, wide - size * z) }
+    a.ui.close()
+}
+
+priv fn App.show_page(mut a: App, project: bool, name: str, wide: f32) needs { Desk } {
+    let t = a.ui.theme
+    let z = a.text_part()
+    let i = if project { a.work.project.at(name) } else { a.prefs.at(name) }
+    let kind = if project { a.work.project.kinds.list[i + 1].clone() } else { a.prefs.kinds.list[i + 1].clone() }
+    a.ui.label_width = std.f32.clamp(wide * 0.45, 90.0 * z, 250.0 * z)
+    let area = a.ui.area("settings", gui.Style { fill: t.panel, pad: gui.Edges { l: 10.0, t: 8.0, r: 10.0, b: 14.0 }, gap: 2.0 })
+    a.ui.group(w: gui.GROW, y: .Middle, gap: 4.0, pad: gui.Edges { b: 8.0 })
+    a.ui.text(kind.label, font: .Strong, size: a.ui.text_size * 1.55, color: .Some(t.text_strong), w: gui.GROW)
+    if !kind.about.is_empty() { let _ = a.ui.button("help", face: .Flat, tight: true, icon: "help", tip: kind.about.clone()) }
+    let menu = a.ui.key("page menu")
+    if a.ui.button("options", face: .Flat, tight: true, icon: "settings", tip: "Options of this page") { let b = a.ui.button_id("options", "settings"); let r = a.ui.rect(b); a.ui.show_popup(menu, r.right() - 110.0 * z, r.bottom() + 2.0) }
+    a.ui.close()
+    if a.ui.menu(menu, [gui.Item { text: "Reset Page", act: .Some(1u8) }]).is_some() {
+        if project { a.work.project.pages[i] = a.work.project.kinds.make_at(i + 1) } else { a.prefs.pages[i] = a.prefs.kinds.make_at(i + 1) }
+        a.settings_changed(project)
+    }
+    let stage = if project { page_stage(name) } else { 0 }
+    if stage > 0 { a.ui.help_box("${kind.about} ${later(stage)}", .Info) }
+    if project && name == "Tags and Layers" { a.show_tags() } else {
+        let part = if project { a.work.project.pages[i].clone() } else { a.prefs.pages[i].clone() }
+        let old = part.clone()
+        let around = a.around(false)
+        let did = show_fields(mut a.ui, if project { a.work.project.kinds } else { a.prefs.kinds }, mut part, [], a.doc.scene, around)
+        for x in did {
+            if a.carry.is_on() { a.carry.fits = true }
+            match x.did {
+                .Changed => { if project { a.work.project.pages[i] = part.clone() } else { a.prefs.pages[i] = part.clone() }; a.settings_changed(project) }
+                .Pick(at) => { let f = kind.fields[x.field].clone(); a.start_pick(Pick { target: .Page { project, page: i, field: x.field, at }, type: picked_type(f.type), start: value_at(old.values[x.field], at) }) }
+                .Show(at) => a.show_value(value_at(old.values[x.field], at))
+                _ => {}
+            }
+        }
+        if !project && name == "General" {
+            a.ui.space(.Px(1.0), .Px(6.0))
+            a.ui.group(w: gui.GROW, gap: 6.0)
+            if a.ui.button("Choose Folder for New Projects…") { let from = a.default_folder(); a.choose_folder(.Setting, from) }
+            if !a.web { if a.ui.button("Open Settings Folder") { Desk.show(a.home) } }
+            a.ui.close()
+        }
+    }
+    a.ui.end_area(area)
+}
+
+/// Puts changed settings to work, and has them written.
+fn App.settings_changed(mut a: App, project: bool) {
+    if project { a.work.changed = true; a.work.name = project_name(a.work.project, a.work.path); a.stage.dirty = true } else { a.use_prefs() }
+    a.changed()
+    a.ui.again = true
+}
+
+/// The names of tags and layers, drawn by hand, because some of them cannot change.
+priv fn App.show_tags(mut a: App) {
+    let t = a.ui.theme
+    if a.ui.fold("Tags", starts_open: true, strong: true) {
+        let own = a.work.project.list("Tags and Layers", "tags")
+        a.ui.group(dir: .Column, w: gui.GROW, pad: gui.Edges { l: 14.0 }, gap: 2.0)
+        if own.is_empty() { a.ui.text("List is empty. Every project also has Untagged, Respawn, Finish, EditorOnly, MainCamera, Player and GameController.", color: .Some(t.text_dim), wrap: true, w: gui.GROW) }
+        let drop: Option<u64> = .None
+        for i in 0..own.len() {
+            a.ui.group(w: gui.GROW, y: .Middle, gap: 4.0)
+            a.ui.group(w: .Px(a.ui.label_width - 14.0))
+            a.ui.text("Tag $i")
+            a.ui.close()
+            let name = own[i].clone()
+            if a.ui.field("tag $i", mut name).changed { own[i] = name; a.set_names("tags", own) }
+            if a.ui.button("Remove tag $i", face: .Flat, tight: true, icon: "minus", small: true, tip: "Remove this tag") { drop = .Some(i) }
+            a.ui.close()
+        }
+        if drop is .Some(i) { let _ = own.try_remove(i); a.set_names("tags", own) }
+        a.ui.group(w: gui.GROW, y: .Middle, gap: 4.0)
+        a.ui.group(w: .Px(a.ui.label_width - 14.0))
+        a.ui.text("New Tag Name")
+        a.ui.close()
+        let e = a.ui.field("new tag", mut a.pages.tag, hint: "A name, such as Enemy")
+        let good = !a.pages.tag.trim().is_empty() && !tags_of(a.work.project).contains(a.pages.tag.trim())
+        if a.ui.button("Add Tag", off: !good) || e.entered && good { own.push(a.pages.tag.trim().clone()); a.pages.tag = ""; a.set_names("tags", own) }
+        a.ui.close()
+        a.ui.close()
+    }
+    if a.ui.fold("Layers", starts_open: true, strong: true) {
+        let names = layers_of(a.work.project)
+        a.ui.group(dir: .Column, w: gui.GROW, pad: gui.Edges { l: 14.0 }, gap: 2.0)
+        for i in 0..32 {
+            // The engine itself counts on these.
+            let fixed = i < 3 || i == 4 || i == 5
+            a.ui.group(w: gui.GROW, y: .Middle, gap: 4.0)
+            a.ui.group(w: .Px(a.ui.label_width - 14.0))
+            a.ui.text("${if fixed { "Builtin" } else { "User" }} Layer $i", color: .Some(if fixed { t.text_dim } else { t.text }))
+            a.ui.close()
+            let name = names[i].clone()
+            if a.ui.field("layer $i", mut name, off: fixed).changed { names[i] = name; a.set_names("layers", names) }
+            a.ui.close()
+        }
+        a.ui.close()
+    }
+}
+priv fn App.set_names(mut a: App, key: str, names: Vec<str>) { a.work.project.set("Tags and Layers", key, .List([scene.Value.Text(n.clone()) for n in names])); a.settings_changed(true) }
+
+/// The list of commands and their keys.
+fn App.show_shortcuts(mut a: App) {
+    let t = a.ui.theme
+    let z = a.text_part()
+    a.ui.bar(a.ui.key("keys bar"), 4.0, 4.0)
+    a.ui.text("Shortcuts", font: .Strong)
+    a.ui.fill()
+    if a.ui.field("search", mut a.pages.find_keys, hint: "Search by command or keys", icon: "search", clear: true, w: .Px(220.0 * z)).changed { a.ui.again = true }
+    if a.ui.button("Reset All", face: .Bar, tip: "Every command gets its first keys again") { for x in mut a.acts { x.now = x.start }; a.changed(); a.tell(.Message, "Every command has its first keys again.") }
+    a.ui.end_bar()
+    a.ui.open(a.ui.key("keys"), w: gui.GROW, h: gui.GROW)
+    let groups: Vec<str> = []
+    for x in a.acts { if !groups.contains(x.group) { groups.push(x.group.clone()) } }
+    a.ui.group(dir: .Column, w: .Px(120.0 * z), h: gui.GROW, pad: gui.Edges { t: 4.0 }, clip: true)
+    let all = a.ui.row(a.ui.key("all"), "All Shortcuts", plain: true, left: 10.0, chosen: a.pages.group.is_empty(), away: !a.has_focus(.Shortcuts))
+    a.ui.close()
+    if all.picked { a.pages.group = "" }
+    for g in groups {
+        let e = a.ui.row(a.ui.key("group $g"), g, plain: true, left: 10.0, chosen: a.pages.group == g, away: !a.has_focus(.Shortcuts))
+        a.ui.close()
+        if e.picked { a.pages.group = g.clone() }
+    }
+    a.ui.close()
+    a.ui.group(w: .Px(1.0), h: gui.GROW, fill: t.line)
+    a.ui.close()
+    let find = std.text.lower(a.pages.find_keys.trim())
+    let visible = [i for i in 0..a.acts.len() if a.acts[i].stage == 0 && (a.pages.group.is_empty() || a.acts[i].group == a.pages.group) && (find.is_empty() || std.text.lower(a.acts[i].name).contains(find) || a.acts[i].now is .Some(k) && std.text.lower(k.text()).contains(find))]
+    a.ui.group(dir: .Column, w: gui.GROW, h: gui.GROW)
+    a.ui.group(w: gui.GROW, h: .Px(a.ui.line_height() + 2.0), y: .Middle, pad: gui.sides(8.0, 0.0), fill: t.heading)
+    a.ui.text("Command", font: .Strong, w: gui.GROW)
+    a.ui.group(w: .Px(190.0 * z))
+    a.ui.text("Shortcut", font: .Strong)
+    a.ui.close()
+    a.ui.close()
+    let row = a.ui.line_height() + 4.0
+    let (list, first, last) = a.ui.rows("commands", gui.Style { fill: t.panel }, visible.len(), row)
+    for v in first..last {
+        let i = visible[v]
+        let act = a.acts[i].act
+        let id = a.ui.key(a.acts[i].id)
+        let m = a.ui.touch(id)
+        a.ui.open(id, w: gui.GROW, h: .Px(row), gap: 4.0, y: .Middle, solid: true, pad: gui.sides(8.0, 0.0), fill: if m.over { t.hover } else if v % 2 == 1 { t.row } else { gui.CLEAR })
+        let name = a.acts[i].name.clone()
+        a.ui.text(name, w: gui.GROW)
+        let waits = a.pages.listening == .Some(act)
+        let keys = if waits { "Press the keys…" } else if a.acts[i].now is .Some(k) { k.text() } else { "" }
+        a.ui.group(w: .Px(190.0 * z), y: .Middle, gap: 2.0)
+        if a.ui.button(keys, w: gui.GROW, h: a.ui.line_height(), on: waits, align: .Start, tip: "Click, then press the new keys") { a.pages.listening = if waits { .None } else { .Some(act) }; a.ui.again = true }
+        if a.ui.button("Reset $name", face: .Flat, small: true, tight: true, icon: "undo", off: a.acts[i].now == a.acts[i].start, tip: "Back to the first keys") { a.acts[i].now = a.acts[i].start; a.changed() }
+        if a.ui.button("Clear $name", face: .Flat, small: true, tight: true, icon: "close", off: a.acts[i].now.is_none(), tip: "No keys for this command") { a.acts[i].now = .None; a.changed() }
+        a.ui.close()
+        a.ui.close()
+    }
+    a.ui.end_rows(list)
+    a.ui.close()
+    a.ui.close()
+    a.listen_for_keys()
+}
+
+/// Takes the next keys as the shortcut of the command that waits for them.
+priv fn App.listen_for_keys(mut a: App) {
+    let .Some(act) = a.pages.listening else { return }
+    for k in a.ui.input.keys.clone() {
+        // Shift, Ctrl, Alt and the like only belong to other keys.
+        if k.key == 0 || k.key == gui.PASTE || k.key >= 340 { continue }
+        a.ui.input.keys.clear()
+        a.pages.listening = .None
+        a.ui.again = true
+        if k.key == gui.ESCAPE { return }
+        let new = gui.Shortcut { key: k.key, ctrl: k.mods.ctrl || k.mods.cmd, shift: k.mods.shift, alt: k.mods.alt }
+        let other = ""
+        for x in mut a.acts { if x.now == .Some(new) && x.act != act { x.now = .None; other = x.name.clone() } }
+        if !other.is_empty() { a.tell(.Warning, "${new.text()} belonged to \"$other\", which has no keys now.") }
+        let at = a.info(act)
+        a.acts[at].now = .Some(new)
+        a.changed()
+        return
+    }
+}
+
+/// Every step that can be undone. A click goes to it.
+fn App.show_history(mut a: App) {
+    let t = a.ui.theme
+    a.ui.bar(a.ui.key("history bar"), 4.0, 2.0)
+    for act in [Act.Undo, .Redo] {
+        let i = a.info(act)
+        let off = !a.why_off(a.acts[i]).is_empty()
+        let (name, icon) = (a.acts[i].name.clone(), a.acts[i].icon.clone())
+        if a.ui.button(name, face: .Bar, icon: icon, off: off) { if act == .Undo { a.undo() } else { a.redo() } }
+    }
+    a.ui.fill()
+    a.ui.text("${a.doc.history.steps.len()} ${if a.doc.history.steps.len() == 1 { "step" } else { "steps" }}", color: .Some(t.text_dim))
+    a.ui.end_bar()
+    let row = a.ui.row_height() + 2.0
+    let n = a.doc.history.steps.len() + 1
+    let area = a.ui.key("steps")
+    let now = a.doc.history.at
+    let (list, first, last) = a.ui.rows("steps", gui.Style { fill: t.panel, pad: gui.Edges { b: 8.0 } }, n, row)
+    for i in first..last {
+        let words = if i == 0 { if a.doc.path.is_empty() { "New Scene" } else { "Open ${a.doc.name()}" } } else { a.doc.history.steps[i - 1].name.clone() }
+        let e = a.ui.row(a.ui.key_at("step", i), words, plain: true, left: 8.0, height: row, odd: i % 2 == 1, chosen: i == now, away: !a.has_focus(.History), dim: i > now)
+        a.ui.close()
+        if e.picked && !a.playing() {
+            a.doc.commit()
+            a.doc.chosen = a.doc.history.go_to(mut a.doc.scene, std.num.min(i, a.doc.history.steps.len()))
+            a.after_undo()
+        }
+    }
+    a.ui.end_rows(list)
+    let s = a.ui.scroll(area)
+    // The newest step stays in sight.
+    if now + 1 == n && s.most_y > s.y && a.doc.history.steps.len() > a.pages.seen_steps { a.ui.set_scroll(area, 0.0, s.most_y); a.ui.again = true }
+    a.pages.seen_steps = a.doc.history.steps.len()
+}
+
+/// The sky, the light from all around, the fog and the effects of the scene.
+fn App.show_lighting(mut a: App) {
+    let t = a.ui.theme
+    a.ui.group(w: gui.GROW, pad: gui.sides(8.0, 5.0), y: .Middle, fill: t.bar)
+    a.ui.text("Environment of \"${a.doc.name()}\"", font: .Strong, w: gui.GROW)
+    let reset = a.ui.button("Reset", tip: "Take back every change on this page")
+    a.ui.close()
+    a.ui.rule()
+    let area = a.ui.area("lighting", gui.Style { fill: t.panel, pad: gui.Edges { l: 12.0, t: 6.0, r: 8.0, b: 14.0 }, gap: 2.0 })
+    let part = a.doc.scene.light.clone()
+    let old = part.clone()
+    let around = a.around(false)
+    let did = show_fields(mut a.ui, a.kinds, mut part, [], a.doc.scene, around)
+    a.ui.end_area(area)
+    if reset { let fresh = a.kinds.make("Lighting"); a.doc.scene.change_light({ mut p => p.values = fresh.values.clone() }); a.acting("Reset Lighting") }
+    for x in did {
+        let f = a.kinds.list[old.kind].fields[x.field].clone()
+        if a.carry.is_on() { a.carry.fits = true }
+        match x.did {
+            .Changed => { a.doc.scene.change_light({ mut p => p.values[x.field] = part.values[x.field].clone() }); a.acting("Change ${f.label}") }
+            .Pick(at) => a.start_pick(Pick { target: .Light { field: x.field, at }, type: picked_type(f.type), start: value_at(old.values[x.field], at) })
+            .Show(at) => a.show_value(value_at(old.values[x.field], at))
+            _ => {}
+        }
+    }
+}
+
+/// How much there is to draw, and how long it takes.
+fn App.show_statistics(mut a: App) {
+    let t = a.ui.theme
+    let area = a.ui.area("statistics", gui.Style { fill: t.panel, pad: gui.edges(10.0), gap: 2.0 })
+    let c = a.draw.drawn
+    let all: Vec<(str, Vec<(str, str)>)> = [
+        ("Window", [("Frames per Second", "${std.f64.round(a.pace.rate()).to_i64()}"), ("Time per Frame", "${gui.number_text(std.f64.round(a.pace.time * 100000.0) / 100.0)} ms"), ("Size", "${a.ui.width.to_i64()} x ${a.ui.height.to_i64()}")])
+        ("Last Picture", [("Things", "${c.things}"), ("Draw Calls", "${c.calls}"), ("Triangles", "${c.triangles}"), ("Vertices", "${c.points}"), ("Shadow Draw Calls", "${c.shadow_calls}")])
+        ("Scene", [("Objects", "${a.doc.scene.len()}"), ("Meshes", "${a.stage.world.things.len()}"), ("Lights", "${a.stage.world.lamps.len()}"), ("Undo Steps", "${a.doc.history.steps.len()}")])
+        ("Computer", [("Renderer", a.renderer.clone()), ("Graphics Card", a.card.clone()), ("System", a.system.clone())])
+    ]
+    for (title, lines) in all {
+        a.ui.text(title, font: .Strong, color: .Some(t.text_strong))
+        for (name, words) in lines {
+            a.ui.group(w: gui.GROW, pad: gui.Edges { l: 10.0 }, gap: 6.0)
+            a.ui.group(w: .Px(140.0 * a.text_part()))
+            a.ui.text(name, color: .Some(t.text_dim))
+            a.ui.close()
+            a.ui.text(words, w: gui.GROW)
+            a.ui.close()
+        }
+        a.ui.space(.Px(1.0), .Px(6.0))
+    }
+    a.ui.help_box("The window only draws when something changes, so the rate is that of the last second with movement.", .Info)
+    a.ui.end_area(area)
+}
+
+/// How fast pictures follow each other.
+@derive(Copy, std.Default) struct Pace { time: f64 = 0.0 }
+/// Takes the time since the last picture. Long breaks, when nothing moved, do not count.
+fn Pace.take(mut p: Pace, step: f64) { if step > 0.0 && step < 0.09 { p.time = if p.time == 0.0 { step } else { p.time * 0.95 + step * 0.05 } } }
+fn Pace.rate(p: Pace) -> f64 { if p.time > 0.0 { 1.0 / p.time } else { 0.0 } }

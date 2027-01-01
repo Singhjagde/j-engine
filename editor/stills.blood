@@ -15,11 +15,19 @@ fn App.still_picture(mut a: App, path: str, side: f32) {
     if !a.wanted_stills.contains(path) { a.wanted_stills.push(path.clone()) }
 }
 
+/// Has a file of settings read after this frame, so that its values can be shown.
+fn App.want_asset(mut a: App, path: str) { if !a.stage.assets.contains_str(path) && !a.wanted_assets.contains(path) { a.wanted_assets.push(path.clone()) } }
+
 /// Draws the balls that are missing or old, a few in each frame.
 fn App.draw_stills(mut a: App, mut g: gfx.Gpu) needs { Desk } {
     let wanted = std.mem.take(mut a.wanted_stills)
     let left: u64 = 4
     let root = a.work.path.clone()
+    for path in std.mem.take(mut a.wanted_assets) {
+        let problems: Vec<str> = []
+        if a.stage.asset(mut a.draw, mut g, a.kinds, root, path, mut problems).is_some() { a.ui.wake = 0.0 }
+        for p in problems { a.log.add(.Warning, p) }
+    }
     for path in wanted {
         let problems: Vec<str> = []
         let (surface, stamp) = if path.is_empty() { (a.stage.plain, 1u64) } else if a.stage.asset(mut a.draw, mut g, a.kinds, root, path, mut problems) is .Some(x) { (x.surface, x.stamp) } else { (a.stage.missing, 0u64) }
@@ -33,7 +41,7 @@ fn App.draw_stills(mut a: App, mut g: gfx.Gpu) needs { Desk } {
         a.ui.wake = 0.0
     }
     // Old ones go when there are very many.
-    if a.stills.len() > 400 { for p in a.stills.keys_view().clone() { if a.stills.get_cloned_str(p) is .Some(s) { a.ui.paint.forget(mut g, s.texture); g.free_texture(s.texture) } }; a.stills.clear() }
+    if a.stills.len() > 400 { for p in a.stills.keys_view().to_vec() { if a.stills.get_cloned_str(p) is .Some(s) { a.ui.paint.forget(mut g, s.texture); g.free_texture(s.texture) } }; a.stills.clear() }
 }
 
 /// A ball with one surface in the light of a small studio.

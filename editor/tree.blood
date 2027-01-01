@@ -83,7 +83,7 @@ priv fn App.tree_lines(a: App) -> Vec<TreeLine> {
 /// Where dragged objects would go: a parent, a place among its children, and the line to show.
 @derive(Copy) priv struct Spot { parent: u64, at: u64, line: Option<u64>, onto: bool }
 
-fn App.show_tree(mut a: App) {
+fn App.show_tree(mut a: App) needs { Desk } {
     let t = a.ui.theme
     let create = a.ui.key("create")
     a.ui.bar(a.ui.key("bar"), 2.0, 2.0)
@@ -204,7 +204,7 @@ priv fn App.eyes(mut a: App, id: u64, side: f32, hover: bool) {
 }
 
 /// The line of the scene itself, above its objects.
-priv fn App.scene_line(mut a: App, height: f32, side: f32) {
+priv fn App.scene_line(mut a: App, height: f32, side: f32) needs { Desk } {
     let t = a.ui.theme
     let id = a.ui.key("scene line")
     let menu = a.ui.key("scene menu")
@@ -284,9 +284,7 @@ priv fn App.drop_on_tree(mut a: App, s: Spot, objects: Vec<u64>) {
         if objects.any({ id => s.parent == id || a.doc.scene.is_inside(s.parent, id) }) { return }
         a.carry.fits = true
         if !a.carry.dropped { return }
-        // Places count without those that move away in front of the new one.
-        let before = [id for id in objects if a.doc.scene.parent(id) == s.parent && a.doc.scene.rank(id) < s.at].len()
-        if a.doc.scene.move_to(objects, s.parent, if s.at > 50000 { s.at } else { s.at - before }) {
+        if a.doc.scene.move_to(objects, s.parent, s.at) {
             if s.parent != 0 { a.doc.open.insert(s.parent, true) }
             a.acting(if a.doc.scene.parent(objects[0]) == s.parent && !s.onto { "Move ${a.doc.chosen_words()} in the Hierarchy" } else { "Parenting" })
         }

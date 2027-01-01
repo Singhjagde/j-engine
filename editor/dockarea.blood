@@ -42,7 +42,7 @@ fn App.show_docks(mut a: App, mut g: gfx.Gpu) needs { Desk } {
     let t = a.ui.theme
     a.ui.open(AREA, w: gui.GROW, h: gui.GROW, clip: true, fill: t.outside)
     let big: Option<u64> = if a.layout.big is .Some(tab) { if a.layout.find(tab) is .Some(at) { .Some(at.0) } else { .None } } else { .None }
-    if big is .Some(i) { a.show_group(mut g, i, a.layout.big, .None) } else { let root = a.layout.root; a.show_node(mut g, root) }
+    if big is .Some(i) { let only = a.layout.big; a.show_group(mut g, i, only, .None) } else { let root = a.layout.root; a.show_node(mut g, root) }
     a.ui.close()
     if big.is_none() {
         // The last one in the list is in front, so a press in one moves it there.
@@ -164,7 +164,8 @@ priv fn App.show_group(mut a: App, mut g: gfx.Gpu, i: u64, only: Option<Tab>, fl
 priv fn App.window_menu(mut a: App, menu: u64, tab: Tab) -> Option<Option<Tab>> needs { Desk } {
     if !a.ui.popup_shows(menu) { return .None }
     let items: Vec<gui.Item<TabAct>> = []
-    for (k, x) in a.own_lines(tab.win).enumerate() { items.push(gui.Item { text: x.0.clone(), on: x.1, act: .Some(.Own(k)), off: !x.2.is_empty(), tip: x.2.clone() }) }
+    let own = a.own_lines(tab.win)
+    for k in 0..own.len() { let x = own[k]; items.push(gui.Item { text: x.0.clone(), on: x.1, act: .Some(.Own(k)), off: !x.2.is_empty(), tip: x.2.clone() }) }
     if items.len() > 0 { items.push(gui.Item { line: true }) }
     items.push(gui.Item { text: "Maximize", act: .Some(.Maximize), on: .Some(a.layout.big.is_some()), keys: a.acts[a.info(.Maximize)].now })
     items.push(gui.Item { text: "Close Tab", act: .Some(.Close) })
@@ -178,8 +179,8 @@ priv fn App.window_menu(mut a: App, menu: u64, tab: Tab) -> Option<Option<Tab>> 
         .Own(k) => a.own_line(tab.win, k)
         .Add(w) => a.add_tab(tab, Tab { win: w })
         .AddScene => {
-            let free: Option<u64> = [n for n in 0..4 if a.layout.find(Tab { win: .Scene, n }).is_none()].get(0).ok()
-            if free is .Some(n) { a.views[n].goal = a.views[a.view_at()].goal; a.views[n].now = a.views[n].goal; a.add_tab(tab, Tab { win: .Scene, n }) } else { a.tell(.Message, "Four Scene views are open already.") }
+            let free = [n for n in 0..4 if a.layout.find(Tab { win: .Scene, n }).is_none()]
+            if !free.is_empty() { let n = free[0]; a.views[n].goal = a.views[a.view_at()].goal; a.views[n].now = a.views[n].goal; a.add_tab(tab, Tab { win: .Scene, n }) } else { a.tell(.Message, "Four Scene views are open already.") }
         }
     }
     .None

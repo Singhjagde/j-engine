@@ -3,7 +3,17 @@
 namespace editor
 
 /// A material or the like that is in use: what its file says, and what the card has of it.
-struct Asset { part: scene.Part, surface: u64, time: i64, changed: bool = false }
+struct Asset {
+    part: scene.Part
+    surface: u64
+    /// The time of its file when it was read.
+    time: i64
+    /// The file does not have the latest values yet, and the card does not.
+    changed: bool = false
+    stale: bool = false
+    /// A new number with every change, for pictures of it.
+    stamp: u64 = 0
+}
 
 struct Stage {
     world: render.World = render.World {}
@@ -15,6 +25,12 @@ struct Stage {
     sizes: Map<str, (u32, u32)> = Map.new()
     assets: Map<str, Asset> = Map.new()
     sprites: Map<str, u64> = Map.new()
+    /// The times of the picture files when they were read.
+    times: Map<str, i64> = Map.new()
+    /// What the renderer held before the first file of a project, and whether to go back to that.
+    own: Option<(u64, u64)> = .None
+    old: bool = false
+    count: u64 = 1
     /// The surface of everything without a material, and of what has a missing one.
     plain: u64 = 0
     missing: u64 = 0
@@ -34,6 +50,26 @@ fn Stage.open(mut st: Stage, mut r: render.Renderer, mut g: gfx.Gpu) {
     for (n, s) in [("cone", render.cylinder(0.5, 0.0, 0.0, 1.0, 24)), ("ring", render.ring(0.012, 72)), ("disc", render.cylinder(1.0, 1.0, -0.001, 0.001, 48))] { st.shapes.insert(n.clone(), r.add_shape(mut g, s.clone())) }
     st.plain = r.add_surface(mut g, render.Surface { color: gfx.Color { r: 0.62, g: 0.62, b: 0.62, a: 1.0 } })
     st.missing = r.add_surface(mut g, render.Surface { color: gfx.Color { r: 1.0, g: 0.0, b: 1.0, a: 1.0 }, kind: 2.0 })
+    st.own = .Some(r.marks())
+}
+
+/// Forgets everything that came from files, so that it is read again or belongs to another project.
+fn Stage.forget(mut st: Stage) {
+    st.assets.clear()
+    st.pictures.clear()
+    st.sizes.clear()
+    st.sprites.clear()
+    st.times.clear()
+    st.old = true
+    st.dirty = true
+}
+
+/// Reads the files again that another program changed meanwhile.
+fn Stage.look_again(mut st: Stage, root: str) needs { Desk } {
+    let hit = false
+    for path in st.assets.keys_view() { if st.assets.get_cloned_str(path) is .Some(a) { if !a.changed && a.time != Desk.info(join(root, path)).1 { hit = true } } }
+    for path in st.times.keys_view() { if st.times.get_cloned_str(path) != .Some(Desk.info(join(root, path)).1) { hit = true } }
+    if hit && !st.assets.values_view().any({ a => a.changed }) { st.forget() }
 }
 fn Stage.shape(st: Stage, name: str) -> u64 { st.shapes.get_cloned_str(name) ?? 0 }
 
@@ -53,6 +89,7 @@ fn Stage.picture(mut st: Stage, mut r: render.Renderer, mut g: gfx.Gpu, root: st
     let i: u64 = 0
     if read_picture(bytes) is .Some(p) { i = r.add_picture(mut g, p.0, p.1, p.2, color); st.sizes.insert(path.clone(), (p.0, p.1)) }
     st.pictures.insert(key, i)
+    st.times.insert(path.clone(), Desk.info(join(root, path)).1)
     i
 }
 
@@ -75,13 +112,17 @@ fn Stage.asset(mut st: Stage, mut r: render.Renderer, mut g: gfx.Gpu, k: scene.K
         }
         for x in found { problems.push("$path: $x") }
     }
+    if st.assets.get_cloned_str(path) is .Some(a) { if a.stale { st.coat(mut r, mut g, k, root, path) } }
     st.assets.get_view(path)
 }
 
 /// Gives the card what a material says now.
 priv fn Stage.coat(mut st: Stage, mut r: render.Renderer, mut g: gfx.Gpu, k: scene.Kinds, root: str, path: str) needs { Desk } {
     let .Some(a) = st.assets.get_cloned_str(path) else { return }
-    if k.of(a.part).name != "Material" { return }
+    a.stale = false
+    st.count += 1
+    a.stamp = st.count
+    if k.of(a.part).name != "Material" { st.assets.insert(path.clone(), a); return }
     let (base, bumps) = (k.text(a.part, "base_map"), k.text(a.part, "normal_map"))
     let surface = surface_of(k, a.part, st.picture(mut r, mut g, root, base, true), st.picture(mut r, mut g, root, bumps, false))
     if a.surface == 0 || a.surface == st.missing { a.surface = r.add_surface(mut g, surface) } else { r.set_surface(mut g, a.surface, surface) }
@@ -104,6 +145,7 @@ struct Walk { root: str, chosen: Vec<u64>, problems: Vec<str> = [], hidden: Vec<
 fn Stage.build(mut st: Stage, mut r: render.Renderer, mut g: gfx.Gpu, d: Doc, k: scene.Kinds, root: str) -> Vec<str> needs { Desk } {
     st.open(mut r, mut g)
     if !st.dirty && st.version == d.scene.version && st.opened == d.opened && st.chosen == d.chosen { return [] }
+    if st.old { if st.own is .Some(m) { r.trim(mut g, m) }; st.old = false }
     st.dirty = false
     st.version = d.scene.version
     st.opened = d.opened

@@ -99,9 +99,23 @@ priv fn Ui.button_box(mut ui: Ui, id: u64, name: str, look: ButtonLook) -> bool 
 /// Icons grow with the text.
 pub fn Ui.icon_size(ui: Ui) -> f32 { std.f32.round(ui.text_size * 1.2) }
 
-/// A box with a tick, and its name beside it. True when it changed. With `mixed` it stands for several
-/// values that differ.
-pub fn Ui.check(mut ui: Ui, name: str, mut on: bool, off: bool = false, show: bool = true, mixed: bool = false) -> bool {
+/// How a tick, a choice, a slider or a color looks.
+@derive(Copy)
+pub struct ValueLook {
+    w: Size = .Grow(1.0)
+    off: bool = false
+    /// It stands for several values that differ.
+    mixed: bool = false
+    /// The name shows beside a tick.
+    show: bool = true
+    /// A color has an opacity.
+    alpha: bool = false
+    icon: view str = ""
+}
+
+/// A box with a tick, and its name beside it. True when it changed.
+pub fn Ui.check(mut ui: Ui, name: str, mut on: bool, look: ValueLook = ValueLook {}) -> bool {
+    let (off, show, mixed) = (look.off, look.show, look.mixed)
     let id = ui.key(name)
     let t = ui.theme
     let m = ui.touch(id)
@@ -118,10 +132,11 @@ pub fn Ui.check(mut ui: Ui, name: str, mut on: bool, off: bool = false, show: bo
 }
 
 /// One of several choices, picked from a menu. True when it changed.
-pub fn Ui.choice(mut ui: Ui, name: str, names: Vec<str>, mut at: u64, w: Size = .Grow(1.0), off: bool = false, mixed: bool = false) -> bool {
+pub fn Ui.choice(mut ui: Ui, name: str, names: Vec<str>, mut at: u64, look: ValueLook = ValueLook {}) -> bool {
+    let mixed = look.mixed
     let id = ui.key(name)
     let list = mix_id(id, "list")
-    ui.choice_box(id, if mixed { "—" } else { names.get_cloned(at) ?? "" }, "", w, off)
+    ui.choice_box(id, if mixed { "—" } else { names.get_cloned(at) ?? "" }, look)
     if !ui.popup_shows(list) { return false }
     let items: Vec<Item<u64>> = []
     for i in 0..names.len() { if names[i] == "-" { items.push(Item { line: true }) } else { items.push(Item { text: names[i].clone(), act: .Some(i), on: .Some(i == at && !mixed) }) } }
@@ -130,7 +145,8 @@ pub fn Ui.choice(mut ui: Ui, name: str, names: Vec<str>, mut at: u64, w: Size = 
 }
 
 /// The field of a choice. A press opens the pop-up `id` + "list" below it, which the caller shows.
-pub fn Ui.choice_box(mut ui: Ui, id: u64, text: str, icon: str = "", w: Size = .Grow(1.0), off: bool = false) {
+pub fn Ui.choice_box(mut ui: Ui, id: u64, text: str, look: ValueLook = ValueLook {}) {
+    let (w, off) = (look.w, look.off)
     let t = ui.theme
     let m = ui.touch(id)
     let list = mix_id(id, "list")
@@ -140,7 +156,7 @@ pub fn Ui.choice_box(mut ui: Ui, id: u64, text: str, icon: str = "", w: Size = .
         w, h: .Px(ui.line_height()), min_w: 30.0, pad: Edges { l: 5.0, r: 5.0 }, gap: 4.0, y: .Middle, solid: true, radius: corners(t.radius), border: t.button_line
         fill: if off { fade(t.choice, 0.5) } else if m.over || ui.popup_shows(list) { t.choice_hover } else { t.choice }
     })
-    if !icon.is_empty() { ui.icon(icon, WHITE, ui.icon_size()) }
+    if !look.icon.is_empty() { ui.icon(look.icon, WHITE, ui.icon_size()) }
     ui.text(text, w: GROW, color: .Some(if off { t.text_off } else { t.text }))
     ui.icon("drop", if off { t.text_off } else { t.text }, 8.0)
     ui.close()
@@ -149,7 +165,8 @@ pub fn Ui.choice_box(mut ui: Ui, id: u64, text: str, icon: str = "", w: Size = .
 pub fn list_of(id: u64) -> u64 { mix_id(id, "list") }
 
 /// A bar with a knob that is dragged between two values. True when it changed.
-pub fn Ui.slider(mut ui: Ui, name: str, mut value: f64, low: f64, high: f64, step: f64, w: Size = .Grow(1.0), off: bool = false) -> bool {
+pub fn Ui.slider(mut ui: Ui, name: str, mut value: f64, low: f64, high: f64, step: f64, look: ValueLook = ValueLook {}) -> bool {
+    let (w, off) = (look.w, look.off)
     let id = ui.key(name)
     let old = value
     let t = ui.theme
@@ -158,7 +175,9 @@ pub fn Ui.slider(mut ui: Ui, name: str, mut value: f64, low: f64, high: f64, ste
     let height = ui.line_height()
     if m.held && r.w > 12.0 && !off {
         let part = ((ui.mouse().0 - r.x - 6.0) / (r.w - 12.0)).to_f64()
-        value = std.f64.clamp(low + std.f64.round(std.f64.clamp(part, 0.0, 1.0) * (high - low) / step) * step, low, high)
+        let way = std.f64.clamp(part, 0.0, 1.0) * (high - low)
+        // A step of 0 allows every value.
+        value = std.f64.clamp(low + if step > 0.0 { std.f64.round(way / step) * step } else { way }, low, high)
     }
     let part = if high > low { ((value - low) / (high - low)).to_f32() } else { 0.0 }
     let x = 6.0 + std.f32.clamp(part, 0.0, 1.0) * std.f32.max(r.w - 12.0, 0.0)
@@ -402,8 +421,11 @@ pub fn Ui.section(mut ui: Ui, name: str, icon: str = "", starts_open: bool = tru
     open
 }
 
+@derive(Copy) pub struct FoldLook { starts_open: bool = false, strong: bool = false }
+
 /// The same without a background, for groups of values inside a component.
-pub fn Ui.fold(mut ui: Ui, name: str, starts_open: bool = false, strong: bool = false) -> bool {
+pub fn Ui.fold(mut ui: Ui, name: str, look: FoldLook = FoldLook {}) -> bool {
+    let (starts_open, strong) = (look.starts_open, look.strong)
     let id = ui.key(name)
     let t = ui.theme
     let m = ui.touch(id)

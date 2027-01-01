@@ -15,19 +15,19 @@ fn add_circle(mut out: Vec<render.Line>, at: math.Vec3, a: math.Vec3, b: math.Ve
         point[0] = point[1]
     }
 }
-priv fn line(mut out: Vec<render.Line>, a: math.Vec3, b: math.Vec3, color: gfx.Color) { out.push(render.Line { a, b, color, width: 1.4 }) }
+priv fn edge(mut out: Vec<render.Line>, a: math.Vec3, b: math.Vec3, color: gfx.Color) { out.push(render.Line { a, b, color, width: 1.4 }) }
 
 /// The edges of a box whose corners go through a matrix.
 priv fn add_box(mut out: Vec<render.Line>, m: math.Mat4, low: math.Vec3, high: math.Vec3, color: gfx.Color) {
     let c = [m.transform_point3(p) for p in box_corners(low, high)]
-    for (a, b) in [(0u64, 1u64), (2, 3), (4, 5), (6, 7), (0, 2), (1, 3), (4, 6), (5, 7), (0, 4), (1, 5), (2, 6), (3, 7)] { line(mut out, c[a], c[b], color) }
+    for (a, b) in [(0u64, 1u64), (2, 3), (4, 5), (6, 7), (0, 2), (1, 3), (4, 6), (5, 7), (0, 4), (1, 5), (2, 6), (3, 7)] { edge(mut out, c[a], c[b], color) }
 }
 
 /// What a camera sees, as the edges of the space in front of it.
 fn add_camera(mut out: Vec<render.Line>, e: render.Eye, wide: f32, color: gfx.Color) {
     let c: Vec<math.Vec3> = []
     for d in [e.near, e.far] { for (x, y) in [(0.0f32, 0.0f32), (1.0, 0.0), (1.0, 1.0), (0.0, 1.0)] { let (from, way) = e.ray(x, y, wide); c.push(from.add(way.scale(d))) } }
-    for i in 0..4 { line(mut out, c[i], c[(i + 1) % 4], color); line(mut out, c[4 + i], c[4 + (i + 1) % 4], color); line(mut out, c[i], c[4 + i], color) }
+    for i in 0..4 { edge(mut out, c[i], c[(i + 1) % 4], color); edge(mut out, c[4 + i], c[4 + (i + 1) % 4], color); edge(mut out, c[i], c[4 + i], color) }
 }
 
 /// How far and where a light shines.
@@ -39,7 +39,7 @@ fn add_lamp(mut out: Vec<render.Line>, l: render.Lamp, grain: f32, color: gfx.Co
             // A disc with rays, always as large on the screen.
             let size = grain * 22.0
             add_circle(mut out, l.position, right.scale(size), up.scale(size), color)
-            for i in 0..8 { let t = i.to_f32() / 8.0 * 6.283_185_5; let p = l.position.add(right.scale(std.f32.cos(t) * size)).add(up.scale(std.f32.sin(t) * size)); line(mut out, p, p.add(l.ahead.scale(size * 3.5)), color) }
+            for i in 0..8 { let t = i.to_f32() / 8.0 * 6.283_185_5; let p = l.position.add(right.scale(std.f32.cos(t) * size)).add(up.scale(std.f32.sin(t) * size)); edge(mut out, p, p.add(l.ahead.scale(size * 3.5)), color) }
         }
         .Point => for (a, b) in [(math.Vec3.X, math.Vec3.Y), (math.Vec3.Y, math.Vec3.Z), (math.Vec3.X, math.Vec3.Z)] { add_circle(mut out, l.position, a.scale(l.range), b.scale(l.range), color) }
         .Spot => {
@@ -48,7 +48,7 @@ fn add_lamp(mut out: Vec<render.Line>, l: render.Lamp, grain: f32, color: gfx.Co
                 let (r, d) = (l.range * std.f32.sin(t), l.range * std.f32.cos(t))
                 let end = l.position.add(l.ahead.scale(d))
                 add_circle(mut out, end, right.scale(r), up.scale(r), if angle == l.outer { color } else { gui.fade(color, 0.45) })
-                if angle == l.outer { for (x, y) in [(1.0f32, 0.0f32), (-1.0, 0.0), (0.0, 1.0), (0.0, -1.0)] { line(mut out, l.position, end.add(right.scale(x * r)).add(up.scale(y * r)), color) } }
+                if angle == l.outer { for (x, y) in [(1.0f32, 0.0f32), (-1.0, 0.0), (0.0, 1.0), (0.0, -1.0)] { edge(mut out, l.position, end.add(right.scale(x * r)).add(up.scale(y * r)), color) } }
             }
         }
     }
@@ -61,7 +61,7 @@ priv fn add_capsule(mut out: Vec<render.Line>, at: math.Vec3, along: math.Vec3, 
     for side in [a, b] {
         add_circle(mut out, up, side.scale(r), along.scale(r), color, 0.0, 0.5)
         add_circle(mut out, down, side.scale(-r), along.scale(-r), color, 0.0, 0.5)
-        for s in [1.0f32, -1.0] { line(mut out, up.add(side.scale(r * s)), down.add(side.scale(r * s)), color) }
+        for s in [1.0f32, -1.0] { edge(mut out, up.add(side.scale(r * s)), down.add(side.scale(r * s)), color) }
     }
 }
 
@@ -125,7 +125,7 @@ fn App.gizmos(a: App, eye: render.Eye, grain_of: Frame, mut help: render.Helpers
                 if chosen && p.on { add_lamp(mut help.lines, l, grain_of.grain(at), yellow) }
             } else if chosen && p.on {
                 let filter = k.find("MeshFilter") ?? 0
-                let mesh = if o.part(filter) is .Some(f) { a.stage.mesh_box(a.draw, k.text(o.parts[f], "mesh")) } else { .None }
+                let mesh: Option<(math.Vec3, math.Vec3)> = if o.part(filter) is .Some(f) { a.stage.mesh_box(a.draw, k.text(o.parts[f], "mesh")) } else { .None }
                 add_collider(mut help.lines, k, p, here.to_f32(), mesh, green)
             }
         }

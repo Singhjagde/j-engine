@@ -34,6 +34,7 @@ pub struct FieldLook {
     bad: bool = false
     /// Stands for several texts that differ.
     mixed: bool = false
+    tip: view str = ""
 }
 
 /// What happened to a field in this frame.
@@ -54,6 +55,7 @@ pub fn Ui.field(mut ui: Ui, name: str, mut text: str, look: FieldLook = FieldLoo
     if look.mixed && ui.focus != id { ui.show_text(inner, "—", font, "", false, look.off) } else { ui.show_text(inner, text, font, look.hint, ui.focus == id, look.off) }
     ui.name(id, text)
     ui.name(id, look.hint)
+    if !look.tip.is_empty() && ui.focus != id { ui.tip(id, look.tip) }
     if look.clear && !text.is_empty() && !look.off {
         if ui.button("", face: .Flat, icon: "close", small: true, tip: "Empty the field") { text.clear(); out.changed = true; ui.focus_on(id) }
     }

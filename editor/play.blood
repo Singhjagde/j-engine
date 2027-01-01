@@ -1,0 +1,7 @@
+/// What happens to the scene while the game plays.
+namespace editor
+
+fn App.begin_play(mut a: App) { let _ = a }
+fn App.end_play(mut a: App) { let _ = a }
+fn App.step_game(mut a: App, step: f64) { a.game.time += step; a.game.steps += 1 }
+fn App.show_play(mut a: App, part: f64) { let _ = part }

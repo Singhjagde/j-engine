@@ -78,8 +78,11 @@ pub struct Helpers {
     /// the axes point. Its place is in pixels from the top left corner.
     corner: Vec<Solid> = []
     corner_eye: Eye = Eye {}
-    corner_at: (f32, f32, f32, f32) = (0.0, 0.0, 0.0, 0.0)
+    corner_at: Area = Area {}
 }
+
+/// A rectangle in pixels from the top left corner.
+@derive(Copy, Eq) pub struct Area { x: f32 = 0.0, y: f32 = 0.0, w: f32 = 0.0, h: f32 = 0.0 }
 
 struct Held {
     shape: Shape
@@ -217,6 +220,31 @@ pub fn Renderer.add_picture(mut r: Renderer, mut g: gfx.Gpu, width: u32, height:
     r.pictures.len() - 1
 }
 pub fn Renderer.picture(r: Renderer, i: u64) -> gfx.Texture { r.pictures[i].texture }
+
+/// How many pictures and surfaces there are, for `trim`.
+pub fn Renderer.marks(r: Renderer) -> (u64, u64) { (r.pictures.len(), r.coats.len()) }
+
+/// Frees the pictures and surfaces that were made since `marks` was called, for example those of a
+/// project that closes.
+pub fn Renderer.trim(mut r: Renderer, mut g: gfx.Gpu, marks: (u64, u64)) {
+    for i in marks.1..r.coats.len() { if r.coats[i].group.id != 0 { g.free_group(r.coats[i].group) } }
+    for i in marks.0..r.pictures.len() { g.free_texture(r.pictures[i].texture) }
+    r.coats.truncate(marks.1)
+    r.pictures.truncate(marks.0)
+}
+
+/// Draws one small picture and returns it. Whoever gets it frees it.
+pub fn Renderer.still(mut r: Renderer, mut g: gfx.Gpu, width: u32, height: u32, eye: Eye, w: World) -> gfx.Texture {
+    let s = Screen {}
+    let drawn = r.drawn
+    s.fit(mut r, mut g, width, height)
+    r.draw(mut g, mut s, eye, w, Helpers {})
+    r.drawn = drawn
+    let out = s.picture
+    s.picture = gfx.Texture {}
+    s.free(mut g)
+    out
+}
 
 pub fn Renderer.add_surface(mut r: Renderer, mut g: gfx.Gpu, s: Surface) -> u64 {
     r.prepare(mut g)
@@ -586,7 +614,7 @@ pub fn Renderer.draw(mut r: Renderer, mut g: gfx.Gpu, mut s: Screen, eye: Eye, w
     r.use_helper(mut g, s, SOLID | BOTH)
     r.draw_solids(mut g, s, help.handles, handles_from)
     if help.corner.len() > 0 {
-        let (x, y, w, h) = help.corner_at
+        let Area { x, y, w, h } = help.corner_at
         r.write_helper(mut g, s.corner, (w, h), help.corner_eye, Grid {}, help)
         g.viewport(x, y, w, h)
         g.use_group(0, s.corner_group)

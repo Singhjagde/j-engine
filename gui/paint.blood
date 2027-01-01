@@ -39,6 +39,8 @@ pub struct Paint {
     batches: Vec<Batch> = []
     /// Nothing is drawn outside this.
     clip: Rect = Rect { w: 100000.0, h: 100000.0 }
+    /// Everything except pictures from elsewhere takes on this color.
+    tint: gfx.Color = WHITE
     priv quads: Vec<u8> = []
     priv count: u32 = 0
     priv kit: Option<Kit> = .None
@@ -64,6 +66,7 @@ priv fn put(mut out: Vec<u8>, a: f32, b: f32, c: f32, d: f32) {
     out.push_u32_le(d.to_bits())
 }
 
+priv fn tinted(c: gfx.Color, t: gfx.Color) -> gfx.Color { gfx.Color { r: c.r * t.r, g: c.g * t.g, b: c.b * t.b, a: c.a } }
 priv fn byte(x: f32) -> u32 { std.f32.round(std.f32.clamp(x, 0.0, 1.0) * 255.0).to_u32() }
 /// A color as four bytes: red, green, blue, opacity.
 pub fn pack_color(c: gfx.Color) -> u32 { byte(c.r) | byte(c.g) << 8 | byte(c.b) << 16 | byte(c.a) << 24 }
@@ -71,11 +74,13 @@ pub fn pack_color(c: gfx.Color) -> u32 { byte(c.r) | byte(c.g) << 8 | byte(c.b) 
 priv fn Paint.quad(mut p: Paint, picture: u32, place: Rect, source: Rect, fill: gfx.Color, border: gfx.Color, radius: Corners, width: f32, soft: f32, kind: Kind) {
     let c = p.clip
     if kind != .Line && (place.x - soft > c.right() || place.y - soft > c.bottom() || place.right() + soft < c.x || place.bottom() + soft < c.y) { return }
+    // Pictures from elsewhere, such as the scene, keep their colors.
+    let plain = kind == .Picture && picture != 0
     put(mut p.quads, place.x, place.y, place.w, place.h)
     put(mut p.quads, source.x, source.y, source.w, source.h)
     put(mut p.quads, c.x, c.y, c.right(), c.bottom())
-    p.quads.push_u32_le(pack_color(fill))
-    p.quads.push_u32_le(pack_color(border))
+    p.quads.push_u32_le(pack_color(if plain { fill } else { tinted(fill, p.tint) }))
+    p.quads.push_u32_le(pack_color(if plain { border } else { tinted(border, p.tint) }))
     put(mut p.quads, radius.tl, radius.tr, radius.br, radius.bl)
     put(mut p.quads, width, soft, kind.code(), 0.0)
     let last = p.batches.len()
@@ -185,7 +190,7 @@ pub fn Paint.show(mut p: Paint, mut g: gfx.Gpu, shader: [u8], width: u32, height
     put(mut g.bytes, width.to_f32(), height.to_f32(), 0.0, 0.0)
     g.write_since(kit.screen, 0, from)
     if p.count > 0 { g.write(kit.buffer, 0, p.quads) }
-    g.begin(gfx.Pass { color: .Some(gfx.Target { texture: into, clear: .Some(background) }) })
+    g.begin(gfx.Pass { color: .Some(gfx.Target { texture: into, clear: .Some(tinted(background, p.tint)) }) })
     if p.count > 0 {
         g.use_pipeline(kit.pipeline)
         g.use_group(0, kit.screen_group)

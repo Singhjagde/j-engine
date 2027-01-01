@@ -126,7 +126,7 @@ pub fn Layout.shows(l: Layout, tab: Tab) -> bool {
 }
 
 /// Brings a window to the front, opening it when it is closed. `room` is the size of the area of windows.
-pub fn Layout.open(mut l: Layout, w: Win, room: (f32, f32) = (1200.0, 700.0)) {
+pub fn Layout.open(mut l: Layout, w: Win, room: (f32, f32)) {
     if l.big is .Some(b) { if b.win != w { l.big = .None } }
     if l.find_win(w) is .Some(at) {
         l.nodes[at.0].front = at.1

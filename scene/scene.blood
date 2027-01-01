@@ -114,6 +114,9 @@ pub fn Scene.change(mut s: Scene, id: u64, f: (mut Object) -> ()) {
     let _ = s.objects.modify(id, { mut o => f(mut o) })
     s.version += 1
 }
+/// Puts an object back changed without a step that can be undone, for things that happened outside the
+/// scene and for good.
+pub fn Scene.fix(mut s: Scene, id: u64, move o: Object) { if s.objects.contains(id) { s.objects.insert(id, o); s.version += 1 } }
 pub fn Scene.change_light(mut s: Scene, f: (mut Part) -> ()) {
     if s.was_light.is_none() { s.was_light = .Some(s.light.clone()) }
     f(mut s.light)

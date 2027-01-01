@@ -156,7 +156,7 @@ pub fn all_acts() -> Vec<ActInfo> {
     row(mut a, .SettingsFolder, "settings_folder", "Help", "Open Editor Settings Folder", "", 0, .None)
     row(mut a, .Licenses, "licenses", "Help", "Software Licenses", "", 0, .None)
 
-    for (i, name, k) in [(0u64, "View Tool", 'Q'), (1, "Move Tool", 'W'), (2, "Rotate Tool", 'E'), (3, "Scale Tool", 'R'), (4, "Rect Tool", 'T'), (5, "Transform Tool", 'Y')] { row(mut a, .Tool(i), "tool_$i", "Scene View", name, ["hand", "move", "rotate", "scale", "tool-rect", "tool-transform"][i], 0, key(k.to_u32())) }
+    for (i, name, k) in [(0u64, "View Tool", 81u32), (1, "Move Tool", 87), (2, "Rotate Tool", 69), (3, "Scale Tool", 82), (4, "Rect Tool", 84), (5, "Transform Tool", 89)] { row(mut a, .Tool(i), "tool_$i", "Scene View", name, ["hand", "move", "rotate", "scale", "tool-rect", "tool-transform"][i], 0, key(k)) }
     row(mut a, .Pivot, "toggle_pivot", "Scene View", "Toggle Pivot or Center", "pivot", 0, key('Z'))
     row(mut a, .Space, "toggle_space", "Scene View", "Toggle Local or Global", "local", 0, key('X'))
     row(mut a, .Flat2D, "toggle_2d", "Scene View", "Toggle 2D Mode", "", 0, key('2'))

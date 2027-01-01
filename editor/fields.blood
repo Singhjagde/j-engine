@@ -13,7 +13,8 @@ struct Around {
 }
 
 /// What somebody did with a field. `at` is the place in a list.
-@derive(Copy, Eq, Show) enum Did { Nothing, Changed, Pick(u64), Show(u64) }
+/// `Over` tells that what is dragged would fit here.
+@derive(Copy, Eq, Show) enum Did { Nothing, Changed, Pick(u64), Show(u64), Over }
 @derive(Copy, Eq, Show) struct Touched { field: u64, did: Did }
 
 /// Shows every field of `p` that counts now. `others` are the same component of the other chosen
@@ -72,11 +73,9 @@ priv fn show_value(mut ui: gui.Ui, k: scene.Kinds, key: str, type: scene.Type, m
         .Number { low, high, whole, slide } => {
             let x = if v is .Number(n) { n } else { 0.0 }
             let old = x
-            let look = gui.NumberLook { low, high, step: if whole { 1.0 } else { 0.0 }, off, mixed: many }
-            if slide {
-                let _ = ui.slider("$key slider", mut x, low, high, if whole { 1.0 } else { 0.0 }, off: off)
-                let _ = ui.number(key, mut x, gui.NumberLook { w: .Px(50.0 * ui.text_size / 12.0), ..look })
-            } else { let _ = ui.number(key, mut x, look) }
+            let look = gui.NumberLook { low, high, step: if whole { 1.0 } else { 0.0 }, off, mixed: many, w: if slide { .Px(50.0 * ui.text_size / 12.0) } else { gui.GROW } }
+            if slide { let _ = ui.slider("$key slider", mut x, low, high, if whole { 1.0 } else { 0.0 }, off: off) }
+            let _ = ui.number(key, mut x, look)
             let _ = ui.grip(name, mut x, look)
             if x != old { v = .Number(if whole { std.f64.round(x) } else { scene.tidy(x) }); changed = true }
         }
@@ -121,7 +120,7 @@ priv fn show_value(mut ui: gui.Ui, k: scene.Kinds, key: str, type: scene.Type, m
             if e == .Pick { return .Pick(at) }
             if e == .Show { return if there { .Show(at) } else { .Nothing } }
             if e == .Clear { v = .Object(0); changed = true }
-            if e == .Over && around.dropped { v = .Object(around.objects[0]); changed = true }
+            if e == .Over { if around.dropped { v = .Object(around.objects[0]); changed = true } else { return .Over } }
         }
         .Asset(kind) => {
             let x = if v is .Asset(a) { a.clone() } else { "" }
@@ -131,7 +130,7 @@ priv fn show_value(mut ui: gui.Ui, k: scene.Kinds, key: str, type: scene.Type, m
             if e == .Pick { return .Pick(at) }
             if e == .Show { return if x.contains("/") { .Show(at) } else { .Nothing } }
             if e == .Clear { v = .Asset(""); changed = true }
-            if e == .Over && around.dropped { v = .Asset(around.files[0].clone()); changed = true }
+            if e == .Over { if around.dropped { v = .Asset(around.files[0].clone()); changed = true } else { return .Over } }
         }
         .List(_) => {}
     }

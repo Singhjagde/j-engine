@@ -5,7 +5,7 @@ namespace editor
 @derive(Copy, Eq, Show) enum Front { Nothing, Create, RenameProject, SaveScene, SaveLayout, About, Licenses, Search, Pick }
 
 /// A question with one dangerous or important answer.
-@derive(Copy, Eq, Show) enum Asked { Nothing, Tell, RemoveProject, RemoveMissing, TrashFiles, SaveFirst }
+@derive(Copy, Eq, Show) enum Asked { Nothing, Tell, RemoveProject, RemoveMissing, TrashFiles, SaveFirst, Discard }
 @derive(std.Default) struct Question { what: Asked = .Nothing, title: str = "", text: str = "", yes: str = "", no: str = "", tick: str = "", ticked: bool = false, danger: bool = false }
 
 struct Toast { kind: LineKind, text: str, until: f64 }
@@ -62,6 +62,8 @@ pub struct App {
     /// A right click in the Scene view asks for its menu.
     view_menu: bool = false
     game: GameView = GameView {}
+    /// The area of the Game view, for its shape.
+    game_id: u64 = 0
     tree: Tree = Tree {}
     look: Inspect = Inspect {}
     /// Objects that were copied, as text.
@@ -84,6 +86,13 @@ pub struct App {
     question: Question = Question {}
     toasts: Vec<Toast> = []
     pictures: Map<str, bool> = Map.new()
+    /// Small pictures of materials, and those that the window wants to show.
+    stills: Map<str, Still> = Map.new()
+    wanted_stills: Vec<str> = []
+    wanted_assets: Vec<str> = []
+    /// Where the menu of the Project window should open.
+    file_menu_at: Option<(f32, f32)> = .None
+    pace: Pace = Pace {}
     found: Found = Found {}
 
     /// Seconds since the program started.
@@ -196,6 +205,7 @@ pub fn App.frame(mut a: App, mut g: gfx.Gpu, events: [gui.Event], time: f64, wid
     a.ahead = ahead
     a.log.now = now + ahead
     for e in events { if e == gui.Event.Focus(true) { a.look_again = true } }
+    a.pace.take(step)
     a.play_on(step)
     for v in mut a.views { v.shown = false }
     let used = 0u64
@@ -254,6 +264,7 @@ priv fn App.draw_pictures(mut a: App, mut g: gfx.Gpu) needs { Desk } {
     }
     if a.preview_eye is .Some(eye) { a.draw.draw(mut g, mut a.preview, eye, a.stage.world, render.Helpers {}) }
     a.draw_game(mut g)
+    a.draw_stills(mut g)
 }
 
 /// Everything in the window.
@@ -371,6 +382,7 @@ priv fn App.answer(mut a: App, what: Asked, ticked: bool) needs { Desk } {
         .RemoveMissing => a.remove_missing()
         .TrashFiles => a.trash_files()
         // A new scene needs a name first; what was going on waits until it has one.
+        .Discard => { let path = a.doc.path.clone(); a.load_scene(path) }
         .SaveFirst => { if a.save_scene() { let then = a.then.clone(); a.go_on(then) } }
     }
 }
@@ -381,6 +393,7 @@ priv fn App.folder_chosen(mut a: App, path: str) needs { Desk } {
         .NewProject => { a.hub.folder = path.clone(); a.hub.own_folder = true }
         .Import => { a.add_project(path); a.leave_scene(.OpenProject(path.clone())) }
         .Scan => { a.hub.scan = Scan.start(path); a.ui.again = true }
+        .Asset => a.import_files([path.clone()])
         .Setting => { a.prefs.set("General", "projects_folder", .Text(path.clone())); a.changed() }
         .Nothing => {}
     }
@@ -420,7 +433,7 @@ pub fn App.save_all(mut a: App) needs { Desk } {
 
 /// Writes the materials that were changed.
 fn App.save_assets(mut a: App) needs { Desk } {
-    for path in a.stage.assets.keys_view().clone() {
+    for path in a.stage.assets.keys_view().to_vec() {
         let .Some(x) = a.stage.assets.get_cloned_str(path) else { continue }
         if !x.changed { continue }
         let full = join(a.work.path, path)

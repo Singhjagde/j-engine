@@ -1,0 +1,177 @@
+/// The dialogs in front of the window.
+namespace editor
+
+/// Where the engine lives.
+const HOME_PAGE: str = "https://github.com/Singhjagde/j-engine"
+
+fn App.show_front(mut a: App) needs { Desk } {
+    match a.front {
+        .Nothing => {}
+        .Create => a.show_create()
+        .RenameProject | .SaveScene | .SaveLayout => a.show_name()
+        .About => a.show_about()
+        .Licenses => a.show_licenses()
+        .Search => a.show_search()
+        .Pick => a.show_pick()
+    }
+}
+
+fn App.leave(mut a: App) { a.front = .Nothing; a.ui.again = true }
+
+/// One field and two buttons, for everything that only needs a name.
+priv fn App.show_name(mut a: App) needs { Desk } {
+    let t = a.ui.theme
+    let (title, words, yes) = match a.front {
+        .RenameProject => ("Rename Project", "New name", "Rename"), .SaveLayout => ("Save Window Layout", "Name of the layout", "Save"), _ => ("Save Scene", "Name of the scene", "Save")
+    }
+    let gone = a.ui.dialog("name", title, 400.0, .Fit)
+    a.ui.text(words)
+    if a.fresh { a.fresh = false; let id = a.ui.key("text"); a.ui.focus_on(id) }
+    let e = a.ui.field("text", mut a.text)
+    if e.changed { a.problem = "" }
+    if a.front == .SaveScene { a.ui.text("It goes into ${a.scene_folder()}.", color: .Some(t.text_dim), wrap: true, w: gui.GROW) }
+    let problem = a.problem.clone()
+    if !problem.is_empty() { a.ui.text(problem, color: .Some(t.bad), wrap: true, w: gui.GROW) }
+    a.ui.group(w: gui.GROW, gap: 6.0)
+    a.ui.fill()
+    if a.ui.button("Cancel") { gone = true }
+    let done = a.ui.button(yes, face: .Main, off: a.text.trim().is_empty()) || e.entered && !a.text.trim().is_empty()
+    a.ui.close()
+    a.ui.end_dialog()
+    if done {
+        let name = a.text.trim().clone()
+        match a.front {
+            .RenameProject => a.rename_project(name)
+            .SaveLayout => { a.layouts.retain({ l => l.name != name }); a.layouts.push(NamedLayout { name: name.clone(), layout: a.layout.clone() }); a.changed() }
+            _ => {
+                let why = a.save_scene_as(name)
+                if !why.is_empty() { a.problem = why; a.ui.again = true; return }
+                a.leave()
+                let then = std.mem.replace(mut a.then, .Nothing)
+                a.go_on(then)
+                return
+            }
+        }
+    }
+    if done || gone { a.then = .Nothing; a.leave() }
+}
+
+priv fn App.show_about(mut a: App) needs { Desk } {
+    let t = a.ui.theme
+    let gone = a.ui.dialog("about", "About J Engine", 560.0, .Fit)
+    a.ui.group(w: gui.GROW, gap: 16.0)
+    a.ui.icon("logo", gui.WHITE, 72.0)
+    a.ui.group(dir: .Column, w: gui.GROW, gap: 5.0)
+    a.ui.text("J Engine $VERSION", font: .Strong, size: a.ui.text_size * 1.5, color: .Some(t.text_strong))
+    a.ui.text("A free game engine written in Blood, for people and for AIs. Its code is open under the MIT license.", wrap: true, w: gui.GROW)
+    a.ui.close()
+    a.ui.close()
+    a.ui.group(dir: .Column, w: gui.GROW, pad: gui.edges(9.0), gap: 3.0, fill: t.inner, radius: gui.corners(t.radius))
+    let info = a.system_info()
+    for l in info.lines() { a.ui.text(l, font: .Code, w: gui.GROW) }
+    a.ui.close()
+    a.ui.text("It contains work of others: Blood's libraries, the fonts Inter and JetBrains Mono and, on computers, GLFW. J Engine has no ties to Unity Technologies.", wrap: true, w: gui.GROW, color: .Some(t.text_dim))
+    a.ui.group(w: gui.GROW, gap: 6.0)
+    if a.ui.button("Licenses") { a.show(.Licenses) }
+    if a.ui.button("Source Code") { Desk.open_page(HOME_PAGE) }
+    if a.ui.button("Copy System Info") { a.to_clipboard(info); a.tell(.Message, "The system information is on the clipboard.") }
+    a.ui.fill()
+    if a.ui.button("Close", face: .Main) { gone = true }
+    a.ui.close()
+    a.ui.end_dialog()
+    if gone && a.front == .About { a.leave() }
+}
+
+// Search All.
+
+/// What a line of the search stands for.
+@derive(Copy, Eq, Show) enum Kept { Object, File, Command, Setting }
+struct FoundLine { kind: Kept, name: str, about: str = "", icon: str = "", id: u64 = 0, act: Act = .Undo, own: bool = false }
+
+@derive(std.Default)
+struct Found {
+    all: Vec<FoundLine> = []
+    order: Vec<u64> = []
+    find: str = ""
+    tab: u64 = 0
+    at: u64 = 0
+}
+
+/// The numbers of the names that hold the letters in this order, best first.
+pub fn best_matches(names: Vec<str>, search: str) -> Vec<u64> {
+    let find = search.trim().clone()
+    if find.is_empty() { return [i for i in 0..names.len()] }
+    let m = fuzzy.Matcher.new(.Insensitive)
+    let found: Vec<(i64, u64)> = []
+    for i in 0..names.len() { if m.score_only(std.bytes.of_str(find), std.bytes.of_str(names[i])) is .Some(score) { found.push((-score, i)) } }
+    found.sort_by_key({ x => x.0 })
+    [x.1 for x in found]
+}
+
+/// Everything that can be found: objects, files, commands and settings.
+priv fn App.findable(a: App) -> Vec<FoundLine> {
+    let out: Vec<FoundLine> = []
+    for (id, _) in a.doc.scene.order({ _ => true }) { out.push(FoundLine { kind: .Object, name: a.doc.scene.name(id), about: a.doc.scene.path(id), icon: a.object_icon(id), id }) }
+    for p in a.work.files.all { out.push(FoundLine { kind: .File, name: base_name(p), about: p.clone(), icon: asset_icon(asset_kind(p)) }) }
+    for x in a.acts { if x.stage == 0 { out.push(FoundLine { kind: .Command, name: x.name.replace("…", ""), about: "${x.group}${if x.now is .Some(k) { "   ${k.text()}" } else { "" }}", icon: if x.icon.is_empty() { "menu" } else { x.icon.clone() }, act: x.act }) } }
+    add_settings(mut out, a.work.project, "Project Settings", false)
+    add_settings(mut out, a.prefs, "Preferences", true)
+    out
+}
+priv fn add_settings(mut out: Vec<FoundLine>, b: Book, window: str, own: bool) {
+    for i in 1..b.kinds.list.len() { let k = b.kinds.list[i]; for f in k.fields { out.push(FoundLine { kind: .Setting, name: f.label.clone(), about: "$window / ${k.label}", icon: "settings", own }) } }
+}
+
+/// Finds anything by a few of its letters.
+priv fn App.show_search(mut a: App) needs { Desk } {
+    let t = a.ui.theme
+    let gone = a.ui.dialog("search", "Search", 680.0, .Px(480.0))
+    let typed = a.ui.key("words")
+    if a.fresh { a.fresh = false; a.ui.focus_on(typed); a.found = Found { all: a.findable(), tab: a.found.tab, find: "\u{1}" } }
+    let down = a.ui.input.take_key(gui.DOWN).is_some()
+    let up = a.ui.input.take_key(gui.UP).is_some()
+    let e = a.ui.field("words", mut a.search, hint: "Search", icon: "search", clear: true)
+    a.ui.group(w: gui.GROW, gap: 2.0)
+    let tabs: Vec<(str, Option<Kept>)> = [("All", .None), ("Hierarchy", .Some(.Object)), ("Project", .Some(.File)), ("Menu", .Some(.Command)), ("Settings", .Some(.Setting))]
+    for i in 0..tabs.len() { if a.ui.button(tabs[i].0, face: .Flat, on: a.found.tab == i) { a.found.tab = i; a.found.find = "\u{1}"; a.ui.focus_on(typed) } }
+    a.ui.close()
+    if a.found.find != a.search {
+        a.found.find = a.search.clone()
+        a.found.at = 0
+        let only = tabs[a.found.tab].1
+        let mine = [i for i in 0..a.found.all.len() if only.is_none() || only == .Some(a.found.all[i].kind)]
+        a.found.order = [mine[k] for k in best_matches([a.found.all[i].name.clone() for i in mine], a.search)]
+    }
+    let n = a.found.order.len()
+    if n > 0 { if down { a.found.at = (a.found.at + 1) % n }; if up { a.found.at = (a.found.at + n - 1) % n }; a.found.at = std.num.min(a.found.at, n - 1) }
+    let row = a.ui.row_height() + 4.0
+    if down || up { let area = a.ui.key("found"); a.ui.scroll_to(area, a.found.at.to_f32() * row, row) }
+    let picked: Option<u64> = if e.entered && n > 0 { .Some(a.found.order[a.found.at]) } else { .None }
+    let (list, first, last) = a.ui.rows("found", gui.Style { fill: t.inner, radius: gui.corners(t.radius) }, n, row)
+    for v in first..last {
+        let i = a.found.order[v]
+        let l = a.found.all.view_of()[i]
+        let (name, about, icon, kind) = (l.name.clone(), l.about.clone(), l.icon.clone(), l.kind)
+        let r = a.ui.row(a.ui.key_at("found", i), name, icon: icon, color: if kind == .Command || kind == .Setting { t.text } else { gui.WHITE }, plain: true, left: 7.0, height: row, chosen: v == a.found.at, odd: v % 2 == 1)
+        a.ui.group(max_w: 320.0)
+        a.ui.text(about, color: .Some(if v == a.found.at { gui.fade(t.on_chosen(), 0.75) } else { t.text_dim }))
+        a.ui.close()
+        a.ui.close()
+        if r.clicked { picked = .Some(i) }
+    }
+    a.ui.end_rows(list)
+    a.ui.text(if n == 0 { "Nothing has these letters in this order." } else { "$n ${if n == 1 { "result" } else { "results" }}" }, color: .Some(t.text_dim))
+    a.ui.end_dialog()
+    if picked is .Some(i) {
+        let l = a.found.all[i].clone()
+        a.leave()
+        match l.kind {
+            .Object => { a.choose([l.id]); a.open_win(.Hierarchy); a.frame_chosen() }
+            .File => a.show_file(l.about)
+            .Command => a.want(l.act)
+            .Setting => { let parts = l.about.split(" / "); a.open_page(!l.own, parts[1]); if l.own { a.pages.find_own = l.name.clone() } else { a.pages.find_project = l.name.clone() } }
+        }
+        return
+    }
+    if gone { a.leave() }
+}

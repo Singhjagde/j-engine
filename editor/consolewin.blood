@@ -1,0 +1,113 @@
+/// The Console: what the editor and the playing game have to say.
+namespace editor
+
+/// A time of day as `[09:54:17]`.
+priv fn clock_text(t: i64) -> str {
+    let s = t - std.i64.div_floor(t, 86400) * 86400
+    "[${digits(s / 3600)}:${digits(s / 60 % 60)}:${digits(s % 60)}]"
+}
+priv fn digits(n: i64) -> str { if n < 10 { "0$n" } else { "$n" } }
+fn kind_look(t: gui.Theme, kind: LineKind) -> (str, gfx.Color) { match kind { .Message => ("info", if t.dark { gui.hex(0xd6d6d6) } else { gui.hex(0x5a5a5a) }), .Warning => ("warning", t.warning), .Error => ("error", t.bad) } }
+
+fn App.show_console(mut a: App) {
+    let t = a.ui.theme
+    let z = a.text_part()
+    let bar = a.ui.key("console bar")
+    let room = a.ui.rect(bar).w / z
+    a.ui.bar(bar, 2.0, 1.0)
+    if a.ui.button("Clear", face: .Bar, tip: "Empty the Console") { a.log.clear() }
+    let menu = a.ui.key("clear menu")
+    if a.ui.button("Clear Options", face: .Bar, tight: true, icon: "drop", tip: "When the Console empties itself") { let b = a.ui.button_id("Clear Options", "drop"); a.below(menu, b) }
+    if a.ui.menu(menu, [gui.Item { text: "Clear on Play", act: .Some(1u8), on: .Some(a.log.clear_on_play) }]).is_some() { a.log.clear_on_play = !a.log.clear_on_play }
+    a.ui.divider()
+    if a.ui.button("Collapse", face: .Bar, on: a.log.collapse, tip: "Show the same message only once") { a.log.collapse = !a.log.collapse }
+    if a.ui.button("Error Pause", face: .Bar, on: a.log.error_pause, tip: "Pause the game when an error comes") { a.log.error_pause = !a.log.error_pause }
+    if room >= 420.0 { a.ui.fill() }
+    let _ = a.ui.field("filter", mut a.log.search, hint: "Search", icon: "search", clear: true, w: if room >= 420.0 { .Px(std.f32.min(room - 330.0, 260.0) * z) } else { gui.GROW })
+    for (kind, tip) in [(LineKind.Message, "Show or hide messages"), (LineKind.Warning, "Show or hide warnings"), (LineKind.Error, "Show or hide errors")] {
+        let n = kind.index()
+        let (icon, color) = kind_look(t, kind)
+        let count = a.log.count(kind)
+        if a.ui.button(if count > 999 { "999+" } else { "$count" }, face: .Bar, icon: icon, color: if count > 0 { color } else { t.text_off }, on: a.log.show[n], tip: tip.clone()) { a.log.show[n] = !a.log.show[n] }
+    }
+    a.ui.end_bar()
+
+    let whole = a.ui.key("console")
+    a.ui.open(whole, dir: .Column, w: gui.GROW, h: gui.GROW)
+    let visible = a.log.visible()
+    let row = std.f32.round(a.ui.text_size * 3.0)
+    let area = a.ui.key("lines")
+    let before = a.ui.scroll(area)
+    let (list, first, last) = a.ui.rows("lines", gui.Style { fill: t.panel }, visible.len(), row)
+    let away = !a.has_focus(.Console)
+    for v in first..last {
+        let (i, count) = visible[v]
+        let l = a.log.lines.view_of()[i]
+        let (kind, time) = (l.kind, l.time)
+        let (text, from) = (l.text.clone(), l.from.clone())
+        let (icon, color) = kind_look(t, kind)
+        let id = a.ui.key_at("line", i)
+        let m = a.ui.touch(id)
+        let on = a.log.chosen == .Some(i)
+        a.ui.open(id, w: gui.GROW, h: .Px(row), gap: 6.0, y: .Middle, solid: true, pad: gui.sides(6.0, 0.0), fill: if on { if away { t.chosen_off } else { t.chosen } } else if v % 2 == 1 { t.row } else { gui.CLEAR })
+        a.ui.icon(icon, color, 22.0)
+        a.ui.group(dir: .Column, w: gui.GROW)
+        let parts = text.lines()
+        let ink = if on && !away { t.on_chosen() } else { t.text }
+        a.ui.text("${clock_text(time)} ${parts.get_cloned(0) ?? ""}", w: gui.GROW, color: .Some(ink))
+        a.ui.text(if parts.len() > 1 { parts[1].clone() } else { from }, w: gui.GROW, color: .Some(gui.fade(ink, 0.7)))
+        a.ui.close()
+        if count > 1 {
+            a.ui.group(pad: gui.sides(6.0, 1.0), min_w: 20.0, x: .Middle, radius: gui.corners(8.0), fill: t.bar_on)
+            a.ui.text("$count", color: .Some(t.text_strong))
+            a.ui.close()
+        }
+        a.ui.close()
+        if m.pressed || m.right { a.log.chosen = .Some(i); a.ui.again = true }
+        if m.right { let (x, y) = a.ui.mouse(); let one = a.ui.key("line menu"); a.ui.show_popup(one, x, y) }
+    }
+    a.ui.end_rows(list)
+    // New lines stay in sight until people scroll up themselves.
+    let now = a.ui.scroll(area)
+    if a.log.follow && (now.most_y > before.most_y + 0.5 || now.y < now.most_y - 0.5 && a.ui.input.scroll_y == 0.0) { a.ui.set_scroll(area, 0.0, now.most_y); a.ui.again = true }
+    if a.ui.within(area) && a.ui.input.scroll_y > 0.0 || now.y < now.most_y - row * 2.0 { a.log.follow = false }
+    if now.y >= now.most_y - 1.0 { a.log.follow = true }
+
+    // The whole message that is chosen, below the list.
+    let high = a.ui.rect(whole).h
+    let size = a.pages.detail
+    if a.ui.splitter("detail", false, mut size, 24.0, std.f32.max(high - 60.0, 30.0), -1.0) { a.pages.detail = size }
+    a.ui.group(w: gui.GROW, h: .Px(std.f32.min(size, std.f32.max(high * 0.6, 24.0))))
+    let detail = a.ui.area("detail", gui.Style { fill: t.panel, pad: gui.sides(7.0, 4.0), gap: 3.0 })
+    if a.log.chosen is .Some(i) { if i < a.log.lines.len() {
+        let l = a.log.lines.view_of()[i]
+        let (text, from) = (l.text.clone(), l.from.clone())
+        a.ui.text(text, wrap: true, w: gui.GROW)
+        if !from.is_empty() { a.ui.text(from, color: .Some(t.link), wrap: true, w: gui.GROW) }
+    } }
+    a.ui.end_area(detail)
+    a.ui.close()
+    a.ui.close()
+
+    let one = a.ui.key("line menu")
+    let items: Vec<gui.Item<u8>> = [gui.Item { text: "Copy", icon: "copy", act: .Some(1), keys: .Some(gui.Shortcut { key: 'C', ctrl: true }) }, gui.Item { text: "Copy All", act: .Some(2) }, gui.Item { line: true }, gui.Item { text: "Clear", act: .Some(3) }]
+    let did = a.ui.menu(one, move items) ?? 0
+    if did == 0 && a.has_focus(.Console) && a.ui.focus == 0 && !a.ui.is_covered() {
+        if a.ui.input.take_shortcut(gui.Shortcut { key: 'C', ctrl: true }) { did = 1 }
+        // The arrows go through the messages.
+        let by: i64 = (if a.ui.input.take_key(gui.DOWN).is_some() { 1 } else { 0 }) - (if a.ui.input.take_key(gui.UP).is_some() { 1 } else { 0 })
+        if by != 0 && visible.len() > 0 {
+            let at: Option<u64> = visible.find_index({ x => a.log.chosen is .Some(c) && x.0 == c })
+            let to = std.num.clamp((if at is .Some(v) { v.to_i64() + by } else { 0 }), 0, visible.len().to_i64() - 1).to_u64()
+            a.log.chosen = .Some(visible[to].0)
+            a.ui.scroll_to(area, to.to_f32() * row, row)
+            a.ui.again = true
+        }
+    }
+    match did {
+        1 => { if a.log.chosen is .Some(i) { if i < a.log.lines.len() { let text = a.log.lines[i].text.clone(); a.to_clipboard(text) } } }
+        2 => { let text = a.log.text(); a.to_clipboard(text) }
+        3 => a.log.clear()
+        _ => {}
+    }
+}

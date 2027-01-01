@@ -180,6 +180,7 @@ fn App.show_files(mut a: App) needs { Desk } {
     a.ui.close()
     a.file_keys()
     let menu = a.ui.key("file menu")
+    if std.mem.replace(mut a.file_menu_at, .None) is .Some(p) { a.ui.show_popup(menu, p.0, p.1) }
     if a.ui.popup_shows(menu) { if a.ui.menu(menu, a.asset_items()) is .Some(act) { a.want(act) } }
     let _ = t
 }
@@ -218,8 +219,6 @@ priv fn App.file_tree(mut a: App, folders: bool) needs { Desk } {
         if a.work.files.tree.find_index({ r => r.path == path }) is .Some(i) { a.work.files.show_chosen = false; a.ui.scroll_to(area, i.to_f32() * height, height) }
     }
     let (list, first, last) = a.ui.rows("tree", gui.Style { fill: t.panel, pad: gui.Edges { t: 2.0, b: 16.0 } }, a.work.files.tree.len() + extra, height)
-    let menu = a.ui.key_at("file menu", 0)
-    let _ = menu
     for v in first..last {
         if v < extra {
             // Searches that everybody needs stand above the folders.
@@ -338,7 +337,7 @@ priv fn App.file_cells(mut a: App) needs { Desk } {
             a.file_picture(r, kind, side - 4.0)
             a.ui.close()
             if a.work.files.renaming == r.path { a.name_field(cell) } else {
-                a.ui.group(max_w: .Px(cell - 4.0), pad: gui.sides(4.0, 0.0), radius: gui.corners(3.0), fill: if on { if away { t.chosen_off } else { t.chosen } } else { gui.CLEAR })
+                a.ui.group(max_w: cell - 4.0, pad: gui.sides(4.0, 0.0), radius: gui.corners(3.0), fill: if on { if away { t.chosen_off } else { t.chosen } } else { gui.CLEAR })
                 a.ui.text(name, color: .Some(if on && !away { t.on_chosen() } else { t.text }), align: .Middle)
                 a.ui.close()
             }
@@ -385,7 +384,7 @@ priv fn App.file_foot(mut a: App) {
     if !path.is_empty() { a.ui.icon(if asset_kind(path) == "other" && ending(path).is_empty() { "folder" } else { asset_icon(asset_kind(path)) }, gui.WHITE, 13.0) }
     a.ui.text(path, w: gui.GROW)
     let size = a.work.files.icons
-    if a.ui.slider("size", mut size, 0.0, 1.0, 0.0, .Px(70.0 * a.text_part())) { a.work.files.icons = size; a.changed() }
+    if a.ui.slider("size", mut size, 0.0, 1.0, 0.0, w: .Px(70.0 * a.text_part())) { a.work.files.icons = size; a.changed() }
     a.ui.close()
 }
 
@@ -451,7 +450,7 @@ priv fn App.cells_across(a: App) -> i64 {
 
 priv fn App.start_carry(mut a: App, path: str) {
     if a.carry.is_on() || a.tab_drag.is_some() || !a.work.files.renaming.is_empty() { return }
-    let files = if a.work.files.chosen.contains(path) { a.work.files.chosen.clone() } else { [path.clone()] }
+    let files = if a.work.files.chosen.contains(path) { a.work.files.chosen.clone() } else { let one: Vec<str> = [path.clone()]; one }
     a.work.files.pressed = ""
     a.carry = Carry { words: if files.len() == 1 { stem(base_name(path)) } else { "${files.len()} files" }, icon: asset_icon(asset_kind(path)), files }
     a.ui.again = true
@@ -501,14 +500,14 @@ priv fn App.follow_file(mut a: App, from: str, to: str) needs { Desk } {
         if new != text { let _ = try write_text(now, new) }
     }
     // The open scene changes as well, without a step that could be undone: the file has moved for good.
-    let ids = a.doc.scene.objects.keys_view().clone()
+    let ids = a.doc.scene.objects.keys_view().to_vec()
     for id in ids {
         let o = a.doc.scene.copy_of(id)
         let hit = false
         for p in mut o.parts { for v in mut p.values { if moved_value(mut v, from, to) { hit = true } } }
         if hit { a.doc.scene.fix(id, o) }
     }
-    a.stage.forget_files()
+    a.stage.forget()
     a.changed()
 }
 
@@ -604,7 +603,7 @@ fn App.open_file(mut a: App, path: str) needs { Desk } {
 }
 
 fn App.ask_trash(mut a: App) {
-    let files = [p for p in a.work.files.chosen if p != ASSETS]
+    let files: Vec<str> = [p.clone() for p in a.work.files.chosen if p != ASSETS]
     if files.is_empty() { return }
     let what = if files.len() == 1 { files[0].clone() } else { std.text.join([f.clone() for f in files.slice(0, std.num.min(files.len(), 4))], "\n") }
     let rest = if files.len() > 4 { "\n… and ${files.len() - 4} more" } else { "" }
@@ -623,7 +622,7 @@ fn App.trash_files(mut a: App) needs { Desk } {
         if lies_in(a.doc.path, p) { a.doc.path = ""; a.doc.saved_at = .None }
     }
     a.choose_files([])
-    a.stage.forget_files()
+    a.stage.forget()
     a.work.files.next_look = 0.0
     a.changed()
 }

@@ -4,7 +4,7 @@ namespace editor
 /// Opens a menu right below a button.
 fn App.below(mut a: App, menu: u64, button: u64) { let r = a.ui.rect(button); a.ui.show_popup(menu, r.x, r.bottom() + 2.0) }
 
-fn App.scene_bar(mut a: App, n: u64) {
+fn App.scene_bar(mut a: App, n: u64) needs { Desk } {
     let t = a.ui.theme
     let id = a.ui.key("scene bar")
     let room = a.ui.rect(id).w / a.text_part()
@@ -55,7 +55,7 @@ fn App.scene_bar(mut a: App, n: u64) {
 /// A pop-up with lines of names and values.
 priv fn App.small_window(mut a: App, id: u64, wide: f32) -> bool { a.ui.popup(id, dir: .Column, w: .Px(wide * a.text_part()), pad: gui.edges(10.0), gap: 5.0) }
 
-priv fn App.grid_menu(mut a: App, id: u64, n: u64) {
+priv fn App.grid_menu(mut a: App, id: u64, n: u64) needs { Desk } {
     if !a.small_window(id, 290.0) { return }
     a.ui.text("Grid", font: .Strong)
     let (size, strength) = (a.tools.grid_size, a.tools.grid_strength)
@@ -97,7 +97,7 @@ priv fn App.step_menu(mut a: App, id: u64) {
     for (i, label, tip, unit) in [(0u64, "Move", "In meters", " m"), (1, "Rotate", "In degrees", "°"), (2, "Scale", "As part of the size", "")] {
         let value = match i { 0 => now.move_by, 1 => now.turn_by, _ => now.size_by }
         let name = a.ui.prop(label, tip: tip)
-        let _ = a.ui.number(label, mut value, low: 0.0001, high: 10000.0, unit: unit)
+        let _ = a.ui.number(label, mut value, low: 0.0001, high: 10000.0, unit: unit.clone())
         let _ = a.ui.grip(name, mut value, low: 0.0001, high: 10000.0)
         a.ui.close()
         match i { 0 => now.move_by = value, 1 => now.turn_by = value, _ => now.size_by = value }
@@ -112,7 +112,7 @@ priv fn App.effects_menu(mut a: App, id: u64, n: u64) {
     match a.ui.menu(id, move items) { .Some(0) => a.views[n].sky = !a.views[n].sky, .Some(1) => a.views[n].effects = !a.views[n].effects, .Some(2) => a.open_win(.Lighting), _ => {} }
 }
 
-priv fn App.camera_menu(mut a: App, id: u64, n: u64) {
+priv fn App.camera_menu(mut a: App, id: u64, n: u64) needs { Desk } {
     if !a.small_window(id, 310.0) { return }
     a.ui.text("Scene Camera", font: .Strong)
     a.ui.label_width = 130.0 * a.text_part()
@@ -168,7 +168,7 @@ priv fn App.gizmo_menu(mut a: App, id: u64, n: u64) {
 }
 
 /// The menu of a right click in the view.
-priv fn App.view_items(mut a: App, n: u64) {
+priv fn App.view_items(mut a: App, n: u64) needs { Desk } {
     let menu = a.ui.key("view menu")
     if a.view_menu && a.view_at() == n { a.view_menu = false; let (x, y) = a.ui.mouse(); a.ui.show_popup(menu, x, y) }
     if !a.ui.popup_shows(menu) { return }

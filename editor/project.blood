@@ -195,6 +195,8 @@ pub fn save_project(path: str, b: Book) needs { Desk } fails { Trouble } {
     folder: str = "Assets"
     open: Vec<str> = ["Assets"]
     icons: f64 = 0.5
+    /// The Project window has a tree and the files beside it.
+    two: bool = true
     tools: Tools = Tools {}
     looks: Vec<SavedLook> = []
 }

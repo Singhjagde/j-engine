@@ -1,0 +1,137 @@
+/// What each command does.
+namespace editor
+
+/// Does a command if it works now. If not, people are told why.
+fn App.want(mut a: App, act: Act) needs { Desk } { if a.can(act) { a.run(act) } }
+
+fn App.run(mut a: App, act: Act) needs { Desk } {
+    let files = !a.work.files.chosen.is_empty()
+    match act {
+        .NewScene => a.leave_scene(.NewScene)
+        .OpenScene => a.start_pick(Pick { target: .Scene, type: .Asset("scene") })
+        .Recent(i) => { let path = a.work.recent.get_cloned(i) ?? ""; if !path.is_empty() { a.leave_scene(.OpenScene(path)) } }
+        .Save => { if a.save_scene() { a.save_all() } }
+        .SaveAs => a.start_save_as()
+        .NewProject => a.leave_scene(.NewProject)
+        .OpenProject => a.leave_scene(.CloseProject)
+        .SaveProject => { a.save_all(); a.tell(.Message, "The project is saved.") }
+        .Exit => a.leave_scene(.Quit)
+
+        .Undo => a.undo()
+        .Redo => a.redo()
+        .SelectAll => { if a.has_focus(.Project) { let all = [r.path.clone() for r in a.work.files.rows]; a.choose_files(all) } else { let all = [x.0 for x in a.doc.scene.order({ _ => true })]; a.choose(all) } }
+        .DeselectAll => a.choose([])
+        .SelectChildren => { let all: Vec<u64> = []; for id in a.doc.chosen { for k in a.doc.scene.family(id) { if !all.contains(k) { all.push(k) } } }; a.choose(all) }
+        .Invert => { let all = [x.0 for x in a.doc.scene.order({ _ => true }) if !a.doc.chosen.contains(x.0)]; a.choose(all) }
+        .Cut => { if a.copy_objects() { a.delete_objects(); a.acting("Cut") } }
+        .Copy => { let _ = a.copy_objects() }
+        .Paste => { let text = a.clip.clone(); a.paste_objects(text, false) }
+        .PasteInside => { let text = a.clip.clone(); a.paste_objects(text, true) }
+        .Duplicate => { if files { a.duplicate_files() } else { a.duplicate_objects() } }
+        .Rename => { if files { let path = a.chosen_file(); a.layout.open(.Project, a.dock_room()); a.start_file_name(path) } else { let id = a.doc.active(); a.layout.open(.Hierarchy, a.dock_room()); a.rename_object(id) } }
+        .Delete => { if files { a.ask_trash() } else { a.delete_objects() } }
+        .Frame => a.frame_chosen()
+        .LockView => { let n = a.view_at(); a.frame_chosen(); a.views[n].follow = if a.views[n].follow == a.doc.active() { 0 } else { a.doc.active() } }
+        .Search => a.show(.Search)
+        .Play => { if a.playing() { a.stop_playing() } else { a.start_playing() } }
+        .Pause => { a.game.paused = !a.game.paused; a.ui.again = true }
+        .Step => { a.game.paused = true; a.game.step = true; a.ui.again = true }
+
+        .NewFolder => a.new_file("folder")
+        .NewSceneFile => a.new_file("scene")
+        .NewMaterial => a.new_file("material")
+        .NewPhysics => a.new_file("physics")
+        .ShowInExplorer => { let path = a.chosen_file(); Desk.show(join(a.work.path, if path.is_empty() { a.folder_here() } else { path })) }
+        .OpenFile => { let path = a.chosen_file(); if !path.is_empty() { a.open_file(path) } }
+        .CopyPath => { let text = if files { a.chosen_file() } else { a.doc.scene.path(a.doc.active()) }; a.to_clipboard(text); a.tell(.Message, "On the clipboard: $text") }
+        .Import => { let places = Desk.places(); a.choose_folder(.Asset, if places.is_empty() { "/" } else { places[0].1.clone() }) }
+        .Dependencies => a.find_users()
+        .Refresh => { a.look_again = true; a.tell(.Message, "Every file was read again.") }
+        .Properties => a.open_win(.Inspector)
+
+        .Make(n) => a.make(n, if n == .EmptyChild { a.doc.active() } else { 0 })
+        .MakeParent => a.make_parent()
+        .Center => a.center_on_children()
+        .ClearParent => { let tops = [id for id in a.doc.scene.tops(a.doc.chosen) if a.doc.scene.parent(id) != 0]; if a.doc.scene.move_to(tops, 0, 1_000_000) { a.acting("Clear Parent"); a.show_chosen = true } }
+        .First => a.to_end(true)
+        .Last => a.to_end(false)
+        .MoveToView => { let p = scene.tidy3(a.views[a.view_at()].goal.pivot); for id in a.doc.scene.tops(a.doc.chosen) { a.doc.scene.set_position(id, p) }; a.acting("Move To View") }
+        .AlignWithView => a.align_with_view()
+        .AlignView => a.align_view()
+        .FlipActive => { let on = !a.doc.scene.copy_of(a.doc.active()).on; a.change_chosen("Toggle Active State") { mut o => o.on = on } }
+
+        .AddPart => { a.open_win(.Inspector); a.look.add = 1 }
+        .AddKind(k) => { let objects = a.doc.chosen.clone(); a.add_part(objects, k) }
+
+        .NextWin => a.next_window(true)
+        .LastWin => a.next_window(false)
+        .Show(w) => a.open_win(w)
+        .Use(i) => a.use_layout(Layout.named(layout_names().get_cloned(i) ?? "Default"))
+        .UseOwn(i) => { if i < a.layouts.len() { let l = a.layouts[i].layout.clone(); a.use_layout(l) } }
+        .SaveLayout => { a.text = ""; a.show(.SaveLayout) }
+        .DropLayout(i) => { let _ = a.layouts.try_remove(i); a.changed() }
+        .ResetLayouts => { a.layouts.clear(); a.use_layout(Layout.named("Default")) }
+        .Maximize => { a.layout.big = if a.layout.big.is_some() { .None } else { a.focused }; a.ui.again = true }
+        .FullScreen => a.full = !a.full
+        .Shot => a.shot = true
+
+        .Manual => Desk.open_page("$HOME_PAGE#readme")
+        .ReportBug => { let info = a.system_info(); a.to_clipboard(info); Desk.open_page("$HOME_PAGE/issues/new"); a.tell(.Message, "The facts about your system are on the clipboard. Please paste them into the report.") }
+        .Suggest => Desk.open_page("$HOME_PAGE/issues/new")
+        .CopyInfo => { let info = a.system_info(); a.to_clipboard(info); a.tell(.Message, "The system information is on the clipboard.") }
+        .SettingsFolder => Desk.show(a.home)
+        .Licenses => a.show(.Licenses)
+        .About => a.show(.About)
+
+        .Tool(i) => { a.tools.tool = i; a.changed() }
+        .Pivot => { a.tools.center = !a.tools.center; a.changed() }
+        .Space => { a.tools.local = !a.tools.local; a.changed() }
+        .FlipSnap => { a.tools.grid_snap = !a.tools.grid_snap; if a.tools.grid_snap { a.tools.local = false }; a.changed() }
+        .GridLess => { a.tools.grid_size = std.f64.max(a.tools.grid_size * 0.5, 0.001); a.grid_said() }
+        .GridMore => { a.tools.grid_size = std.f64.min(a.tools.grid_size * 2.0, 10000.0); a.grid_said() }
+        .GridPush => a.push_to_grid()
+        .GridReset => { a.tools.grid_size = 1.0; a.tools.grid_axis = 1; a.grid_said() }
+        .Flat2D => { let n = a.view_at(); a.flip_2d(n) }
+        // Later stages bring these; `can` has told people.
+        .SaveTemplate | .Build | .BuildRun | .SelectRoot | .NewScript | .NewPrefab | .Later(_) | .Scripting => {}
+    }
+    a.ui.again = true
+}
+
+priv fn App.grid_said(mut a: App) { a.tell(.Message, "The grid has steps of ${scene.number_text(a.tools.grid_size)} m."); a.changed() }
+
+priv fn App.use_layout(mut a: App, move l: Layout) { a.layout = l; a.focused = .None; a.changed(); a.ui.again = true }
+
+/// Gives the keyboard to the next window that shows, or to the one before.
+priv fn App.next_window(mut a: App, ahead: bool) {
+    let all: Vec<Tab> = []
+    for i in a.layout.used() { let n = a.layout.nodes[i].clone(); if n.way == .Tabs && !n.tabs.is_empty() { all.push(n.tabs[std.num.min(n.front, n.tabs.len() - 1)]) } }
+    if all.is_empty() { return }
+    let at: Option<u64> = if a.focused is .Some(t) { all.find_index({ x => x == t }) } else { .None }
+    let to = if at is .Some(i) { (i + if ahead { 1 } else { all.len() - 1 }) % all.len() } else { 0 }
+    a.focus_win(all[to])
+}
+
+/// Puts the chosen objects where the Scene view looks from, turned like its camera.
+priv fn App.align_with_view(mut a: App) {
+    let l = a.views[a.view_at()].goal
+    let p = l.pivot.sub(l.ahead().scale(l.away(a.prefs.number("Scene View", "field_of_view"))))
+    for id in a.doc.scene.tops(a.doc.chosen) { a.doc.scene.set_position(id, scene.tidy3(p)); a.doc.scene.set_turn(id, l.turn()); a.doc.scene.change(id) { mut o => o.place.euler = scene.tidy3(o.place.euler) } }
+    a.acting("Align with view")
+}
+
+/// Lets the Scene view look from the chosen object in its direction.
+priv fn App.align_view(mut a: App) {
+    let id = a.doc.active()
+    let n = a.view_at()
+    let e = scene.euler_of(a.doc.scene.turn(id))
+    let l = Look { yaw: e.y, pitch: std.f64.clamp(e.x, -90.0, 90.0), size: a.views[n].goal.size }
+    a.views[n].goal = Look { pivot: a.doc.scene.position(id).add(l.ahead().scale(l.away(a.prefs.number("Scene View", "field_of_view")))), ..l }
+}
+
+/// Moves the chosen objects to the nearest corners of the grid.
+priv fn App.push_to_grid(mut a: App) {
+    let s = a.tools.grid_size
+    for id in a.doc.scene.tops(a.doc.chosen) { let p = a.doc.scene.position(id); a.doc.scene.set_position(id, scene.tidy3(math.DVec3 { x: std.f64.round(p.x / s) * s, y: std.f64.round(p.y / s) * s, z: std.f64.round(p.z / s) * s })) }
+    a.acting("Push To Grid")
+}

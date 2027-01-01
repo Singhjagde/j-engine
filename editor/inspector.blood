@@ -19,8 +19,9 @@ struct Inspect {
     fresh: bool = false
     /// A copied component: its kind and its values.
     copied: Option<scene.Part> = .None
-    /// The component whose menu is open, and its object.
-    menu: (u64, u64) = (0, 0)
+    /// The object whose menu is open, and which of its components: 1000 stands for the Transform.
+    menu_of: u64 = 0
+    menu_part: u64 = 0
 }
 
 /// What the Inspector shows: objects or one file.
@@ -135,7 +136,7 @@ priv fn App.part_head(mut a: App, name: str, title: str, icon: str, on: Option<b
     a.ui.icon(icon, gui.WHITE, 16.0)
     if on is .Some(x) { let now = x; if a.ui.check("on", mut now, show: false) { out.flipped = true } } else { a.ui.space(.Px(14.0), .Px(1.0)) }
     a.ui.text(title, font: .Strong, color: .Some(if on == .Some(false) { t.text_dim } else { t.text_strong }), w: gui.GROW)
-    if !help.is_empty() { let _ = a.ui.button("help", face: .Flat, tight: true, small: true, icon: "help", tip: help) }
+    if !help.is_empty() { let _ = a.ui.button("help", face: .Flat, tight: true, small: true, icon: "help", tip: help.clone()) }
     if a.ui.button("menu", face: .Flat, tight: true, small: true, icon: "more", tip: "What can be done with this component") { out.menu = true }
     a.ui.close()
     if m.right { out.menu = true }
@@ -145,7 +146,7 @@ priv fn App.part_head(mut a: App, name: str, title: str, icon: str, on: Option<b
 /// Position, rotation and scale.
 priv fn App.show_place(mut a: App, objects: Vec<u64>, active: u64) {
     let e = a.part_head("transform", "Transform", "move", .None, "Where the object is, how it is turned and how large it is, seen from its parent.")
-    if e.menu { a.look.menu = (active, 1000); let (x, y) = a.ui.mouse(); let m = a.ui.key("part menu"); a.ui.show_popup(m, x, y) }
+    if e.menu { a.look.menu_of = active; a.look.menu_part = 1000; let (x, y) = a.ui.mouse(); let m = a.ui.key("part menu"); a.ui.show_popup(m, x, y) }
     if !e.open { return }
     a.ui.group(dir: .Column, w: gui.GROW, gap: 2.0, pad: gui.Edges { l: 18.0, t: 4.0, r: 6.0, b: 7.0 })
     let p = a.doc.scene.place(active)
@@ -196,7 +197,7 @@ priv fn App.show_part(mut a: App, objects: Vec<u64>, active: u64, i: u64) {
     if p.kind == 0 {
         // Written by a newer engine, or by a script that is gone.
         let e = a.part_head("part $i", "${p.name} (unknown)", "warning", .None, "This version of the engine does not know this component. It stays in the file as it is.")
-        if e.menu { a.look.menu = (active, i); let (x, y) = a.ui.mouse(); let m = a.ui.key("part menu"); a.ui.show_popup(m, x, y) }
+        if e.menu { a.look.menu_of = active; a.look.menu_part = i; let (x, y) = a.ui.mouse(); let m = a.ui.key("part menu"); a.ui.show_popup(m, x, y) }
         if e.open { a.ui.group(w: gui.GROW, pad: gui.edges(6.0)); a.ui.help_box("This version of J Engine does not know \"${p.name}\". It is kept in the scene file.", .Warning); a.ui.close() }
         return
     }
@@ -209,7 +210,7 @@ priv fn App.show_part(mut a: App, objects: Vec<u64>, active: u64, i: u64) {
     let title = if holder { "${a.mesh_title(p)} (Mesh Filter)" } else { kind.label.clone() }
     let e = a.part_head("part $i ${kind.name}", title, kind.icon, if holder { .None } else { .Some(p.on) }, kind.about)
     if e.flipped { let to = !p.on; a.change_part(objects, p.kind, n, "${if to { "Enable" } else { "Disable" }} ${kind.label}") { mut x => x.on = to } }
-    if e.menu { a.look.menu = (active, i); let (x, y) = a.ui.mouse(); let m = a.ui.key("part menu"); a.ui.show_popup(m, x, y) }
+    if e.menu { a.look.menu_of = active; a.look.menu_part = i; let (x, y) = a.ui.mouse(); let m = a.ui.key("part menu"); a.ui.show_popup(m, x, y) }
     if !e.open { return }
     if kind.stage > 0 { a.ui.group(w: gui.GROW, pad: gui.edges(6.0)); a.ui.help_box("This works from stage ${kind.stage} on (${stage_name(kind.stage)}). Until then it is kept with the scene.", .Info); a.ui.close() }
     a.ui.open(a.ui.key("fields $i"), dir: .Column, w: gui.GROW, gap: 2.0, pad: gui.Edges { l: 18.0, t: 4.0, r: 6.0, b: 7.0 })
@@ -243,7 +244,7 @@ priv fn App.field_did(mut a: App, objects: Vec<u64>, old: scene.Part, now: scene
         .Changed => a.change_part(objects, old.kind, n, "Change ${f.label}") { mut p => take_change(mut p.values[x.field], old.values[x.field], now.values[x.field]) }
         .Pick(at) => a.start_pick(Pick { target: .Field { objects: objects.clone(), kind: old.kind, n, field: x.field, at }, type: picked_type(f.type), start: value_at(old.values[x.field], at) })
         .Show(at) => a.show_value(value_at(old.values[x.field], at))
-        .Nothing => {}
+        .Nothing | .Over => {}
     }
 }
 
@@ -262,7 +263,7 @@ fn App.show_value(mut a: App, v: scene.Value) {
 priv fn App.part_menu(mut a: App) {
     let menu = a.ui.key("part menu")
     if !a.ui.popup_shows(menu) { return }
-    let (id, i) = a.look.menu
+    let (id, i) = (a.look.menu_of, a.look.menu_part)
     let o = a.doc.scene.copy_of(id)
     let place = i == 1000
     if !place && i >= o.parts.len() { a.ui.hide_popup(menu); return }
@@ -321,7 +322,9 @@ priv fn App.part_menu(mut a: App) {
 /// The component of the object that cannot be without one of this kind.
 priv fn App.needed_by(a: App, o: scene.Object, kind: u64) -> Option<str> {
     let name = a.kinds.list[kind].name.clone()
-    if [p for p in o.parts if p.kind == kind].len() > 1 { return .None }
+    let same = 0u64
+    for p in o.parts { if p.kind == kind { same += 1 } }
+    if same > 1 { return .None }
     for p in o.parts { if p.kind != 0 && a.kinds.list[p.kind].needs.contains(name) { return .Some(a.kinds.list[p.kind].label.clone()) } }
     .None
 }
@@ -371,7 +374,7 @@ priv fn App.material_block(mut a: App, path: str) needs { Desk } {
 }
 
 /// The first field of a material stands in its head, where Unity users look for it.
-priv fn App.shader_choice(mut a: App, path: str) {
+fn App.shader_choice(mut a: App, path: str) {
     let .Some(x) = a.stage.assets.get_cloned_str(path) else { return }
     let i = a.kinds.field(x.part, "shader")
     if a.kinds.list[x.part.kind].fields[i].type is .Pick(names) {
@@ -395,7 +398,7 @@ fn App.asset_fields(mut a: App, path: str) {
             .Changed => a.change_asset(path, now, "Change ${f.label}")
             .Pick(at) => a.start_pick(Pick { target: .File { path: path.clone(), field: d.field, at }, type: picked_type(f.type), start: value_at(x.part.values[d.field], at) })
             .Show(at) => a.show_value(value_at(x.part.values[d.field], at))
-            .Nothing => {}
+            _ => {}
         }
     }
 }
@@ -403,7 +406,7 @@ fn App.asset_fields(mut a: App, path: str) {
 /// Gives a file of settings new values. It is written a moment later, and the change can be undone.
 fn App.change_asset(mut a: App, path: str, part: scene.Part, name: str) {
     let .Some(x) = a.stage.assets.get_cloned_str(path) else { return }
-    a.doc.keep_file(path, x.part, part)
+    if !a.playing() { a.doc.history.keep_file(path, x.part, part) }
     x.part = part.clone()
     x.changed = true
     x.stale = true
@@ -488,6 +491,6 @@ priv fn App.add_list(mut a: App, menu: u64, wide: f32, objects: Vec<u64>) {
     a.ui.close()
     if chosen is .Some(v) {
         let (name, kind) = lines[v].clone()
-        if kind is .Some(k) { if a.kinds.list[k].stage == 0 { a.ui.hide_popups(); a.ui.focus_off(); a.add_part_to(objects, k) } } else if !into || !name.is_empty() { a.look.group = name; a.look.at = 0; a.look.fresh = true; a.ui.again = true }
+        if kind is .Some(k) { if a.kinds.list[k].stage == 0 { a.ui.hide_popups(); a.ui.focus_off(); a.add_part(objects, k) } } else if !into || !name.is_empty() { a.look.group = name; a.look.at = 0; a.look.fresh = true; a.ui.again = true }
     }
 }

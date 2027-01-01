@@ -56,9 +56,8 @@ pub fn App.open_project(mut a: App, path: str) needs { Desk } {
 
 /// What the editor should remember about the open project.
 fn App.state_now(a: App) -> ProjectState {
-    let f = a.work.files.view_of_state()
     ProjectState {
-        scene: a.doc.path.clone(), recent: a.work.recent.clone(), folder: f.0.clone(), open: f.1.clone(), icons: a.work.files.icons, two: a.work.files.two, tools: a.tools
+        scene: a.doc.path.clone(), recent: a.work.recent.clone(), folder: a.work.files.folder.clone(), open: a.work.files.open.clone(), icons: a.work.files.icons, two: a.work.files.two, tools: a.tools
         looks: [SavedLook { x: v.goal.pivot.x, y: v.goal.pivot.y, z: v.goal.pivot.z, yaw: v.goal.yaw, pitch: v.goal.pitch, size: v.goal.size, flat: v.flat, two_d: v.two_d } for v in a.views]
     }
 }
@@ -99,13 +98,14 @@ priv fn App.top_lines(mut a: App) needs { Desk } {
     let picked: Option<Act> = .None
     if room >= 620.0 {
         a.ui.group(w: gui.GROW, pad: gui.sides(4.0, 0.0), y: .Middle, fill: if t.dark { t.panel } else { t.strip })
-        picked = a.ui.menu_bar(a.menus(), false)
+        let menus = a.menus()
+        picked = a.ui.menu_bar(menus, false)
         a.ui.close()
     }
     let id = a.ui.key("toolbar")
     a.ui.open(id, w: gui.GROW, h: .Px(36.0 * a.text_part()), pad: gui.sides(6.0, 0.0), y: .Middle, fill: t.outside, solid: true)
     a.ui.group(w: gui.GROW, y: .Middle, gap: 4.0, clip: true)
-    if room < 620.0 { picked = a.ui.menu_bar(a.menus(), true) }
+    if room < 620.0 { let menus = a.menus(); picked = a.ui.menu_bar(menus, true) }
     let own = a.ui.key("engine menu")
     if room >= 480.0 {
         if a.ui.button(if room >= 760.0 { a.work.name.clone() } else { "" }, face: .Top, icon: "logo", color: gui.WHITE, arrow: true, tip: "The project, and the way back to the list of projects") { let r = a.ui.rect(a.ui.button_id(if room >= 760.0 { a.work.name.clone() } else { "" }, "logo")); a.ui.show_popup(own, r.x, r.bottom() + 2.0) }
@@ -139,7 +139,7 @@ priv fn App.top_lines(mut a: App) needs { Desk } {
     let menu = a.ui.key("layout menu")
     let word = if room >= 560.0 { "Layout" } else { "" }
     if a.ui.button(word, face: .Top, arrow: true, icon: if word.is_empty() { "layout" } else { "" }, tip: "How the windows are arranged") { let r = a.ui.rect(a.ui.button_id(word, if word.is_empty() { "layout" } else { "" })); a.ui.show_popup(menu, r.x, r.bottom() + 2.0) }
-    if a.ui.menu(menu, a.layout_items()) is .Some(x) { picked = .Some(x) }
+    if a.ui.popup_shows(menu) { let lines = a.layout_items(); if a.ui.menu(menu, lines) is .Some(x) { picked = .Some(x) } }
     a.ui.close()
     a.ui.close()
     if picked is .Some(act) { if a.can(act) { a.run(act) } }
@@ -268,14 +268,13 @@ fn App.part_groups(a: App) -> Vec<(str, Vec<u64>)> {
 
 /// Everything that can be made in a scene, for the GameObject menu and the plus button.
 fn App.create_items(a: App) -> Vec<gui.Item<Act>> {
-    let group: (str, Vec<New>) -> gui.Item<Act> = { _, _ => gui.Item {} }
-    let _ = group
     let out: Vec<gui.Item<Act>> = [a.item(.Make(.Empty)), a.item(.Make(.EmptyChild)), a.item(.MakeParent)]
     let more = later_objects()
-    for (name, kinds) in [
-        ("3D Object", [New.Cube, .Sphere, .Capsule, .Cylinder, .Plane, .Quad]), ("2D Object", [New.Sprite]), ("Effects", [New.LineShape]), ("Light", [New.Sun, .Point, .Spot])
+    let groups: Vec<(str, Vec<New>)> = [
+        ("3D Object", [.Cube, .Sphere, .Capsule, .Cylinder, .Plane, .Quad]), ("2D Object", [.Sprite]), ("Effects", [.LineShape]), ("Light", [.Sun, .Point, .Spot])
         ("Audio", []), ("Video", []), ("UI (Canvas)", []), ("Rendering", [])
-    ] {
+    ]
+    for (name, kinds) in groups {
         let lines: Vec<gui.Item<Act>> = []
         for n in kinds { let x = a.item(.Make(n)); x.color = gui.WHITE; lines.push(x) }
         let first = true
@@ -318,7 +317,7 @@ fn App.why_off(a: App, x: ActInfo) -> str {
         .OpenFile | .CopyPath | .Properties => if files || some { "" } else { "off" }
         .PasteInside => if a.clip.is_empty() || !some { "off" } else { "" }
         .Paste => if a.clip.is_empty() { "off" } else { "" }
-        .Step => if a.playing() { "" } else { "" }
+        .Step => if a.playing() { "" } else { "off" }
         _ => ""
     }
 }
