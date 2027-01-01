@@ -218,6 +218,7 @@ priv fn mix_at(n: u8) -> physics.Mix { match n { 1 => .Smallest, 2 => .Product, 
 pub fn frame_piece(k: scene.Kinds, s: scene.Scene, g: Game, time: f64, chosen: u64, touched: Vec<u64>, moved: Vec<u64>) -> Out {
     let o = Out {}
     o.byte(2)
+    o.flag(g.counts)
     o.number(time)
     let i = g.input
     for keys in [i.pressed.clone(), i.released.clone(), i.down.clone()] { o.count(keys.len()); for x in keys { o.small(x) } }
@@ -238,9 +239,12 @@ pub fn frame_piece(k: scene.Kinds, s: scene.Scene, g: Game, time: f64, chosen: u
 /// Reads one piece, does what it says, and returns the answer.
 pub fn Game.serve(mut g: Game, move bytes: Vec<u8>, f: (mut Game, Call) -> ()) -> Vec<u8> {
     let i = In { bytes }
+    // Nobody knows what this frame costs before it ended, so the answer tells about the one before.
+    let before = std.mem.replace(mut g.costs, Costs {})
     match i.byte() {
         1 => g.read_start(mut i)
         2 => {
+            g.counts = i.flag()
             let time = i.number()
             let n = i.count()
             g.input.pressed = [i.small() for _ in 0..n]
@@ -269,7 +273,12 @@ pub fn Game.serve(mut g: Game, move bytes: Vec<u8>, f: (mut Game, Call) -> ()) -
         }
         _ => {}
     }
-    g.answer().piece()
+    let o = g.answer()
+    o.number(before.whole)
+    o.number(before.physics)
+    o.count(before.scripts.len())
+    for x in before.scripts { o.text(x.name); o.big(x.calls); o.number(x.time) }
+    o.piece()
 }
 
 priv fn Game.read_start(mut g: Game, mut i: In) {
@@ -353,7 +362,7 @@ priv fn Game.answer(mut g: Game) -> Out {
 // What the editor does with the answer
 
 /// What a game says after a frame, besides the changes in the scene.
-pub struct Heard { notes: Vec<Note> = [], locked: bool = false, scene: str = "", ends: bool = false, prefs: Option<Map<str, str>> = .None, time: f64 = 0.0, pace: f64 = 1.0 }
+pub struct Heard { notes: Vec<Note> = [], locked: bool = false, scene: str = "", ends: bool = false, prefs: Option<Map<str, str>> = .None, time: f64 = 0.0, pace: f64 = 1.0, costs: Costs = Costs {} }
 
 /// Takes the changes over into the editor's copy of the scene. `touched` and `moved` are those that the
 /// editor made since it sent its last piece; they win.
@@ -374,5 +383,9 @@ pub fn read_answer(k: scene.Kinds, mut s: scene.Scene, move bytes: Vec<u8>, touc
     if i.flag() { let all: Map<str, str> = Map.new(); let n = i.count(); for _ in 0..n { let key = i.text(); let v = i.text(); all.insert(key, v) }; h.prefs = .Some(all) }
     h.time = i.number()
     h.pace = i.number()
+    h.costs.whole = i.number()
+    h.costs.physics = i.number()
+    let n = i.count()
+    for _ in 0..n { let name = i.text(); let calls = i.big(); let time = i.number(); h.costs.scripts.push(Spent { name, calls, time }) }
     h
 }

@@ -116,6 +116,29 @@ test "what one side changes while the other answers is not lost" {
     assert near(p.scene.position(walker).x, 9.0, 1.0e-9) && near(p.scene.position(walker).z, 0.04, 1.0e-9)
 }
 
+test "the editor hears what a frame cost" {
+    let k = script_kinds()
+    let s = scene.Scene {}
+    for n in 0..3 { let _ = s.add(scene.Object { name: "W$n", parts: [k.make("Walker")] }) }
+    let p = pair(k, s)
+    assert p.go(k, 2).costs.scripts.is_empty()
+    p.near.counts = true
+    // A clock that ticks once with every look at it.
+    for n in 0..2 {
+        let (touched, moved) = p.scene.take_news()
+        let all = std.mem.take(mut p.all)
+        let time: f64 = 0.0
+        let piece = frame_piece(k, p.scene, p.near, 0.02, 0, touched, moved)
+        let back = p.far.serve(piece.bytes.clone()) { mut g, c => time += 1.0; all.call(mut g, c); g.took(c, time - 1.0, time) }
+        p.far.costs.whole = time
+        p.all = all
+        let pipe = Pieces {}
+        pipe.take(back)
+        let h = read_answer(k, mut p.scene, pipe.next() ?? [], [], [])
+        if n == 1 { assert h.costs.scripts.len() == 1 && h.costs.scripts[0].name == "Walker.update" && h.costs.scripts[0].calls == 3 && h.costs.scripts[0].time == 3.0 && h.costs.physics == 1.0 && h.costs.whole == 5.0 }
+    }
+}
+
 test "broken pieces harm nobody" {
     let k = script_kinds()
     let p = pair(k, scene.Scene {})

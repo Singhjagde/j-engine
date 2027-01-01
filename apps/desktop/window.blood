@@ -181,7 +181,9 @@ fn Desktop.frame(mut d: Desktop, events: Vec<gui.Event>, time: f64, width: u32, 
 needs { editor.Desk, glfw.Glfw, gfx.vulkan.Vk, std.Unsafe, std.sys.Fs, std.sys.Clock } {
     let own_shot = d.app.shot && d.robot.picture_file.is_empty()
     d.app.frame(mut d.g, events, time, width, height, scale)
+    let from = std.sys.Clock.now()
     if (try d.card.draw(d.g, width, height)) is .Err(e) { d.stopped = e.text() }
+    d.app.card_time = (std.sys.Clock.now() - from).to_f64() * 1.0e-9
     d.g.clear()
     if d.app.picture.id != 0 && d.stopped.is_empty() {
         let path = if d.robot.picture_file.is_empty() { d.own_picture() } else { d.robot.picture_file.clone() }

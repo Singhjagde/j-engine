@@ -342,6 +342,7 @@ priv layer FullDisk(): editor.Desk {
     fn show(path: str) {}
     fn open_page(url: str) {}
     fn now() -> (i64, i64) { (1, 0) }
+    fn ticks() -> f64 { 0.0 }
     fn edit(path: str, line: u64, program: str) fails { editor.Trouble } {}
     fn find_program(name: str) -> str { "" }
     fn start(program: str, args: Vec<str>, folder: str) -> u64 fails { editor.Trouble } { 0 }
@@ -744,5 +745,23 @@ test "files of data are made, filled in and given to scripts" {
         s.puts("Assets/Item.blood", "namespace game\n// data\npub struct Item {\n    title: str\n    worth: u64 = 3\n}\n")
         s.app.choose_files(["Assets/Sword.asset"])
         assert s.does("wait 0.2\nsee \"Worth\"\nsee \"Long sword\"")
+    }
+}
+
+test "the Profiler shows where the time goes" {
+    provide { std.sys.Host, editor.Desk.InMemory } {
+        let s = started()?
+        // Nothing is measured while the window is closed.
+        assert s.does("size 1280 1000\nkey Ctrl+P\nwait 0.3") && s.app.profiler.frames.is_empty() && s.does("key Ctrl+P\nwait 0.1")
+        assert s.does("click \"Window\"\nmove \"Analysis\"\nclick \"Profiler\"\nwait 0.2\nsee \"No frames yet\"\nkey Ctrl+P\nwait 0.5\nsee \"CPU Usage\"\nsee \"Physics\"")
+        let n = s.app.profiler.frames.len()
+        assert n > 10 && s.app.profiler.frames[n - 1].parts[2] > 0.0 && s.app.profiler.frames[n - 1].objects == s.app.doc.scene.len()
+        // Looking at one frame stops the game there, and Current Frame follows it again.
+        let ((_, y), (x, _)) = (s.app.ui.find("CPU Usage") ?? (0.0, 0.0), s.app.ui.find("Time ms") ?? (0.0, 0.0))
+        assert s.does("click $x ${y + 60.0}\nwait 0.1") && s.app.game.paused && s.app.profiler.at.is_some()
+        let held = s.app.profiler.count
+        assert s.does("wait 0.3") && s.app.profiler.count == held && s.does("click \"Current Frame\"\nkey Ctrl+Shift+P\nwait 0.2") && s.app.profiler.count > held && s.app.profiler.at.is_none()
+        for _ in 0..400 { s.show([]) }
+        assert s.app.profiler.frames.len() == 300 && s.does("click \"Clear\"\nwait 0.1") && s.app.profiler.frames.len() < 20
     }
 }

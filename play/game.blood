@@ -47,6 +47,10 @@ pub struct Game {
     data: Map<str, scene.Part> = Map.new()
     texts: Map<str, str> = Map.new()
     stale_data: Vec<str> = []
+    /// Whether somebody wants to know what frames cost, what this one cost so far, and when physics began.
+    counts: bool = false
+    costs: Costs = Costs {}
+    mark: f64 = 0.0
 
     /// Seconds since the game started, as the game counts them and as a clock does.
     time: f64 = 0.0
@@ -206,6 +210,7 @@ pub fn Game.fixed(mut g: Game, every: f64, f: (mut Game, Call) -> ()) {
     g.step = every
     g.start_scripts(f)
     g.ask_all(f, .FixedUpdate)
+    g.tick(f, 0)
     g.sync(every)
     g.push_bodies()
     g.world.step(every)
@@ -213,6 +218,7 @@ pub fn Game.fixed(mut g: Game, every: f64, f: (mut Game, Call) -> ()) {
     g.write_back()
     g.break_joints()
     g.note_meetings()
+    g.tick(f, 1)
     g.tell_meetings(f)
 }
 

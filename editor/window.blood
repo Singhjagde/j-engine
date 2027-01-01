@@ -258,7 +258,7 @@ priv fn App.menu_lines(a: App, name: str) -> Vec<gui.Item<Act>> {
             a.item(.NextWin), a.item(.LastWin), line(), gui.Item { text: "Layouts", more: a.layout_items() }, a.item(.Maximize), a.item(.FullScreen), line()
             gui.Item { text: "General", more: [a.item(.Show(.Scene)), a.item(.Show(.Game)), a.item(.Show(.Inspector)), a.item(.Show(.Hierarchy)), a.item(.Show(.Project)), a.item(.Show(.Console))] }
             gui.Item { text: "Rendering", more: [a.item(.Show(.Lighting))] }
-            gui.Item { text: "Analysis", more: [a.item(.Show(.Statistics))] }
+            gui.Item { text: "Analysis", more: [a.item(.Show(.Profiler)), a.item(.Show(.Statistics))] }
             line(), a.item(.Shot)
         ]
         _ => [a.item(.About), line(), a.item(.Manual), a.item(.Scripting), line(), a.item(.ReportBug), a.item(.Suggest), line(), a.item(.CopyInfo), a.item(.SettingsFolder), a.item(.Licenses)]

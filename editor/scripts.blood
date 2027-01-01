@@ -379,7 +379,10 @@ fn main() {
             if (std.sys.Stdio.read_in_max(mut bytes, 1 << 20) ?? 0) == 0 { return }
             pipe.take(bytes.view_of())
             while pipe.next() is .Some(piece) {
-                let answer = g.serve(piece) { mut g, c => all.answer(mut g, c) }
+                let from = std.sys.Clock.now()
+                // Looking at the clock takes time too, so it happens only while the Profiler is open.
+                let answer = g.serve(piece) { mut g, c => if g.counts { let t = std.sys.Clock.now(); all.answer(mut g, c); g.took(c, t.to_f64() * 1.0e-9, std.sys.Clock.now().to_f64() * 1.0e-9) } else { all.answer(mut g, c) } }
+                g.costs.whole = (std.sys.Clock.now() - from).to_f64() * 1.0e-9
                 let _ = try std.sys.Stdio.write_out(answer)
             }
         }
@@ -394,7 +397,7 @@ Package {
         Dep { name: "scene", source: .Path { path: "../scene" }, caps: [] }
         Dep { name: "math", source: .Blood, caps: [] }
     ]
-    caps: [.Stdio]
+    caps: [.Clock, .Stdio]
 }
 "##
 

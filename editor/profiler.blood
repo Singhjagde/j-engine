@@ -1,0 +1,169 @@
+/// The Profiler: where the time of each frame of a game goes.
+namespace editor
+
+/// What the time is spent on, in the order of the picture, from below.
+priv const PARTS: [str; 5] = ["Rendering", "Scripts", "Physics", "Others", "Editor"]
+priv const ABOUT: [str; 5] = ["Turning the scene into pictures, on the processor", "The functions of your scripts", "Moving bodies and finding what touches", "What the game does around that, such as copying objects", "The windows of J Engine, which a finished game does not have"]
+priv const MOST: u64 = 300
+
+/// One frame: milliseconds for each of `PARTS`, and how much there was to do.
+struct FrameCost { number: u64, parts: [f64; 5] = [0.0; 5], scripts: Vec<play.Spent> = [], objects: u64 = 0, calls: u32 = 0, triangles: u32 = 0 }
+
+@derive(std.Default)
+struct Profiler {
+    /// Nothing is measured while this is set, or while the window is closed.
+    off: bool = false
+    frames: Vec<FrameCost> = []
+    count: u64 = 0
+    /// The number of the frame that the window shows. `None` follows the newest one.
+    at: Option<u64> = .None
+    /// What the frame that goes on has cost so far, in seconds: the window's pictures, and waiting for the game.
+    drawing: f64 = 0.0
+    waiting: f64 = 0.0
+    game: Option<play.Costs> = .None
+    shut: Vec<u64> = []
+}
+
+fn FrameCost.whole(f: FrameCost) -> f64 { let n = 0.0; for x in f.parts { n += x }; n }
+
+fn App.measures(a: App) -> bool { !a.profiler.off && a.playing() && a.layout.find_win(.Profiler).is_some() }
+
+/// Ends the frame. `whole` is how long the editor worked on it.
+fn App.keep_costs(mut a: App, whole: f64) {
+    let .Some(c) = std.mem.replace(mut a.profiler.game, .None) else { a.profiler.drawing = 0.0; a.profiler.waiting = 0.0; return }
+    let scripts = 0.0
+    for x in c.scripts { scripts += x.time }
+    let parts = [a.profiler.drawing + a.card_time, scripts, c.physics, c.whole - scripts - c.physics, whole - a.profiler.drawing - a.profiler.waiting]
+    for x in mut parts { x = std.f64.max(x * 1000.0, 0.0) }
+    a.profiler.count += 1
+    let list = c.scripts.clone()
+    list.sort_by_key({ x => 0 - (x.time * 1.0e9).to_i64() })
+    a.profiler.frames.push(FrameCost { number: a.profiler.count, parts, scripts: list, objects: a.doc.scene.len(), calls: a.draw.drawn.calls, triangles: a.draw.drawn.triangles })
+    if a.profiler.frames.len() > MOST { let _ = a.profiler.frames.try_remove(0) }
+    a.profiler.drawing = 0.0
+    a.profiler.waiting = 0.0
+}
+
+priv fn part_color(t: gui.Theme, i: u64) -> gfx.Color {
+    let hex = match i { 0 => 0x7fae3du32, 1 => 0x3f8fd6, 2 => 0xe08a2c, 3 => 0x9a7fd0, _ => 0x8a8a8a }
+    let _ = t
+    gfx.Color { r: ((hex >> 16) & 255).to_f32() / 255.0, g: ((hex >> 8) & 255).to_f32() / 255.0, b: (hex & 255).to_f32() / 255.0, a: 1.0 }
+}
+/// Milliseconds with two digits behind the point.
+priv fn ms(x: f64) -> str { let n = std.f64.round(x * 100.0).to_i64(); let rest = n % 100; "${n / 100}.${if rest < 10 { "0" } else { "" }}$rest" }
+
+fn App.show_profiler(mut a: App) needs { Desk } {
+    let t = a.ui.theme
+    let z = a.text_part()
+    let count = a.profiler.frames.len()
+    let first = if count > 0 { a.profiler.frames[0].number } else { 0 }
+    if a.profiler.at is .Some(n) { if n < first || count == 0 { a.profiler.at = .None } }
+    let i = if a.profiler.at is .Some(n) { n - first } else if count > 0 { count - 1 } else { 0 }
+    a.ui.bar(a.ui.key("profiler bar"), 4.0, 2.0)
+    if a.ui.button("Record", face: .Bar, icon: "record", tight: true, on: !a.profiler.off, tip: if a.profiler.off { "Measure the next frames" } else { "Stop measuring" }) { a.profiler.off = !a.profiler.off }
+    if a.ui.button("Previous Frame", face: .Bar, icon: "back", tight: true, off: count == 0 || i == 0, tip: "The frame before") { a.hold_frame(first + i - 1) }
+    if a.ui.button("Next Frame", face: .Bar, icon: "forward", tight: true, off: count == 0 || i + 1 >= count, tip: "The frame after") { a.hold_frame(first + i + 1) }
+    if a.ui.button("Current Frame", face: .Bar, on: a.profiler.at.is_none() && count > 0, off: count == 0, tip: "Follow the newest frame") { a.profiler.at = .None }
+    a.ui.text(if count == 0 { "Frame: –" } else { "Frame: ${first + i} / ${a.profiler.count}" }, color: .Some(t.text_dim))
+    a.ui.fill()
+    let clear = a.ui.button("Clear", face: .Bar, off: count == 0)
+    a.ui.end_bar()
+    if clear { a.profiler.frames = []; a.profiler.at = .None; a.ui.again = true }
+    if clear || count == 0 || i >= count {
+        a.ui.notice("profiler", "No frames yet", if a.profiler.off { "Turn on Record at the top left, then press Play." } else if a.playing() { "They come with the next frame of the game." } else { "Press Play. Keep this window open meanwhile: it shows where the time of each frame goes." })
+        return
+    }
+
+    // The picture: one column for each frame, and lines for 60 and 30 pictures a second.
+    a.ui.group(w: gui.GROW, h: .Px(130.0 * z), fill: t.inner)
+    a.ui.group(dir: .Column, w: .Px(118.0 * z), h: gui.GROW, pad: gui.edges(6.0), gap: 3.0, fill: t.heading)
+    a.ui.text("CPU Usage", font: .Strong)
+    for p in 0..PARTS.len() {
+        let id = a.ui.key(PARTS[p])
+        a.ui.open(id, w: gui.GROW, gap: 5.0, y: .Middle, solid: true)
+        a.ui.group(w: .Px(9.0), h: .Px(9.0), fill: part_color(t, p), radius: gui.corners(1.0))
+        a.ui.close()
+        a.ui.text(PARTS[p], w: gui.GROW)
+        a.ui.close()
+        a.ui.tip(id, ABOUT[p])
+    }
+    a.ui.close()
+    let chart = a.ui.key("chart")
+    let m = a.ui.touch(chart)
+    let r = a.ui.rect(chart)
+    a.ui.open(chart, w: gui.GROW, h: gui.GROW, solid: true, clip: true)
+    let top = 18.0
+    for f in a.profiler.frames { top = std.f64.max(top, std.f64.min(f.whole() * 1.1, 200.0)) }
+    let step = r.w / MOST.to_f32()
+    if r.w > 1.0 {
+        for n in 0..count {
+            let y = r.h
+            for p in 0..PARTS.len() {
+                let h = (a.profiler.frames[n].parts[p] / top).to_f32() * r.h
+                y -= h
+                if h > 0.05 { a.ui.draw_box(gui.Rect { x: (MOST - count + n).to_f32() * step, y, w: step + 0.3, h }, part_color(t, p)) }
+            }
+        }
+        for (line, words) in [(1000.0f64 / 60.0, "16 ms (60 FPS)"), (1000.0 / 30.0, "33 ms (30 FPS)"), (100.0, "100 ms (10 FPS)")] {
+            if line >= top { continue }
+            let y = r.h - (line / top).to_f32() * r.h
+            a.ui.draw_line(0.0, y, r.w, y, 1.0, gui.fade(t.text, 0.25))
+            a.ui.draw_text(words, 4.0, y + 1.0, 0.0, a.ui.text_size - 2.0, t.text_dim)
+        }
+        if a.profiler.at.is_some() { let x = ((MOST - count + i).to_f32() + 0.5) * step; a.ui.draw_line(x, 0.0, x, r.h, 1.5, t.text_strong) }
+    }
+    a.ui.close()
+    a.ui.close()
+    if m.held && r.w > 1.0 {
+        let (x, _) = a.ui.mouse()
+        let n = std.num.min(std.f32.clamp((x - r.x) / step, 0.0, (MOST - 1).to_f32()).to_u64(), MOST - 1)
+        if n + count >= MOST { a.hold_frame(first + n + count - MOST) }
+    }
+
+    // The list: each part with its share, and the functions of the scripts.
+    let f = a.profiler.frames[i].clone()
+    let whole = std.f64.max(f.whole(), 0.000_001)
+    let widths = [56.0 * z, 52.0 * z, 64.0 * z]
+    a.ui.group(w: gui.GROW, h: .Px(a.ui.line_height() + 2.0), y: .Middle, pad: gui.sides(8.0, 0.0), fill: t.heading)
+    a.ui.text("Overview", font: .Strong, w: gui.GROW)
+    for (k, words) in [(0u64, "Total"), (1, "Calls"), (2, "Time ms")] { a.ui.group(w: .Px(widths[k]), x: .End); a.ui.text(words, font: .Strong); a.ui.close() }
+    a.ui.close()
+    let area = a.ui.area("costs", gui.Style { fill: t.panel })
+    let lines: Vec<(str, u64, f64, str)> = []
+    for p in 0..PARTS.len() {
+        lines.push((PARTS[p].clone(), if p == 1 { f.scripts.len() } else { 0 }, f.parts[p], ""))
+        if p == 1 && !a.profiler.shut.contains(p) { for x in f.scripts { lines.push(("${x.name}()", x.calls, x.time * 1000.0, x.name.clone())) } }
+    }
+    for n in 0..lines.len() {
+        let (name, calls, time, place) = lines[n].clone()
+        let id = a.ui.key("cost $name")
+        let m = a.ui.touch(id)
+        let scripts = name == PARTS[1]
+        a.ui.open(id, w: gui.GROW, h: .Px(a.ui.row_height()), y: .Middle, solid: true, pad: gui.Edges { l: if place.is_empty() { 8.0 } else { 26.0 }, r: 8.0 }, fill: if m.over { t.hover } else if n % 2 == 1 { t.row } else { gui.CLEAR })
+        if scripts && calls > 0 { a.ui.icon(if a.profiler.shut.contains(1) { "right" } else { "down" }, t.text_dim, 10.0); a.ui.space(.Px(4.0), .Px(1.0)) }
+        a.ui.text(name, w: gui.GROW)
+        for (k, words) in [(0u64, "${ms(time / whole * 100.0)} %"), (1, if place.is_empty() { "" } else { "$calls" }), (2, ms(time))] { a.ui.group(w: .Px(widths[k]), x: .End); a.ui.text(words, color: .Some(t.text_dim)); a.ui.close() }
+        a.ui.close()
+        if scripts && m.clicked { if a.profiler.shut.contains(1) { a.profiler.shut = [] } else { a.profiler.shut = [1] } }
+        if !place.is_empty() { a.ui.tip(id, "Double-click to open the function"); if m.double { a.open_function(place) } }
+    }
+    a.ui.end_area(area)
+    a.ui.group(w: gui.GROW, h: .Px(a.ui.line_height() + 2.0), y: .Middle, pad: gui.sides(8.0, 0.0), gap: 14.0, fill: t.bar, clip: true)
+    a.ui.text("CPU: ${ms(f.whole())} ms")
+    for (name, n) in [("Objects", f.objects), ("Draw Calls", f.calls.to_u64()), ("Triangles", f.triangles.to_u64())] { a.ui.text("$name: $n", color: .Some(t.text_dim)) }
+    a.ui.close()
+}
+
+/// Shows one frame and stops the game there, so that it does not run away.
+priv fn App.hold_frame(mut a: App, n: u64) {
+    a.profiler.at = .Some(n)
+    if a.playing() { a.game.paused = true }
+    a.ui.again = true
+}
+
+/// Opens the script of a function such as `Player.update` where the function starts.
+priv fn App.open_function(mut a: App, name: str) needs { Desk } {
+    let .Ok(dot) = try name.find(".") else { return }
+    let (script, word) = (name[0..dot].clone(), name[dot + 1..name.len()].clone())
+    for f in a.scripts.files { if f.script is .Some(s) { if s.name == script { let line = if s.abilities.find_index({ x => x.name == word }) is .Some(i) { s.abilities[i].line } else { 1 }; a.edit_script(f.path, line); return } } }
+}

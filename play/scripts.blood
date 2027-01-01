@@ -27,6 +27,8 @@ pub const ME: GameObject = GameObject { id: 0xffff_ffff_ffff_ffff }
     Awake, OnEnable, Start, FixedUpdate, Update, LateUpdate, OnDisable, OnDestroy
     OnCollisionEnter, OnCollisionStay, OnCollisionExit, OnTriggerEnter, OnTriggerStay, OnTriggerExit, OnJointBreak
     OnMouseDown, OnMouseUp, OnMouseEnter, OnMouseExit, OnMouseOver
+    /// No call at all: physics begins with `slot` 0 and ends with 1. `Game.took` notes when.
+    Clock
 }
 
 /// The functions that the engine calls by itself: the name in a script, the one in `What`, and its bit.
@@ -42,7 +44,7 @@ fn call_list() -> Vec<(str, str, What)> {
 /// One bit for each of them, in the same order.
 fn What.bit(w: What) -> u32 {
     match w {
-        .Make | .Take | .Show | .Invoke => 0, .Awake => 1, .OnEnable => 2, .Start => 4, .FixedUpdate => 8, .Update => 16, .LateUpdate => 32, .OnDisable => 64, .OnDestroy => 128
+        .Make | .Take | .Show | .Invoke | .Clock => 0, .Awake => 1, .OnEnable => 2, .Start => 4, .FixedUpdate => 8, .Update => 16, .LateUpdate => 32, .OnDisable => 64, .OnDestroy => 128
         .OnCollisionEnter => 256, .OnCollisionStay => 512, .OnCollisionExit => 1024, .OnTriggerEnter => 2048, .OnTriggerStay => 4096, .OnTriggerExit => 8192, .OnJointBreak => 16384
         .OnMouseDown => 32768, .OnMouseUp => 65536, .OnMouseEnter => 131072, .OnMouseExit => 262144, .OnMouseOver => 524288
     }
@@ -113,6 +115,27 @@ priv fn Game.part_of(g: Game, run: u64) -> Option<u64> {
     let kind = g.types[type].kind
     if g.scene.objects.get_view(object) is .Some(o) { for i in 0..o.parts.len() { if o.parts[i].kind == kind { if skip == 0 { return .Some(i) }; skip -= 1 } } }
     .None
+}
+
+/// How often a function of a script was called in a frame, and how many seconds all calls took.
+pub struct Spent { type: u64 = 0, what: What = .Make, name: str, calls: u64 = 0, time: f64 = 0.0 }
+/// What a frame cost in seconds: all of it, and the parts that we know.
+pub struct Costs { scripts: Vec<Spent> = [], physics: f64 = 0.0, whole: f64 = 0.0 }
+
+/// Tells whoever has a clock that physics begins or ends.
+fn Game.tick(mut g: Game, f: (mut Game, Call) -> (), slot: u64) { if g.counts { f(mut g, Call { what: .Clock, type: 0, slot, run: 0, other: NONE }) } }
+
+/// For whoever calls the scripts and has a clock, which this package has not: a call went from one time
+/// to another, in seconds.
+pub fn Game.took(mut g: Game, c: Call, from: f64, to: f64) {
+    if c.what == .Clock { if c.slot == 0 { g.mark = to } else { g.costs.physics += to - g.mark }; return }
+    let i = g.costs.scripts.find_index({ x => x.type == c.type && x.what == c.what && (c.what != .Invoke || x.name.ends_with(".${g.letter_name}")) }) ?? g.costs.scripts.len()
+    if i == g.costs.scripts.len() {
+        let word = match c.what { .Make | .Take | .Show => "fields", .Invoke => g.letter_name.clone(), _ => (for x in call_list() { if x.2 == c.what { break x.0.clone() } } else { "" }) }
+        g.costs.scripts.push(Spent { type: c.type, what: c.what, name: "${g.types[c.type].name}.$word" })
+    }
+    g.costs.scripts[i].calls += 1
+    g.costs.scripts[i].time += to - from
 }
 
 /// Calls a function of a script, if it has it.

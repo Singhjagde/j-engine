@@ -128,7 +128,7 @@ priv fn App.take_back(mut a: App) { a.doc.scene = std.mem.replace(mut a.run.scen
 /// Lets the game go on for the time that passed.
 fn App.play_on(mut a: App, time: f64) needs { Desk } {
     if !a.playing() { return }
-    if a.runner.id != 0 { a.play_apart(time); return }
+    if a.runner.id != 0 { let from = Desk.ticks(); a.run.counts = a.measures(); a.play_apart(time); a.profiler.waiting = Desk.ticks() - from; return }
     let step = time
     if a.game.paused {
         if !a.game.step { return }
@@ -136,8 +136,12 @@ fn App.play_on(mut a: App, time: f64) needs { Desk } {
         step = a.run.rules.every / std.f64.max(a.run.rules.pace, 0.000_001)
     } else { a.ui.wake_in(0.0) }
     a.run.scene = std.mem.replace(mut a.doc.scene, scene.Scene {})
-    a.run.frame(step) { _, _ => () }
+    a.run.counts = a.measures()
+    a.run.costs = play.Costs {}
+    let from = Desk.ticks()
+    a.run.frame(step) { mut g, c => if g.counts { let t = Desk.ticks(); g.took(c, t, t) } }
     a.take_back()
+    if a.run.counts { let whole = Desk.ticks() - from; a.profiler.waiting = whole; a.profiler.game = .Some(play.Costs { whole, physics: a.run.costs.physics }) }
     let notes = std.mem.take(mut a.run.notes)
     a.take_notes(notes)
 }
@@ -204,6 +208,7 @@ priv fn App.take_answer(mut a: App, move piece: Vec<u8>) needs { Desk } {
     a.run.input.locked = heard.locked
     if heard.prefs is .Some(p) { a.run.prefs = p.clone(); let _ = try write_text(join(a.work.path, PREFS_FILE), std.json.format_pretty(std.json.encode(p)) ?? "{}") }
     a.take_notes(heard.notes)
+    if a.run.counts && heard.costs.whole > 0.0 { a.profiler.game = .Some(heard.costs.clone()) }
     a.doc.mend()
     if heard.ends { a.stop_playing(); return }
     if !heard.scene.is_empty() { a.change_scene(heard.scene) }

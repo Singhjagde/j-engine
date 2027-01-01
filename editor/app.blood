@@ -73,6 +73,9 @@ pub struct App {
     game: GameView = GameView {}
     /// The game that runs in play mode.
     run: play.Game
+    profiler: Profiler = Profiler {}
+    /// How many seconds the host needed to send the last frame's commands to the graphics card.
+    card_time: f64 = 0.0
     runner: Runner = Runner {}
     /// The area of the Game view, for its shape.
     game_id: u64 = 0
@@ -216,6 +219,7 @@ fn App.room(a: App) -> f32 { a.ui.width / a.text_part() }
 /// Describes and draws one frame. Give it everything that happened since the last one.
 pub fn App.frame(mut a: App, mut g: gfx.Gpu, events: [gui.Event], time: f64, width: u32, height: u32, scale: f32) needs { Desk } {
     let step = std.f64.clamp(time - a.time, 0.0, 0.1)
+    let began = if a.measures() { Desk.ticks() } else { 0.0 }
     a.time = time
     a.copied = .None
     let (now, ahead) = Desk.now()
@@ -243,7 +247,9 @@ pub fn App.frame(mut a: App, mut g: gfx.Gpu, events: [gui.Event], time: f64, wid
         if more == 4 { a.ui.wake = 0.0; break }
         more += 1
     }
+    let from = if a.measures() { Desk.ticks() } else { 0.0 }
     if !a.work.path.is_empty() { a.draw_pictures(mut g) }
+    if a.measures() { a.profiler.drawing += Desk.ticks() - from }
     let outside = a.ui.theme.outside
     a.ui.paint.show(mut g, a.ui_shader, width, height, outside)
     if a.picture.id != 0 { g.free_texture(a.picture); a.picture = gfx.Texture {} }
@@ -253,6 +259,7 @@ pub fn App.frame(mut a: App, mut g: gfx.Gpu, events: [gui.Event], time: f64, wid
         a.ui.paint.show(mut g, a.ui_shader, width, height, outside, a.picture)
     }
     a.save_soon()
+    if began > 0.0 { a.keep_costs(Desk.ticks() - began) }
 }
 
 /// Ends the step that can be undone when nobody holds or types anything, and draws the pictures of the

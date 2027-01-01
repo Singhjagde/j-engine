@@ -37,6 +37,9 @@ pub service Desk {
     /// that is here.
     fn edit(path: str, line: u64, program: str) fails { Trouble }
 
+    /// Seconds on a clock that only measures how long things take. It never changes what the editor does.
+    fn ticks() -> f64
+
     /// Where a program is that J Engine needs, such as `blood`. Nothing when it is not here.
     fn find_program(name: str) -> str
     /// Starts a program that works in `folder` and talks through pipes. Returns a number for it.
@@ -176,7 +179,7 @@ pub fn desk_problem(folder: str) -> str needs { Desk } {
 pub fn erase_problem(path: str) -> str { if path.contains("/.jengine/") && !path.contains("/../") { "" } else { "$path does not belong to the editor, so it is not deleted." } }
 
 /// Files that live only in memory: for tests, and for the browser, whose page keeps a copy.
-pub struct Memory { files: Map<str, Vec<u8>> = Map.new(), folders: Map<str, bool> = Map.new(), times: Map<str, i64> = Map.new() }
+pub struct Memory { files: Map<str, Vec<u8>> = Map.new(), folders: Map<str, bool> = Map.new(), times: Map<str, i64> = Map.new(), looks: u64 = 0 }
 
 pub fn Memory.new() -> Memory { let m = Memory {}; m.folders.insert("/", true); m }
 
@@ -253,6 +256,8 @@ pub layer Desk.InMemory(): Desk {
     fn show(path: str) {}
     fn open_page(url: str) {}
     fn now() -> (i64, i64) { (1_700_000_000, 0) }
+    // Every look at this clock takes a thousandth of a second.
+    fn ticks() -> f64 { m.with_mutex({ mut x => { x.looks += 1; x.looks.to_f64() * 0.001 } }) }
     fn edit(path: str, line: u64, program: str) fails { Trouble } { fail Trouble { why: "Files that are only in memory cannot open in another program." } }
     fn find_program(name: str) -> str { "" }
     fn start(program: str, args: Vec<str>, folder: str) -> u64 fails { Trouble } { fail Trouble { why: "Files that are only in memory cannot be used by another program." } }
