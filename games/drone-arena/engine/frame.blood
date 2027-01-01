@@ -235,7 +235,7 @@ fn turn(cam: Camera, back: math.Vec3, v: math.Vec3) -> math.Vec3 {
     cam.right.scale(v.x).add(cam.up.scale(v.y)).add(back.scale(v.z))
 }
 
-/// Writes the 8 lamps nearest to the camera: position, range, colour times strength, unused.
+/// Writes the 8 lamps nearest to the camera: position, range, color times strength, unused.
 fn put_lamps(w: World, cam: Camera, alpha: f32, mut out: [f32]) -> u64 {
     let near: Vec<(f32, u64)> = []
     for i in 0..w.entities.len() {

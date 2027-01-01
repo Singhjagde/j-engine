@@ -94,7 +94,7 @@ pub struct Entity {
     pos: math.Vec3 = math.Vec3.ZERO
     rot: math.Quat = math.Quat.IDENTITY
     size: math.Vec3 = math.Vec3.ONE
-    /// Linear RGB colour plus opacity.
+    /// Linear RGB color plus opacity.
     color: math.Vec4 = math.Vec4 { x: 0.8, y: 0.8, z: 0.8, w: 1.0 }
     surface: Surface = .Plain
     /// Mirrors the image left to right.

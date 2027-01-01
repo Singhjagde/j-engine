@@ -41,10 +41,10 @@ pub fn scene_fields() -> Vec<Field> {
 /// Keys inside `sky`.
 pub fn sky_fields() -> Vec<Field> {
     [
-        field("top", "color", "Colour straight up.")
-        field("horizon", "color", "Colour at the horizon. Fog uses it too.")
-        field("ground", "color", "Colour of light coming from below.")
-        field("sun", "color", "Sunlight colour.")
+        field("top", "color", "Color straight up.")
+        field("horizon", "color", "Color at the horizon. Fog uses it too.")
+        field("ground", "color", "Color of light coming from below.")
+        field("sun", "color", "Sunlight color.")
         field("sun_yaw", "degrees", "Compass direction of the sun.")
         field("sun_pitch", "degrees", "Height of the sun: 0 is the horizon, 90 is overhead.")
         field("sun_strength", "number", "Brightness of the sun. Default 3. Use 0 for none.")
@@ -84,7 +84,7 @@ pub fn entity_fields() -> Vec<Field> {
         field("tile", "true/false", "Repeat the image once per world unit instead of stretching it.")
         field("frames", "number", "How many animation pictures sit side by side in the image. Default 1.")
         field("fps", "number", "Animation pictures played each second. Default 0.")
-        field("pos", "[x, y, z]", "Centre of the entity.")
+        field("pos", "[x, y, z]", "Center of the entity.")
         field("rot", "[x, y, z] degrees", "Rotation around each axis.")
         field("size", "[x, y, z] or number", "Full width, height and depth.")
         field("color", "color", "\"#rrggbb\" or \"#rrggbbaa\".")

@@ -4,7 +4,7 @@ The engine does not draw. `World.write_frame` (in `engine/frame.blood`) writes o
 
 If you change this layout, raise `LAYOUT` in `engine/frame.blood` and in `host/web/engine.js`. The host refuses a game whose number differs.
 
-Matrices are column-major and use OpenGL depth, from -1 to 1. Colours are linear.
+Matrices are column-major and use OpenGL depth, from -1 to 1. Colors are linear.
 
 ## Header, 0 to 95
 
@@ -17,13 +17,13 @@ Matrices are column-major and use OpenGL depth, from -1 to 1. Colours are linear
 | 51 | Time in seconds |
 | 52-54 | Sun direction |
 | 55 | Sun strength |
-| 56-58 | Sun colour |
+| 56-58 | Sun color |
 | 59 | 1 if the sun casts shadows |
-| 60-62 | Sky colour at the top |
+| 60-62 | Sky color at the top |
 | 63 | Fog thickness |
-| 64-66 | Sky colour at the horizon |
+| 64-66 | Sky color at the horizon |
 | 67 | Look: 0 stylized, 1 realistic, 2 retro |
-| 68-70 | Colour of light from below |
+| 68-70 | Color of light from below |
 | 71 | 1 in 2D |
 | 72-74 | Camera right |
 | 75 | Half the view's width at distance 1 (in 2D, half its width in units) |
@@ -39,7 +39,7 @@ Matrices are column-major and use OpenGL depth, from -1 to 1. Colours are linear
 
 ## Lamps, 96 to 159
 
-Eight lamps of 8 floats: position (3), range, colour times strength (3), unused.
+Eight lamps of 8 floats: position (3), range, color times strength (3), unused.
 
 ## Batches, 160 to 2079
 
@@ -56,7 +56,7 @@ Up to 480 batches of 4 floats: mesh, first instance, number of instances, `group
 | Slot | Meaning |
 | --- | --- |
 | 0-11 | Three rows of the object's matrix, with the position in slots 3, 7 and 11 |
-| 12-15 | Colour and opacity |
+| 12-15 | Color and opacity |
 | 16 | Metal, 0 to 1 |
 | 17 | Roughness, 0 to 1 |
 | 18 | Glow |

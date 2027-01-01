@@ -132,7 +132,7 @@ fn hex_digit(b: u8) -> Option<u32> {
     .None
 }
 
-/// Screen colour (0 to 1) to linear light.
+/// Screen color (0 to 1) to linear light.
 fn to_linear(c: f32) -> f32 { if c <= 0.04045 { c / 12.92 } else { ((c + 0.055) / 1.055).pow(2.4) } }
 
 /// Reads "#rrggbb" or "#rrggbbaa" into linear RGB plus opacity.
@@ -150,7 +150,7 @@ pub fn color(s: str) -> Option<math.Vec4> {
     .Some(math.Vec4 { x: to_linear(out[0]), y: to_linear(out[1]), z: to_linear(out[2]), w: alpha })
 }
 
-/// A colour that is known to be written correctly, for use in game code. Wrong text gives magenta.
+/// A color that is known to be written correctly, for use in game code. Wrong text gives magenta.
 pub fn rgb(s: str) -> math.Vec4 { color(s) ?? math.Vec4 { x: 1.0, y: 0.0, z: 1.0, w: 1.0 } }
 
 fn read_color(v: std.json.Value, path: str, key: str, now: math.Vec4, mut ps: Vec<Problem>) -> math.Vec4 {
@@ -158,7 +158,7 @@ fn read_color(v: std.json.Value, path: str, key: str, now: math.Vec4, mut ps: Ve
     if x.as_str() is .Some(s) {
         if color(s) is .Some(c) { return c }
     }
-    complain(mut ps, "$path.$key", "must be a colour", "Example: \"#ff8800\" or \"#ff880080\" for half see-through.")
+    complain(mut ps, "$path.$key", "must be a color", "Example: \"#ff8800\" or \"#ff880080\" for half see-through.")
     now
 }
 

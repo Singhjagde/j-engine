@@ -38,7 +38,7 @@ Run every command from this folder. In PowerShell use `.\bengine.cmd`, and in a 
 
 ## Things that are easy to get wrong
 
-- Y is up and -Z is forward. One unit is one metre. `pos` is an entity's centre, but the player's `pos` is at the feet.
+- Y is up and -Z is forward. One unit is one meter. `pos` is an entity's center, but the player's `pos` is at the feet.
 - `size` is the full width, height and depth.
 - Only `body: "solid"` stops the player. `ghost` things can be touched (`w.touching(i)`) but not bumped into.
 - `w.chase(i, target, speed)` walks an enemy toward something and round obstacles. The entity needs `body: "walker"`, and the call goes in every `update`.

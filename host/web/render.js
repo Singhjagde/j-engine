@@ -335,7 +335,7 @@ async function readGlb (buf) {
   const scene = g.scenes[g.scene || 0]
   for (const i of scene.nodes) visit(i, [1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1])
   if (!parts.length) throw Error('no triangles found')
-  // Centre the model and scale its longest side to 1, so `size` is that side's length.
+  // Center the model and scale its longest side to 1, so `size` is that side's length.
   const mid = lo.map((e, i) => (e + hi[i]) / 2), long = Math.max(...hi.map((e, i) => e - lo[i])) || 1
   const out = []
   for (const p of parts) {
