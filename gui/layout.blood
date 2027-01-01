@@ -1,0 +1,334 @@
+/// Works out how large every box is and where it goes. Widths come first, because text wraps to
+/// them; then heights; then places. Sizes here are in pixels.
+namespace gui
+
+/// How long one side of a box is.
+@derive(Copy, Eq, Show)
+pub enum Size {
+    /// As long as what is inside.
+    Fit
+    /// Shares the room that is left; larger numbers get more.
+    Grow(f32)
+    Px(f32)
+    /// Part of the room inside the parent, from 0 to 1.
+    Part(f32)
+}
+
+pub const GROW: Size = .Grow(1.0)
+
+/// Which way the things in a box go. In a stack they lie on top of each other.
+@derive(Copy, Eq, Show) pub enum Dir { Row, Column, Stack }
+@derive(Copy, Eq, Show) pub enum Align { Start, Middle, End }
+priv fn Align.part(a: Align) -> f32 { match a { .Start => 0.0, .Middle => 0.5, .End => 1.0 } }
+
+/// Room between the edge of a box and what is inside.
+@derive(Copy, Eq, Show) pub struct Edges { l: f32 = 0.0, t: f32 = 0.0, r: f32 = 0.0, b: f32 = 0.0 }
+pub fn edges(all: f32) -> Edges { Edges { l: all, t: all, r: all, b: all } }
+pub fn sides(x: f32, y: f32) -> Edges { Edges { l: x, t: y, r: x, b: y } }
+
+/// Takes a box out of the row and hangs it on its parent, above everything drawn so far.
+/// 0 is the left or top of a box, 0.5 its middle and 1 its right or bottom.
+@derive(Copy, Eq, Show)
+pub struct Float {
+    /// The point on the parent.
+    on_x: f32 = 0.0, on_y: f32 = 0.0
+    /// The point of the box that goes there.
+    at_x: f32 = 0.0, at_y: f32 = 0.0
+    dx: f32 = 0.0, dy: f32 = 0.0
+    /// Higher layers are drawn later.
+    layer: i32 = 1
+    /// Hangs on the whole window instead of the parent.
+    window: bool = false
+    /// Moves it back when it would stick out of the window.
+    keep_inside: bool = true
+}
+
+@derive(Copy)
+pub struct Style {
+    dir: Dir = .Row
+    w: Size = .Fit
+    h: Size = .Fit
+    min_w: f32 = 0.0, max_w: f32 = 100000.0
+    min_h: f32 = 0.0, max_h: f32 = 100000.0
+    pad: Edges = Edges {}
+    gap: f32 = 0.0
+    /// Where the things inside go when there is room to spare.
+    x: Align = .Start
+    y: Align = .Start
+    fill: gfx.Color = CLEAR
+    border: gfx.Color = CLEAR
+    border_w: f32 = 1.0
+    radius: Corners = Corners {}
+    /// How far a shadow reaches.
+    shadow: f32 = 0.0
+    /// Hides what sticks out.
+    clip: bool = false
+    /// Things may be larger than the box, and the wheel moves them.
+    scroll_x: bool = false
+    scroll_y: bool = false
+    /// The mouse finds this box, and nothing behind it.
+    solid: bool = false
+    /// Pressing it gives it the keyboard.
+    keys: bool = false
+    float: Option<Float> = .None
+}
+
+/// No node.
+const NONE: u32 = 0xffff_ffff
+
+@derive(Copy)
+enum Content {
+    None
+    /// Letters `from` to `to` of the frame's text.
+    Text { from: u32, to: u32, font: Font, size: f32, color: gfx.Color, wrap: bool, align: Align }
+    Icon { from: u32, to: u32, size: f32, color: gfx.Color }
+    Shapes { from: u32, to: u32 }
+}
+
+/// One box of the frame. Arrays hold a value for the width and one for the height.
+@derive(Copy)
+struct Node {
+    id: u64
+    style: Style
+    content: Content = .None
+    parent: u32
+    first: u32 = 0xffff_ffff
+    last: u32 = 0xffff_ffff
+    next: u32 = 0xffff_ffff
+    /// One past the last node inside.
+    end: u32 = 0
+    kids: f32 = 0.0
+    want: [Size; 2]
+    size: [f32; 2] = [0.0, 0.0]
+    /// The size that fits everything, and the least it can shrink to.
+    fit: [f32; 2] = [0.0, 0.0]
+    least: [f32; 2] = [0.0, 0.0]
+    /// Sums and largest values of the children, while they are being counted.
+    sum_fit: [f32; 2] = [0.0, 0.0]
+    sum_least: [f32; 2] = [0.0, 0.0]
+    top_fit: [f32; 2] = [0.0, 0.0]
+    top_least: [f32; 2] = [0.0, 0.0]
+    /// How much room the things inside take.
+    inside: [f32; 2] = [0.0, 0.0]
+    x: f32 = 0.0
+    y: f32 = 0.0
+    lines_from: u32 = 0
+    lines_to: u32 = 0
+}
+
+/// Whether the node takes room in its parent.
+fn Node.takes_room(n: Node) -> bool { n.style.float.is_none() && !(n.content is .Shapes { .. }) }
+fn Node.rect(n: Node) -> Rect {
+    // Rounding the edges, not the size, keeps neighbors touching.
+    let x = std.f32.round(n.x)
+    let y = std.f32.round(n.y)
+    Rect { x, y, w: std.f32.round(n.x + n.size[0]) - x, h: std.f32.round(n.y + n.size[1]) - y }
+}
+
+priv fn Node.along(n: Node, axis: u64) -> bool { (n.style.dir == .Row && axis == 0) || (n.style.dir == .Column && axis == 1) }
+priv fn Node.padding(n: Node, axis: u64) -> f32 { let p = n.style.pad; if axis == 0 { p.l + p.r } else { p.t + p.b } }
+priv fn Node.scrolls(n: Node, axis: u64) -> bool { if axis == 0 { n.style.scroll_x } else { n.style.scroll_y } }
+priv fn Node.limits(n: Node, axis: u64) -> (f32, f32) { let s = n.style; if axis == 0 { (s.min_w, s.max_w) } else { (s.min_h, s.max_h) } }
+
+/// Counts from the innermost boxes outwards how large each would like to be.
+fn count(mut nodes: Vec<Node>, axis: u64) {
+    let i = nodes.len()
+    while i > 0 {
+        i -= 1
+        let n = nodes[i]
+        let gaps = std.f32.max(n.kids - 1.0, 0.0) * n.style.gap
+        if n.content is .None {
+            let pad = n.padding(axis)
+            if n.along(axis) {
+                n.fit[axis] = n.sum_fit[axis] + gaps + pad
+                n.least[axis] = n.sum_least[axis] + gaps + pad
+            } else {
+                n.fit[axis] = n.top_fit[axis] + pad
+                n.least[axis] = n.top_least[axis] + pad
+            }
+            if n.scrolls(axis) || n.style.clip { n.least[axis] = pad }
+        }
+        let (low, high) = n.limits(axis)
+        match n.want[axis] {
+            .Px(p) => { n.fit[axis] = p; n.least[axis] = p }
+            _ => {
+                n.fit[axis] = std.f32.clamp(n.fit[axis], low, high)
+                n.least[axis] = std.f32.clamp(n.least[axis], low, high)
+            }
+        }
+        nodes[i] = n
+        if n.parent != NONE && n.takes_room() {
+            let p = n.parent.to_u64()
+            let (fit, least) = (n.fit[axis], n.least[axis])
+            nodes[p].sum_fit[axis] += fit
+            nodes[p].sum_least[axis] += least
+            nodes[p].top_fit[axis] = std.f32.max(nodes[p].top_fit[axis], fit)
+            nodes[p].top_least[axis] = std.f32.max(nodes[p].top_least[axis], least)
+        }
+    }
+}
+
+/// Gives every box its size, from the window inwards.
+fn share_out(mut nodes: Vec<Node>, axis: u64, window: f32) {
+    for i in 0..nodes.len() {
+        if i == 0 { nodes[0].size[axis] = window }
+        let n = nodes[i]
+        if n.style.float is .Some(f) {
+            let around = if f.window || n.parent == NONE { window } else { nodes[n.parent.to_u64()].size[axis] }
+            let (low, high) = n.limits(axis)
+            nodes[i].size[axis] = match n.want[axis] {
+                .Px(p) => p
+                .Fit => std.f32.min(n.fit[axis], window)
+                .Grow(_) => std.f32.clamp(around, low, high)
+                .Part(p) => std.f32.clamp(around * p, low, high)
+            }
+        }
+        if n.first == NONE { continue }
+        let room = nodes[i].size[axis] - n.padding(axis)
+        nodes[i].inside[axis] = if n.along(axis) { share_row(mut nodes, i, axis, room) } else { share_stack(mut nodes, i, axis, room) } + n.padding(axis)
+    }
+}
+
+/// Things beside each other. Returns how much room they take.
+priv fn share_row(mut nodes: Vec<Node>, i: u64, axis: u64, room: f32) -> f32 {
+    let gaps = std.f32.max(nodes[i].kids - 1.0, 0.0) * nodes[i].style.gap
+    let rest = room - gaps
+    let weight = 0.0f32
+    let spare = 0.0f32
+    let c = nodes[i].first
+    while c != NONE {
+        let k = c.to_u64()
+        let n = nodes[k]
+        c = n.next
+        if !n.takes_room() { continue }
+        let size = match n.want[axis] {
+            .Px(p) => p
+            .Part(p) => room * p
+            .Fit => { spare += n.fit[axis] - n.least[axis]; n.fit[axis] }
+            .Grow(g) => { weight += g; -1.0 }
+        }
+        nodes[k].size[axis] = size
+        if size >= 0.0 { rest -= size }
+    }
+    // A growing box that needs more than its share, or may not have it all, gets a fixed size first.
+    let settled = false
+    while weight > 0.0 && !settled {
+        settled = true
+        let share = std.f32.max(rest, 0.0) / weight
+        c = nodes[i].first
+        while c != NONE {
+            let k = c.to_u64()
+            let n = nodes[k]
+            c = n.next
+            if n.size[axis] >= 0.0 || !n.takes_room() { continue }
+            let .Grow(g) = n.want[axis] else { continue }
+            let (_, high) = n.limits(axis)
+            let size = if share * g < n.least[axis] { n.least[axis] } else if share * g > high { high } else { continue }
+            nodes[k].size[axis] = size
+            rest -= size
+            weight -= g
+            settled = false
+            break
+        }
+        if weight < 0.0001 { weight = 0.0 }
+    }
+    // What is still open gets its share. Boxes that can shrink give up room when there is too little.
+    let share = if weight > 0.0 { std.f32.max(rest, 0.0) / weight } else { 0.0 }
+    let over = if nodes[i].scrolls(axis) { 0.0 } else { std.f32.max(-rest, 0.0) }
+    let shrink = if spare > 0.0 { std.f32.min(over / spare, 1.0) } else { 0.0 }
+    let used = gaps
+    c = nodes[i].first
+    while c != NONE {
+        let k = c.to_u64()
+        let n = nodes[k]
+        c = n.next
+        if !n.takes_room() { continue }
+        if n.size[axis] < 0.0 { if n.want[axis] is .Grow(g) { nodes[k].size[axis] = share * g } }
+        if n.want[axis] is .Fit { nodes[k].size[axis] = n.fit[axis] - (n.fit[axis] - n.least[axis]) * shrink }
+        used += nodes[k].size[axis]
+    }
+    used
+}
+
+/// Things that each have the whole side to themselves. Returns the largest.
+priv fn share_stack(mut nodes: Vec<Node>, i: u64, axis: u64, room: f32) -> f32 {
+    let scrolls = nodes[i].scrolls(axis)
+    let used = 0.0f32
+    let c = nodes[i].first
+    while c != NONE {
+        let k = c.to_u64()
+        let n = nodes[k]
+        c = n.next
+        if !n.takes_room() { continue }
+        let (low, high) = n.limits(axis)
+        let size = match n.want[axis] {
+            .Px(p) => p
+            .Part(p) => room * p
+            .Fit => if scrolls { n.fit[axis] } else { std.f32.min(n.fit[axis], std.f32.max(room, n.least[axis])) }
+            .Grow(_) => std.f32.clamp(if scrolls { std.f32.max(room, n.least[axis]) } else { room }, low, high)
+        }
+        nodes[k].size[axis] = size
+        used = std.f32.max(used, size)
+    }
+    used
+}
+
+/// Puts every box in its place. `scroll` holds how far each scrolling box has been moved.
+fn place(mut nodes: Vec<Node>, scroll: Map<u64, Scroll>, width: f32, height: f32) {
+    for i in 0..nodes.len() {
+        let n = nodes[i]
+        if n.style.float is .Some(f) {
+            let around = if f.window || n.parent == NONE { Rect { w: width, h: height } } else {
+                let p = nodes[n.parent.to_u64()]
+                Rect { x: p.x, y: p.y, w: p.size[0], h: p.size[1] }
+            }
+            let x = around.x + around.w * f.on_x - n.size[0] * f.at_x + f.dx
+            let y = around.y + around.h * f.on_y - n.size[1] * f.at_y + f.dy
+            if f.keep_inside {
+                x = std.f32.max(std.f32.min(x, width - n.size[0]), 0.0)
+                y = std.f32.max(std.f32.min(y, height - n.size[1]), 0.0)
+            }
+            n.x = x
+            n.y = y
+            nodes[i].x = x
+            nodes[i].y = y
+        }
+        if n.first == NONE { continue }
+        let s = n.style
+        let moved = if s.scroll_x || s.scroll_y { scroll.get_cloned(n.id) ?? Scroll {} } else { Scroll {} }
+        let left = n.x + s.pad.l - moved.x
+        let top = n.y + s.pad.t - moved.y
+        let room_w = n.size[0] - s.pad.l - s.pad.r
+        let room_h = n.size[1] - s.pad.t - s.pad.b
+        let spare_w = std.f32.max(n.size[0] - n.inside[0], 0.0)
+        let spare_h = std.f32.max(n.size[1] - n.inside[1], 0.0)
+        let along = match s.dir { .Row => spare_w * s.x.part(), .Column => spare_h * s.y.part(), .Stack => 0.0 }
+        let c = n.first
+        while c != NONE {
+            let k = c.to_u64()
+            let kid = nodes[k]
+            c = kid.next
+            if !kid.takes_room() { if kid.style.float.is_none() { nodes[k].x = n.x; nodes[k].y = n.y }; continue }
+            let across_x = std.f32.max(room_w - kid.size[0], 0.0) * s.x.part()
+            let across_y = std.f32.max(room_h - kid.size[1], 0.0) * s.y.part()
+            match s.dir {
+                .Row => { nodes[k].x = left + along; nodes[k].y = top + across_y; along += kid.size[0] + s.gap }
+                .Column => { nodes[k].x = left + across_x; nodes[k].y = top + along; along += kid.size[1] + s.gap }
+                .Stack => { nodes[k].x = left + across_x; nodes[k].y = top + across_y }
+            }
+        }
+    }
+}
+
+/// How far a box has been scrolled, how far it can go, and how much of it shows.
+@derive(Copy, Eq, Show)
+pub struct Scroll {
+    x: f32 = 0.0
+    y: f32 = 0.0
+    most_x: f32 = 0.0
+    most_y: f32 = 0.0
+    view_w: f32 = 0.0
+    view_h: f32 = 0.0
+    /// It only goes to the sides, so the wheel moves it that way.
+    sideways: bool = false
+}

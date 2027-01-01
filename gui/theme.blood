@@ -1,0 +1,123 @@
+/// Colors and sizes. Everything comes from a base color, an accent color and a contrast, so a
+/// new theme needs only those three.
+namespace gui
+
+/// A color from its web number, such as `hex(0x363d4a)`.
+pub fn hex(n: u32) -> gfx.Color {
+    gfx.Color { r: ((n >> 16) & 255).to_f32() / 255.0, g: ((n >> 8) & 255).to_f32() / 255.0, b: (n & 255).to_f32() / 255.0 }
+}
+
+/// Part of the way from `a` to `b`.
+pub fn mix(a: gfx.Color, b: gfx.Color, t: f32) -> gfx.Color {
+    gfx.Color { r: a.r + (b.r - a.r) * t, g: a.g + (b.g - a.g) * t, b: a.b + (b.b - a.b) * t, a: a.a + (b.a - a.a) * t }
+}
+
+/// The same color, more see-through.
+pub fn fade(c: gfx.Color, opacity: f32) -> gfx.Color { gfx.Color { a: c.a * opacity, ..c } }
+
+/// How bright the eye finds a color, from 0 to 1.
+pub fn brightness(c: gfx.Color) -> f32 { c.r * 0.299 + c.g * 0.587 + c.b * 0.114 }
+
+pub const CLEAR: gfx.Color = gfx.Color { r: 0.0, g: 0.0, b: 0.0, a: 0.0 }
+pub const WHITE: gfx.Color = gfx.Color { r: 1.0, g: 1.0, b: 1.0, a: 1.0 }
+pub const BLACK: gfx.Color = gfx.Color { r: 0.0, g: 0.0, b: 0.0, a: 1.0 }
+
+/// What a theme is made from.
+@derive(Copy, Eq, Show)
+pub struct Look { base: gfx.Color, accent: gfx.Color, contrast: f32 = 0.3, radius: f32 = 3.0 }
+
+/// The looks people can pick by name.
+pub fn looks() -> Vec<(str, Look)> {
+    [
+        ("Blue Gray", Look { base: hex(0x363d4a), accent: hex(0x6fb7fa) }),
+        ("Graphite", Look { base: hex(0x292929), accent: hex(0x569eff), contrast: 0.35 }),
+        ("Midnight", Look { base: hex(0x171a21), accent: hex(0x59a8ff), contrast: 0.25 }),
+        ("Coffee", Look { base: hex(0x3d3632), accent: hex(0xf0a868) }),
+        ("Pine", Look { base: hex(0x2b3a37), accent: hex(0x6bd6a8) }),
+        ("Light", Look { base: hex(0xe4e7ec), accent: hex(0x2f7fe0), contrast: 0.08 }),
+        ("Paper", Look { base: hex(0xece6da), accent: hex(0xb0631a), contrast: 0.08 }),
+    ]
+}
+
+/// The colors that windows are drawn with.
+@derive(Copy)
+pub struct Theme {
+    dark: bool
+    accent: gfx.Color
+    /// Behind everything.
+    outside: gfx.Color
+    /// Docks and bars.
+    panel: gfx.Color
+    /// Lists and text areas inside docks.
+    inner: gfx.Color
+    /// The strip behind tabs.
+    strip: gfx.Color
+    /// Fields that take text and numbers.
+    field: gfx.Color
+    /// Headings between groups of settings.
+    heading: gfx.Color
+    /// Menus, pop-ups and dialogs.
+    popup: gfx.Color
+    line: gfx.Color
+    button: gfx.Color
+    button_hover: gfx.Color
+    button_down: gfx.Color
+    /// Behind the thing the mouse is over.
+    hover: gfx.Color
+    /// Behind the thing that is chosen.
+    chosen: gfx.Color
+    text: gfx.Color
+    text_strong: gfx.Color
+    text_dim: gfx.Color
+    text_off: gfx.Color
+    good: gfx.Color
+    warning: gfx.Color
+    bad: gfx.Color
+    shadow: gfx.Color
+    /// The colors of 3D, 2D and interface nodes, and of plain ones.
+    node_3d: gfx.Color
+    node_2d: gfx.Color
+    node_ui: gfx.Color
+    node: gfx.Color
+    axis_x: gfx.Color
+    axis_y: gfx.Color
+    axis_z: gfx.Color
+    radius: f32
+}
+
+pub fn Theme.make(l: Look) -> Theme {
+    let dark = brightness(l.base) < 0.5
+    let mono = if dark { WHITE } else { BLACK }
+    let c = l.contrast
+    // Dark themes sink inwards; light themes do too, only much less.
+    Theme {
+        dark, accent: l.accent
+        outside: mix(l.base, BLACK, std.f32.min(c * 1.75, 0.9))
+        panel: l.base
+        inner: mix(l.base, BLACK, std.f32.min(c * 1.32, 0.9))
+        strip: mix(l.base, BLACK, std.f32.min(c * 0.95, 0.9))
+        field: mix(l.base, BLACK, std.f32.min(c * 1.8, 0.9))
+        heading: mix(l.base, mono, 0.11)
+        popup: mix(l.base, BLACK, std.f32.min(c * 0.7, 0.9))
+        line: fade(mono, if dark { 0.10 } else { 0.16 })
+        button: mix(l.base, BLACK, std.f32.min(c * 0.95, 0.9))
+        button_hover: mix(l.base, mono, 0.09)
+        button_down: mix(l.base, BLACK, std.f32.min(c * 1.6, 0.9))
+        hover: fade(mono, if dark { 0.07 } else { 0.06 })
+        chosen: fade(l.accent, if dark { 0.24 } else { 0.28 })
+        text: mix(l.base, mono, 0.84)
+        text_strong: mix(l.base, mono, 0.97)
+        text_dim: mix(l.base, mono, 0.52)
+        text_off: mix(l.base, mono, 0.32)
+        good: if dark { hex(0x73f280) } else { hex(0x1c8a35) }
+        warning: if dark { hex(0xffdd65) } else { hex(0xa06a00) }
+        bad: if dark { hex(0xff7a6b) } else { hex(0xc62f22) }
+        shadow: fade(BLACK, if dark { 0.45 } else { 0.22 })
+        node_3d: if dark { hex(0xfc7f7f) } else { hex(0xc9423f) }
+        node_2d: if dark { hex(0x8da5f3) } else { hex(0x3f5fd0) }
+        node_ui: if dark { hex(0x8eef97) } else { hex(0x23913a) }
+        node: if dark { hex(0xe0e0e0) } else { hex(0x4a4a4a) }
+        axis_x: hex(0xf5334f), axis_y: hex(0x87d602), axis_z: hex(0x298cf5)
+        radius: l.radius
+    }
+}

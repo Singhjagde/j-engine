@@ -1,0 +1,52 @@
+namespace gfx_tests
+
+test "every thing on the card gets its own number" {
+    let g = gfx.Gpu.new(.Bgra8)
+    let a = g.buffer(.Vertex, 6)
+    let b = g.texture(gfx.TextureInfo { width: 4, height: 4 })
+    assert a.id == 1 && b.id == 2
+    // Card memory comes in steps of four bytes.
+    assert g.commands[0] is .MakeBuffer { size: 8, .. }
+    g.clear()
+    assert g.sampler(gfx.SamplerInfo {}).id == 3
+}
+
+test "bytes start where the card can read them" {
+    let g = gfx.Gpu.new(.Bgra8)
+    let b = g.buffer(.Uniform, 16)
+    g.write(b, 0, [1, 2, 3])
+    g.write(b, 8, [4, 5, 6, 7])
+    assert g.commands[1] == gfx.Command.Write { buffer: b, at: 0, from: 0, size: 4 }
+    assert g.commands[2] == gfx.Command.Write { buffer: b, at: 8, from: 16, size: 4 }
+    assert g.bytes.len() == 20 && g.bytes[16] == 4 && g.bytes[3] == 0
+}
+
+test "empty draws and writes are left out" {
+    let g = gfx.Gpu.new(.Bgra8)
+    let b = g.buffer(.Vertex, 16)
+    g.draw(6, 0, 0, 0)
+    g.draw_indexed(0, 1, 0, 0, 0)
+    g.write(b, 0, [])
+    g.paint(gfx.Texture { id: 9 }, 0, 0, 0, 5, [])
+    g.free_buffer(gfx.Buffer {})
+    assert g.commands.len() == 1
+}
+
+test "commands become numbers the page can read" {
+    let g = gfx.Gpu.new(.Bgra8)
+    g.begin(gfx.Pass { color: .Some(gfx.Target { texture: gfx.Texture {}, clear: .Some(gfx.Color { r: 1.0 }) }) })
+    g.use_group_at(1, gfx.Group { id: 7 }, 256)
+    g.use_group(0, gfx.Group { id: 6 })
+    g.draw(4, 2, 0, 3)
+    g.end()
+    let out: Vec<u32> = []
+    g.encode(mut out)
+    let one = 1.0f32.to_bits()
+    assert out == [10, 12, 1, 0, 0, 0, 1, one, 0, 0, one, 0, 0, 0, 13, 3, 1, 7, 256, 13, 2, 0, 6, 18, 4, 4, 2, 0, 3, 11, 0]
+}
+
+test "formats survive the trip through their numbers" {
+    for f in [gfx.Format.None, .Rgba8, .Bgra8, .Rgba8Srgb, .R8, .Rgba16Float, .Rg16Float, .R16Float, .R32Float, .Depth32] {
+        assert gfx.Format.from_code(f.code()) == f
+    }
+}

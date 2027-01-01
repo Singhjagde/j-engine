@@ -1,0 +1,12 @@
+/// Windows, buttons, text and lists that the engine draws itself, the same on every system.
+Package {
+    name: "gui"
+    deps: [
+        Dep { name: "gfx", source: .Path { path: "../gfx" }, caps: [] }
+        Dep { name: "pack", source: .Path { path: "../pack" }, caps: [] }
+        Dep { name: "text.font", source: .Blood, caps: [] }
+        Dep { name: "svg", source: .Blood, caps: [] }
+        Dep { name: "image", source: .Blood, caps: [] }
+    ]
+    test_caps: [.Fs]
+}

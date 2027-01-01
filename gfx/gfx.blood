@@ -1,0 +1,257 @@
+/// Writes down what a graphics card should do. Nothing here talks to a card: the browser (WebGPU) or
+/// the `vulkan` package carries the commands out, so the engine is the same everywhere and tests can
+/// read back what would be drawn.
+///
+/// All writes and pictures of one frame reach the card before its first pass.
+namespace gfx
+
+@derive(Copy, Eq, Show) pub struct Buffer { id: u32 = 0 }
+/// `id` 0 is the screen when a pass draws into it.
+@derive(Copy, Eq, Show) pub struct Texture { id: u32 = 0 }
+@derive(Copy, Eq, Show) pub struct Sampler { id: u32 = 0 }
+@derive(Copy, Eq, Show) pub struct Shader { id: u32 = 0 }
+@derive(Copy, Eq, Show) pub struct Layout { id: u32 = 0 }
+@derive(Copy, Eq, Show) pub struct Group { id: u32 = 0 }
+@derive(Copy, Eq, Show) pub struct Pipeline { id: u32 = 0 }
+
+@derive(Copy, Eq, Show) pub enum BufferKind { Vertex, Index, Uniform, Storage }
+
+@derive(Copy, Eq, Show) pub enum Format { None, Rgba8, Bgra8, Rgba8Srgb, R8, Rgba16Float, Rg16Float, R16Float, R32Float, Depth32 }
+
+/// Bytes that one pixel takes.
+pub fn Format.size(f: Format) -> u32 {
+    match f { .None => 0, .R8 => 1, .R16Float => 2, .Rgba16Float => 8, _ => 4 }
+}
+
+@derive(Copy, Eq, Show)
+pub struct TextureInfo {
+    width: u32
+    height: u32
+    layers: u32 = 1
+    mips: u32 = 1
+    samples: u32 = 1
+    format: Format = .Rgba8
+    /// Passes may draw into it.
+    target: bool = false
+    /// Its six layers are the sides of a cube.
+    cube: bool = false
+}
+
+@derive(Copy, Eq, Show)
+pub struct SamplerInfo {
+    smooth: bool = true
+    repeat: bool = false
+    mips: bool = false
+    /// Compares depths, for shadows.
+    compare: bool = false
+    anisotropy: u32 = 1
+}
+
+@derive(Copy, Eq, Show)
+pub enum SlotKind { Uniform, UniformOffset, Storage, Texture, TextureArray, Cube, Depth, DepthArray, Sampler, CompareSampler }
+
+/// One thing a shader reads. Its place in the list is its `@binding` number.
+@derive(Copy, Eq, Show)
+pub struct Slot { kind: SlotKind, vertex: bool = false, fragment: bool = true }
+
+@derive(Copy, Eq, Show)
+pub enum Bind {
+    Buffer { buffer: Buffer, at: u32, size: u32 }
+    Texture(Texture)
+    Sampler(Sampler)
+}
+
+@derive(Copy, Eq, Show) pub enum FieldKind { F32, F32x2, F32x3, F32x4, Color, U32, U16x4 }
+
+/// One value in a vertex. Its `@location` is its place in the pipeline's fields, counted over all buffers.
+@derive(Copy, Eq, Show) pub struct Field { kind: FieldKind, at: u32 }
+
+@derive(Eq, Show) pub struct VertexBuffer { stride: u32, per_instance: bool = false, fields: Vec<Field> }
+
+@derive(Copy, Eq, Show) pub enum Topology { Triangles, TriangleStrip, Lines }
+@derive(Copy, Eq, Show) pub enum Cull { None, Back, Front }
+/// `Over` expects colors that are already multiplied by their opacity.
+@derive(Copy, Eq, Show) pub enum Blend { Opaque, Over, Add }
+@derive(Copy, Eq, Show) pub enum Compare { Always, Less, LessEqual, Equal, GreaterEqual, Greater }
+
+@derive(Eq, Show)
+pub struct PipelineInfo {
+    shader: Shader
+    vertex: str = "vs"
+    /// Empty when the pass only writes depth.
+    fragment: str = "fs"
+    layouts: Vec<Layout> = []
+    buffers: Vec<VertexBuffer> = []
+    topology: Topology = .Triangles
+    cull: Cull = .None
+    color: Format = .Rgba8
+    blend: Blend = .Opaque
+    depth: Format = .None
+    depth_write: bool = true
+    depth_test: Compare = .Less
+    depth_bias: i32 = 0
+    depth_bias_slope: f32 = 0.0
+    samples: u32 = 1
+}
+
+@derive(Copy, Eq, Show)
+pub struct Color { r: f32 = 0.0, g: f32 = 0.0, b: f32 = 0.0, a: f32 = 1.0 }
+
+/// Where a pass draws. Without `clear` it keeps what is there.
+@derive(Copy, Eq, Show)
+pub struct Target { texture: Texture, mip: u32 = 0, layer: u32 = 0, clear: Option<Color> = .None, resolve: Option<Texture> = .None }
+
+@derive(Copy, Eq, Show)
+pub struct DepthTarget { texture: Texture, layer: u32 = 0, clear: Option<f32> = .None }
+
+@derive(Copy, Eq, Show)
+pub struct Pass { color: Option<Target> = .None, depth: Option<DepthTarget> = .None }
+
+@derive(Eq, Show)
+pub enum Command {
+    MakeBuffer { buffer: Buffer, kind: BufferKind, size: u32 }
+    MakeTexture { texture: Texture, info: TextureInfo }
+    MakeSampler { sampler: Sampler, info: SamplerInfo }
+    MakeShader { shader: Shader, from: u32, size: u32 }
+    MakeLayout { layout: Layout, slots: Vec<Slot> }
+    MakeGroup { group: Group, layout: Layout, binds: Vec<Bind> }
+    MakePipeline { pipeline: Pipeline, info: Box<PipelineInfo> }
+    /// Copies `size` bytes that start at `from` in the frame's bytes.
+    Write { buffer: Buffer, at: u32, from: u32, size: u32 }
+    /// Fills a rectangle of a texture with pixels from the frame's bytes, row after row.
+    Paint { texture: Texture, mip: u32, layer: u32, x: u32, y: u32, width: u32, height: u32, from: u32, size: u32 }
+    Begin(Pass)
+    End
+    UsePipeline(Pipeline)
+    UseGroup { index: u32, group: Group, offset: Option<u32> }
+    UseVertices { slot: u32, buffer: Buffer, at: u32 }
+    UseIndices { buffer: Buffer, at: u32 }
+    Viewport { x: f32, y: f32, width: f32, height: f32 }
+    Clip { x: u32, y: u32, width: u32, height: u32 }
+    Draw { vertices: u32, instances: u32, first_vertex: u32, first_instance: u32 }
+    DrawIndexed { indices: u32, instances: u32, first_index: u32, base_vertex: i32, first_instance: u32 }
+    Free { id: u32 }
+}
+
+/// The commands of one frame, and the names given out so far.
+pub struct Gpu {
+    commands: Vec<Command> = []
+    bytes: Vec<u8> = []
+    /// The format of the screen; the host sets it before the first frame.
+    screen: Format = .Bgra8
+    priv last_id: u32 = 0
+}
+
+pub fn Gpu.new(screen: Format) -> Gpu { Gpu { screen } }
+
+/// Forgets the commands of the last frame. Things made on the card stay.
+pub fn Gpu.clear(mut g: Gpu) { g.commands.clear(); g.bytes.clear() }
+
+priv fn next(mut g: Gpu) -> u32 { g.last_id += 1; g.last_id }
+
+priv fn pad(mut g: Gpu, step: u64) -> u32 {
+    while g.bytes.len() % step != 0 { g.bytes.push(0) }
+    g.bytes.len().to_u32()
+}
+
+/// Adds bytes to the frame and returns where they start.
+pub fn Gpu.push(mut g: Gpu, bytes: [u8]) -> u32 {
+    let from = g.start()
+    g.bytes.push_bytes(bytes)
+    from
+}
+
+/// Where the next bytes go. Push them to `bytes` yourself, then pass this to `write_since`.
+/// Pixels of every format may start at a multiple of 16.
+pub fn Gpu.start(mut g: Gpu) -> u32 { pad(mut g, 16) }
+
+pub fn Gpu.buffer(mut g: Gpu, kind: BufferKind, size: u32) -> Buffer {
+    let buffer = Buffer { id: next(mut g) }
+    g.commands.push(.MakeBuffer { buffer, kind, size: (size + 3) / 4 * 4 })
+    buffer
+}
+
+pub fn Gpu.write(mut g: Gpu, buffer: Buffer, at: u32, bytes: [u8]) {
+    let from = g.push(bytes)
+    g.write_since(buffer, at, from)
+}
+
+/// Writes everything pushed to `bytes` since `from`.
+pub fn Gpu.write_since(mut g: Gpu, buffer: Buffer, at: u32, from: u32) {
+    let size = pad(mut g, 4) - from
+    if size > 0 { g.commands.push(.Write { buffer, at, from, size }) }
+}
+
+pub fn Gpu.texture(mut g: Gpu, info: TextureInfo) -> Texture {
+    let texture = Texture { id: next(mut g) }
+    g.commands.push(.MakeTexture { texture, info })
+    texture
+}
+
+/// Puts pixels into a rectangle of a texture.
+pub fn Gpu.paint(mut g: Gpu, texture: Texture, x: u32, y: u32, width: u32, height: u32, pixels: [u8]) {
+    if width == 0 || height == 0 { return }
+    let from = g.push(pixels)
+    g.commands.push(.Paint { texture, mip: 0, layer: 0, x, y, width, height, from, size: pixels.len().to_u32() })
+}
+
+pub fn Gpu.sampler(mut g: Gpu, info: SamplerInfo) -> Sampler {
+    let sampler = Sampler { id: next(mut g) }
+    g.commands.push(.MakeSampler { sampler, info })
+    sampler
+}
+
+/// `code` is WGSL in the browser and SPIR-V for Vulkan.
+pub fn Gpu.shader(mut g: Gpu, code: [u8]) -> Shader {
+    let shader = Shader { id: next(mut g) }
+    let from = g.push(code)
+    g.commands.push(.MakeShader { shader, from, size: code.len().to_u32() })
+    shader
+}
+
+pub fn Gpu.layout(mut g: Gpu, move slots: Vec<Slot>) -> Layout {
+    let layout = Layout { id: next(mut g) }
+    g.commands.push(.MakeLayout { layout, slots: move slots })
+    layout
+}
+
+pub fn Gpu.group(mut g: Gpu, layout: Layout, move binds: Vec<Bind>) -> Group {
+    let group = Group { id: next(mut g) }
+    g.commands.push(.MakeGroup { group, layout, binds: move binds })
+    group
+}
+
+pub fn Gpu.pipeline(mut g: Gpu, move info: PipelineInfo) -> Pipeline {
+    let pipeline = Pipeline { id: next(mut g) }
+    g.commands.push(.MakePipeline { pipeline, info: Box.new(move info) })
+    pipeline
+}
+
+pub fn Gpu.begin(mut g: Gpu, pass: Pass) { g.commands.push(.Begin(pass)) }
+pub fn Gpu.end(mut g: Gpu) { g.commands.push(.End) }
+pub fn Gpu.use_pipeline(mut g: Gpu, pipeline: Pipeline) { g.commands.push(.UsePipeline(pipeline)) }
+pub fn Gpu.use_group(mut g: Gpu, index: u32, group: Group) { g.commands.push(.UseGroup { index, group, offset: .None }) }
+/// For a group with a `UniformOffset` slot. `at` must be a multiple of 256.
+pub fn Gpu.use_group_at(mut g: Gpu, index: u32, group: Group, at: u32) { g.commands.push(.UseGroup { index, group, offset: .Some(at) }) }
+pub fn Gpu.use_vertices(mut g: Gpu, slot: u32, buffer: Buffer, at: u32) { g.commands.push(.UseVertices { slot, buffer, at }) }
+/// Indices are 32 bits wide.
+pub fn Gpu.use_indices(mut g: Gpu, buffer: Buffer, at: u32) { g.commands.push(.UseIndices { buffer, at }) }
+pub fn Gpu.viewport(mut g: Gpu, x: f32, y: f32, width: f32, height: f32) { g.commands.push(.Viewport { x, y, width, height }) }
+/// Nothing outside this rectangle is drawn until the pass ends or the next `clip`.
+pub fn Gpu.clip(mut g: Gpu, x: u32, y: u32, width: u32, height: u32) { g.commands.push(.Clip { x, y, width, height }) }
+
+pub fn Gpu.draw(mut g: Gpu, vertices: u32, instances: u32, first_vertex: u32, first_instance: u32) {
+    if vertices > 0 && instances > 0 { g.commands.push(.Draw { vertices, instances, first_vertex, first_instance }) }
+}
+
+pub fn Gpu.draw_indexed(mut g: Gpu, indices: u32, instances: u32, first_index: u32, base_vertex: i32, first_instance: u32) {
+    if indices > 0 && instances > 0 { g.commands.push(.DrawIndexed { indices, instances, first_index, base_vertex, first_instance }) }
+}
+
+pub fn Gpu.free_buffer(mut g: Gpu, b: Buffer) { free(mut g, b.id) }
+pub fn Gpu.free_texture(mut g: Gpu, t: Texture) { free(mut g, t.id) }
+pub fn Gpu.free_group(mut g: Gpu, x: Group) { free(mut g, x.id) }
+pub fn Gpu.free_pipeline(mut g: Gpu, p: Pipeline) { free(mut g, p.id) }
+
+/// The card keeps the thing until it has finished every frame that uses it.
+priv fn free(mut g: Gpu, id: u32) { if id != 0 { g.commands.push(.Free { id }) } }

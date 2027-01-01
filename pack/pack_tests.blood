@@ -1,0 +1,17 @@
+namespace pack_tests
+
+test "files come back out of a pack" {
+    let bytes = pack.write([pack.File { name: "icons/a.svg", bytes: [1, 2, 3] }, pack.File { name: "empty", bytes: [] }, pack.File { name: "icons/ä.svg", bytes: [9] }])
+    let p = pack.read(bytes)?
+    assert (p.get("icons/a.svg") ?? []).to_vec() == [1u8, 2, 3]
+    assert (p.get("icons/ä.svg") ?? []).to_vec() == [9u8]
+    assert (p.get("empty") ?? [7u8]).to_vec().is_empty()
+    assert p.get("missing").is_none()
+    assert p.names("icons/") == ["icons/a.svg", "icons/ä.svg"]
+}
+
+test "damaged packs are refused, never read past their end" {
+    let good = pack.write([pack.File { name: "a", bytes: [1, 2, 3, 4] }])
+    assert (try pack.read(std.bytes.of_str("hello world"))).is_err()
+    for n in 0..good.len() { assert (try pack.read(good.slice(0, n))).is_err() }
+}

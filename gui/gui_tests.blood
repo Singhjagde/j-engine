@@ -1,0 +1,461 @@
+/// Describes small windows, moves the mouse and types, and looks at what happens. No card needed.
+namespace gui_tests
+
+priv fn assets() -> pack.Pack needs { std.sys.Fs } fails { std.sys.IoError, pack.Damaged } {
+    let files: Vec<pack.File> = []
+    for name in ["fonts/NotoSans-Regular.ttf", "fonts/NotoSans-SemiBold.ttf", "fonts/JetBrainsMono-Regular.ttf", "icons/close.svg"] {
+        files.push(pack.File { name: name.clone(), bytes: std.sys.Fs.read("assets/$name")? })
+    }
+    pack.read(pack.write(files))?
+}
+
+/// A window of 400 by 300 points, with everything a test needs around it.
+priv struct Window { ui: gui.Ui, g: gfx.Gpu, time: f64 = 0.0, scale: f32 = 1.0 }
+
+priv fn window() -> Window needs { std.sys.Fs } fails { std.sys.IoError, pack.Damaged, gui.MissingAsset } {
+    Window { ui: gui.Ui.new(assets()?, gui.Look { base: gui.hex(0x363d4a), accent: gui.hex(0x6fb7fa) })?, g: gfx.Gpu.new(.Bgra8) }
+}
+
+priv fn Window.begin(mut w: Window, events: [gui.Event]) {
+    w.time += 0.02
+    w.g.clear()
+    let _ = w.ui.begin(events, w.time, (400.0 * w.scale).to_u32(), (300.0 * w.scale).to_u32(), w.scale)
+}
+priv fn Window.end(mut w: Window) { w.ui.finish(mut w.g) }
+
+priv fn at(x: f32, y: f32) -> gui.Event { .Move { x, y } }
+priv const DOWN: gui.Event = .Button { button: .Left, down: true, mods: gui.Mods {} }
+priv const UP: gui.Event = .Button { button: .Left, down: false, mods: gui.Mods {} }
+priv fn key(k: u32) -> gui.Event { .Key { key: k, place: k, down: true, again: false, mods: gui.Mods {} } }
+priv fn ctrl(k: u32) -> gui.Event { .Key { key: k, place: k, down: true, again: false, mods: gui.Mods { ctrl: true } } }
+
+/// Equal up to a pixel, because edges are put on whole pixels.
+priv fn near(a: f32, b: f32) -> bool { std.f32.abs(a - b) < 1.01 }
+
+/// Three boxes in a row: fixed, growing and as wide as its text.
+priv fn show_row(mut w: Window, events: [gui.Event]) {
+    w.begin(events)
+    w.ui.open(1, w: .Part(1.0), h: .Px(40.0), pad: gui.edges(5.0), gap: 10.0, y: .Middle)
+    w.ui.open(2, w: .Px(100.0), h: .Px(20.0))
+    w.ui.close()
+    w.ui.open(3, w: gui.GROW, h: gui.GROW)
+    w.ui.close()
+    w.ui.open(4, h: .Px(10.0))
+    w.ui.text("Hello")
+    w.ui.close()
+    w.ui.close()
+    w.end()
+}
+
+test "a row shares its room" {
+    provide { std.sys.Host } {
+        for scale in [1.0f32, 1.5, 2.0] {
+            let w = window()?
+            w.scale = scale
+            show_row(mut w, [])
+            let (a, b, c) = (w.ui.rect(2), w.ui.rect(3), w.ui.rect(4))
+            assert w.ui.rect(1) == gui.Rect { x: 0.0, y: 0.0, w: 400.0, h: 40.0 }
+            assert near(a.x, 5.0) && near(a.y, 10.0) && near(a.w, 100.0) && near(a.h, 20.0)
+            // The growing box fills everything between the other two.
+            assert near(b.x, 115.0) && near(b.h, 30.0) && near(b.right() + 10.0, c.x)
+            assert near(c.right(), 395.0) && c.w > 25.0 && c.w < 45.0
+        }
+    }
+}
+
+priv fn show_columns(mut w: Window, text: str, wide: f32) {
+    w.begin([])
+    w.ui.open(1, dir: .Column, w: .Px(wide), h: .Px(200.0))
+    w.ui.open(2, w: gui.GROW)
+    w.ui.text(text, wrap: true)
+    w.ui.close()
+    w.ui.open(3, w: gui.GROW, h: gui.GROW)
+    w.ui.close()
+    w.ui.open(4, w: .Part(0.5), h: .Px(20.0))
+    w.ui.close()
+    w.ui.close()
+    w.end()
+}
+
+test "text wraps to the width it gets, and the rest moves down" {
+    provide { std.sys.Host } {
+        let w = window()?
+        show_columns(mut w, "one two three four five six", 300.0)
+        let one = w.ui.rect(2).h
+        show_columns(mut w, "one two three four five six", 60.0)
+        let many = w.ui.rect(2).h
+        assert one == 20.0 && many >= one * 3.0
+        assert w.ui.rect(3).y == many && w.ui.rect(4) == gui.Rect { x: 0.0, y: 180.0, w: 30.0, h: 20.0 }
+        // A word that is longer than the line is cut instead of lost.
+        show_columns(mut w, "Donaudampfschifffahrt", 60.0)
+        assert w.ui.rect(2).h >= 40.0
+        show_columns(mut w, "a\nb\n\nc", 200.0)
+        assert w.ui.rect(2).h == 80.0
+    }
+}
+
+priv fn press(mut w: Window, events: [gui.Event]) -> bool {
+    w.begin(events)
+    let hit = w.ui.button("Press me")
+    w.end()
+    hit
+}
+
+test "a button counts a press that starts and ends on it" {
+    provide { std.sys.Host } {
+        let w = window()?
+        assert !press(mut w, [])
+        assert !press(mut w, [at(20.0, 10.0)])
+        assert !press(mut w, [DOWN])
+        assert press(mut w, [UP])
+        assert !press(mut w, [])
+        // Let go somewhere else: nothing happens.
+        assert !press(mut w, [DOWN])
+        assert !press(mut w, [at(300.0, 200.0)])
+        assert !press(mut w, [UP])
+        // Press somewhere else and let go on it: nothing either.
+        assert !press(mut w, [DOWN])
+        assert !press(mut w, [at(20.0, 10.0), UP])
+    }
+}
+
+test "each frame takes one press, so quick clicks are not lost" {
+    let i = gui.Input.default()
+    let events: Vec<gui.Event> = [at(5.0, 5.0), DOWN, UP, DOWN, UP]
+    assert i.take(events, 1.0) == 2 && i.pressed[0] && i.down[0]
+    assert i.take(events.view_of()[2..5], 1.0) == 1 && i.released[0] && !i.down[0]
+    assert i.take(events.view_of()[3..5], 1.1) == 1 && i.clicks == 2
+}
+
+priv fn type_in(mut w: Window, mut text: str, events: [gui.Event]) -> gui.FieldEvent {
+    w.begin(events)
+    let e = w.ui.field("name", mut text)
+    w.end()
+    e
+}
+
+test "a text field types, selects, copies, pastes and undoes" {
+    provide { std.sys.Host } {
+        let w = window()?
+        let s = "hello world"
+        type_in(mut w, mut s, [])
+        type_in(mut w, mut s, [at(390.0, 10.0), DOWN])
+        type_in(mut w, mut s, [UP])
+        // The caret went to the end.
+        assert type_in(mut w, mut s, [.Text('!')]).changed && s == "hello world!"
+        type_in(mut w, mut s, [key(gui.BACKSPACE), ctrl(gui.BACKSPACE)])
+        assert s == "hello "
+        type_in(mut w, mut s, [.Text('ä'), .Text('b'), key(gui.LEFT), key(gui.LEFT), key(gui.DELETE)])
+        assert s == "hello b"
+        type_in(mut w, mut s, [ctrl('A'), ctrl('C')])
+        assert w.ui.copied == .Some("hello b")
+        // Letters of one word are undone together, whatever their language.
+        type_in(mut w, mut s, [.Text('x'), .Text('ö'), .Text('ж'), .Text('ä'), ctrl('Z')])
+        assert s == "hello b"
+        type_in(mut w, mut s, [ctrl('A')])
+        type_in(mut w, mut s, [.Paste("two\nlines")])
+        assert s == "two lines"
+        type_in(mut w, mut s, [ctrl('Z')])
+        assert s == "hello b"
+        type_in(mut w, mut s, [ctrl('Y')])
+        assert s == "two lines"
+        assert type_in(mut w, mut s, [key(gui.ENTER)]).entered
+        // Escape brings back what was there when the field was entered.
+        type_in(mut w, mut s, [key(gui.ESCAPE)])
+        assert s == "hello world"
+        type_in(mut w, mut s, [.Text('x')])
+        assert s == "hello world"
+    }
+}
+
+test "Escape after a long text brings the short one back" {
+    provide { std.sys.Host } {
+        let w = window()?
+        let s = ""
+        type_in(mut w, mut s, [])
+        type_in(mut w, mut s, [at(20.0, 10.0), DOWN])
+        type_in(mut w, mut s, [UP])
+        for c in "player".chars() { type_in(mut w, mut s, [.Text(c)]) }
+        assert s == "player" && type_in(mut w, mut s, [key(gui.ESCAPE)]).changed && s.is_empty()
+        type_in(mut w, mut s, [])
+        assert w.ui.focus == 0
+    }
+}
+
+test "a double click selects a word" {
+    provide { std.sys.Host } {
+        let w = window()?
+        let s = "hello world"
+        type_in(mut w, mut s, [])
+        type_in(mut w, mut s, [at(20.0, 10.0), DOWN])
+        type_in(mut w, mut s, [UP])
+        type_in(mut w, mut s, [DOWN])
+        type_in(mut w, mut s, [UP])
+        type_in(mut w, mut s, [.Text('X')])
+        assert s == "X world"
+    }
+}
+
+priv fn turn(mut w: Window, mut x: f64, events: [gui.Event]) -> bool {
+    w.begin(events)
+    let c = w.ui.number("size", mut x, low: 0.0, high: 100.0, step: 1.0)
+    w.end()
+    c
+}
+
+test "a number is dragged, or clicked and typed as a sum" {
+    provide { std.sys.Host } {
+        let w = window()?
+        let x = 10.0f64
+        turn(mut w, mut x, [])
+        turn(mut w, mut x, [at(50.0, 10.0), DOWN])
+        assert turn(mut w, mut x, [at(90.0, 10.0)]) && x == 30.0
+        turn(mut w, mut x, [at(1000.0, 10.0)])
+        assert x == 100.0
+        turn(mut w, mut x, [UP])
+        turn(mut w, mut x, [at(50.0, 10.0), DOWN])
+        turn(mut w, mut x, [UP])
+        turn(mut w, mut x, [])
+        let sum: Vec<u32> = ['2', '*', '(', '3', '+', '4', ')']
+        for c in sum { turn(mut w, mut x, [.Text(c)]) }
+        assert x == 100.0
+        turn(mut w, mut x, [key(gui.ENTER)])
+        turn(mut w, mut x, [])
+        assert x == 14.0
+        // Nonsense leaves the number alone.
+        turn(mut w, mut x, [DOWN])
+        turn(mut w, mut x, [UP])
+        turn(mut w, mut x, [])
+        turn(mut w, mut x, [.Text('?')])
+        turn(mut w, mut x, [at(50.0, 200.0), DOWN])
+        turn(mut w, mut x, [UP])
+        assert x == 14.0
+        // A look inside does not round the number to what the field shows.
+        x = 1.23456789
+        turn(mut w, mut x, [at(50.0, 10.0), DOWN])
+        turn(mut w, mut x, [UP])
+        turn(mut w, mut x, [])
+        assert w.ui.focus != 0
+        turn(mut w, mut x, [at(50.0, 200.0), DOWN])
+        turn(mut w, mut x, [UP])
+        assert x == 1.23456789 && w.ui.focus == 0
+    }
+}
+
+test "sums are worked out, and nonsense is not" {
+    assert gui.calculate("16*9+4") == .Some(148.0) && gui.calculate("-(2,5 + .5) / 3") == .Some(-1.0) && gui.calculate("7.") == .Some(7.0)
+    for bad in ["", "1+", "(2", "2)", "a", "1/0", "1..2"] { assert gui.calculate(bad).is_none() }
+    assert gui.number_text(1.0) == "1" && gui.number_text(-0.25) == "-0.25" && gui.number_text(0.1 + 0.2) == "0.3" && gui.number_text(12.05) == "12.05"
+}
+
+priv fn show_menus(mut w: Window, events: [gui.Event]) -> Option<u64> {
+    // Like a real window, which draws again after something opened or closed.
+    if w.ui.again { w.ui.again = false; let _ = show_menus(mut w, []) }
+    w.begin(events)
+    let more: Vec<gui.Item<u64>> = [gui.Item { text: "Deep", act: .Some(7) }]
+    let file: Vec<gui.Item<u64>> = [gui.Item { text: "New", act: .Some(1) }, gui.Item { text: "Off", act: .Some(2), off: true }, gui.Item { text: "More", more: move more }]
+    let help: Vec<gui.Item<u64>> = [gui.Item { text: "About", act: .Some(3) }]
+    w.ui.open(1, w: gui.GROW)
+    let out = w.ui.menu_bar([("File", move file), ("Help", move help)], false)
+    w.ui.close()
+    w.end()
+    out
+}
+
+test "menus open, change with the mouse, open other menus and close" {
+    provide { std.sys.Host } {
+        let w = window()?
+        show_menus(mut w, [])
+        show_menus(mut w, [at(15.0, 10.0), DOWN])
+        show_menus(mut w, [UP])
+        assert w.ui.is_covered()
+        show_menus(mut w, [])
+        // The first line is just below the title.
+        show_menus(mut w, [at(25.0, 45.0)])
+        show_menus(mut w, [DOWN])
+        assert show_menus(mut w, [UP]) == .Some(1u64)
+        show_menus(mut w, [])
+        assert !w.ui.is_covered()
+        // A line that is off does nothing, and the menu stays.
+        show_menus(mut w, [at(15.0, 10.0), DOWN])
+        show_menus(mut w, [UP])
+        show_menus(mut w, [at(25.0, 72.0)])
+        show_menus(mut w, [DOWN])
+        assert show_menus(mut w, [UP]).is_none() && w.ui.is_covered()
+        // Resting on "More" shows its menu to the right.
+        show_menus(mut w, [at(25.0, 98.0)])
+        show_menus(mut w, [])
+        show_menus(mut w, [at(200.0, 98.0)])
+        show_menus(mut w, [DOWN])
+        assert show_menus(mut w, [UP]) == .Some(7u64)
+        // Moving to another title changes the menu; a press outside closes it.
+        show_menus(mut w, [at(15.0, 10.0), DOWN])
+        show_menus(mut w, [UP])
+        show_menus(mut w, [at(60.0, 10.0)])
+        show_menus(mut w, [at(70.0, 45.0)])
+        show_menus(mut w, [DOWN])
+        assert show_menus(mut w, [UP]) == .Some(3u64)
+        show_menus(mut w, [at(15.0, 10.0), DOWN])
+        show_menus(mut w, [UP])
+        show_menus(mut w, [at(390.0, 290.0), DOWN])
+        show_menus(mut w, [UP])
+        assert !w.ui.is_covered()
+    }
+}
+
+/// A menu that hangs at the top left corner, with two lines that have menus of their own.
+priv fn show_sides(mut w: Window, events: [gui.Event]) -> Option<u64> {
+    if w.ui.again { w.ui.again = false; let _ = show_sides(mut w, []) }
+    w.begin(events)
+    let out = w.ui.menu(9, [gui.Item { text: "Docks", more: [gui.Item { text: "Scene", act: .Some(1u64) }] }, gui.Item { text: "Layouts", more: [gui.Item { text: "Default", act: .Some(2) }] }])
+    w.end()
+    out
+}
+
+test "menus at the side wait for the mouse, and Escape closes one at a time" {
+    provide { std.sys.Host } {
+        let w = window()?
+        w.ui.listen = true
+        w.ui.show_popup(9, 0.0, 0.0)
+        show_sides(mut w, [])
+        // A press on the line keeps its menu open.
+        for events in [[at(30.0, 18.0)], [DOWN], [UP]] { show_sides(mut w, events) }
+        assert w.ui.shows("Scene") && w.ui.popups.len() == 2
+        // Crossing another line on the way changes nothing at first; resting there does.
+        show_sides(mut w, [at(32.0, 44.0)])
+        show_sides(mut w, [])
+        assert w.ui.shows("Scene") && w.ui.wake < 0.2
+        for _ in 0..12 { show_sides(mut w, []) }
+        assert w.ui.shows("Default") && !w.ui.shows("Scene") && w.ui.popups.len() == 2
+        // Escape closes the last one, and it stays closed while the mouse rests.
+        show_sides(mut w, [key(gui.ESCAPE)])
+        for _ in 0..3 { show_sides(mut w, []) }
+        assert w.ui.popups.len() == 1
+        show_sides(mut w, [at(33.0, 45.0)])
+        show_sides(mut w, [])
+        assert w.ui.shows("Default")
+        let to = w.ui.find("Default") ?? (0.0, 0.0)
+        show_sides(mut w, [.Move { x: to.0, y: to.1 }])
+        show_sides(mut w, [DOWN])
+        assert show_sides(mut w, [UP]) == .Some(2u64) && !w.ui.is_covered()
+    }
+}
+
+/// Eight tabs in a window that has room for about five.
+priv fn show_tabs(mut w: Window, events: [gui.Event], chosen: u64) -> gui.TabEvent {
+    w.begin(events)
+    w.ui.group(w: gui.GROW)
+    let e = w.ui.tabs("many", [gui.Tab { name: "Tab number $i" } for i in 0..8], chosen)
+    w.ui.close()
+    w.end()
+    e
+}
+
+test "tabs without room move to the side, and the one in front shows" {
+    provide { std.sys.Host } {
+        let w = window()?
+        w.ui.listen = true
+        for _ in 0..4 { let _ = show_tabs(mut w, [], 0) }
+        assert w.ui.shows("Tab number 0") && !w.ui.shows("Tab number 7")
+        for _ in 0..4 { let _ = show_tabs(mut w, [], 7) }
+        assert w.ui.shows("Tab number 7") && !w.ui.shows("Tab number 0")
+        // The wheel brings the others back, and so does an arrow.
+        for _ in 0..12 { let _ = show_tabs(mut w, [at(20.0, 10.0), .Scroll { x: 0.0, y: 1.0 }], 7) }
+        assert w.ui.shows("Tab number 0") && !w.ui.shows("Tab number 7")
+        let .Some((x, y)) = w.ui.find("Tabs further right") else { assert false; return }
+        for _ in 0..4 { for events in [[at(x, y)], [DOWN], [UP]] { let _ = show_tabs(mut w, events, 7) } }
+        assert w.ui.shows("Tab number 7")
+        assert show_tabs(mut w, [at(60.0, 10.0)], 7).picked.is_none() && show_tabs(mut w, [DOWN], 7).picked.is_some()
+    }
+}
+
+test "keys belong to the box that was pressed last, until something covers it" {
+    provide { std.sys.Host } {
+        let w = window()?
+        for events in [[at(10.0, 10.0)], [DOWN], [UP], [at(300.0, 10.0)]] {
+            w.begin(events)
+            w.ui.group()
+            for id in [1u64, 2] { w.ui.open(id, w: .Px(200.0), h: .Px(50.0), solid: true); w.ui.close() }
+            w.ui.close()
+            w.end()
+        }
+        assert w.ui.has_keys(1) && !w.ui.has_keys(2)
+        w.ui.take_keys(2)
+        assert w.ui.has_keys(2) && !w.ui.has_keys(1)
+        w.ui.show_popup(9, 0.0, 0.0)
+        assert !w.ui.has_keys(2)
+    }
+}
+
+priv fn show_list(mut w: Window, events: [gui.Event]) -> (u64, u64) {
+    w.begin(events)
+    let (id, first, last) = w.ui.rows("list", gui.Style {}, 1000, 20.0)
+    for i in first..last {
+        let key = w.ui.key_at("row", i)
+        let _ = w.ui.row(key, "Row $i", height: 20.0)
+        w.ui.close()
+    }
+    w.ui.end_rows(id)
+    w.end()
+    (first, last)
+}
+
+test "a long list draws only the rows that show, and the wheel moves it" {
+    provide { std.sys.Host } {
+        let w = window()?
+        show_list(mut w, [])
+        assert show_list(mut w, []) == (0u64, 16u64)
+        show_list(mut w, [at(50.0, 50.0), .Scroll { x: 0.0, y: -5.0 }])
+        let (first, last) = show_list(mut w, [])
+        assert first == 12 && last == 28
+        for _ in 0..500 { show_list(mut w, [.Scroll { x: 0.0, y: -5.0 }]) }
+        assert show_list(mut w, []).1 == 1000
+    }
+}
+
+priv fn show_dialog(mut w: Window, events: [gui.Event]) -> (bool, bool) {
+    w.begin(events)
+    let below = w.ui.button("Below")
+    let gone = w.ui.dialog("ask", "A question", 200.0, .Fit)
+    w.ui.text("Sure?")
+    w.ui.end_dialog()
+    w.end()
+    (below, gone)
+}
+
+test "a dialog covers the window, moves by its bar and closes with Escape" {
+    provide { std.sys.Host } {
+        let w = window()?
+        show_dialog(mut w, [])
+        show_dialog(mut w, [at(20.0, 10.0), DOWN])
+        assert show_dialog(mut w, [UP]) == (false, false)
+        let id = w.ui.dialogs[0]
+        let was = w.ui.rect(id)
+        assert std.f32.abs(was.x + was.w * 0.5 - 200.0) < 1.0
+        show_dialog(mut w, [at(150.0, was.y + 10.0), DOWN])
+        show_dialog(mut w, [at(170.0, was.y + 40.0)])
+        show_dialog(mut w, [UP])
+        assert w.ui.rect(id).x == was.x + 20.0 && w.ui.rect(id).y == was.y + 30.0
+        assert show_dialog(mut w, [key(gui.ESCAPE)]).1
+    }
+}
+
+test "colors are read, written and turned into hue" {
+    let c = gui.hex(0x6fb7fa)
+    assert gui.color_text(c) == "6fb7fa" && gui.color_from("#6FB7FA") == .Some(c) && gui.color_from("fff") == .Some(gui.WHITE)
+    assert gui.color_text(gui.fade(gui.WHITE, 0.5)) == "ffffff80" && gui.color_from("12345").is_none() && gui.color_from("zzz").is_none()
+    for n in [0x6fb7fau32, 0x000000, 0xffffff, 0xff0000, 0x00ff00, 0x0000ff, 0x808080, 0xfc7f7f, 0x123456] {
+        let (h, s, v) = gui.to_hsv(gui.hex(n))
+        assert gui.color_text(gui.from_hsv(h, s, v)) == gui.color_text(gui.hex(n))
+    }
+}
+
+test "every theme keeps its text readable" {
+    for l in gui.looks() {
+        let t = gui.Theme.make(l.1)
+        for back in [t.panel, t.inner, t.field, t.popup, t.strip, t.button] {
+            assert std.f32.abs(gui.brightness(t.text) - gui.brightness(back)) > 0.45
+            assert std.f32.abs(gui.brightness(t.text_dim) - gui.brightness(back)) > 0.25
+        }
+    }
+}

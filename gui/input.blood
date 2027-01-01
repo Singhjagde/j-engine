@@ -1,0 +1,197 @@
+/// What people do with the mouse and the keyboard.
+namespace gui
+
+@derive(Copy, Eq, Show) pub enum Button { Left, Right, Middle }
+
+/// Keys that the engine knows by name. Letters and digits are their capital letter's code.
+/// The numbers are GLFW's; the browser page sends the same ones.
+pub const SPACE: u32 = 32
+pub const ESCAPE: u32 = 256
+pub const ENTER: u32 = 257
+pub const TAB: u32 = 258
+pub const BACKSPACE: u32 = 259
+pub const INSERT: u32 = 260
+pub const DELETE: u32 = 261
+pub const RIGHT: u32 = 262
+pub const LEFT: u32 = 263
+pub const DOWN: u32 = 264
+pub const UP: u32 = 265
+pub const PAGE_UP: u32 = 266
+pub const PAGE_DOWN: u32 = 267
+pub const HOME: u32 = 268
+pub const END: u32 = 269
+pub const F1: u32 = 290
+pub const NUMPAD_0: u32 = 320
+pub const NUMPAD_ENTER: u32 = 335
+
+@derive(Copy, Eq, Show) pub struct Mods { shift: bool = false, ctrl: bool = false, alt: bool = false, cmd: bool = false }
+
+@derive(Eq, Show)
+pub enum Event {
+    /// `key` is what the key means on this keyboard's layout; `place` is the key at that spot on a
+    /// US keyboard, for controls such as W, A, S and D. `again` marks a key that is held down.
+    Key { key: u32, place: u32, down: bool, again: bool, mods: Mods }
+    Text(u32)
+    Paste(str)
+    Button { button: Button, down: bool, mods: Mods }
+    Move { x: f32, y: f32 }
+    /// How far the mouse went while it is locked to the view.
+    Turn { x: f32, y: f32 }
+    Leave
+    Scroll { x: f32, y: f32 }
+    Focus(bool)
+}
+
+/// A key that went down, or with `key` 0 a letter that was typed. `PASTE` stands for `Input.pasted`.
+@derive(Copy, Eq, Show) pub struct KeyPress { key: u32, again: bool = false, mods: Mods = Mods {}, letter: u32 = 0 }
+pub const PASTE: u32 = 1
+
+/// The shape of the mouse pointer.
+@derive(Copy, Eq, Show) pub enum Cursor { Arrow, Text, Hand, SizeX, SizeY, SizeDown, SizeUp, Move, Cross, No, Hidden }
+
+/// The state of the mouse and keyboard during one frame.
+@derive(std.Default) pub struct Input {
+    x: f32 = -1.0
+    y: f32 = -1.0
+    /// How far the mouse moved since the last frame.
+    dx: f32 = 0.0
+    dy: f32 = 0.0
+    /// Movement while the mouse is locked.
+    turn_x: f32 = 0.0
+    turn_y: f32 = 0.0
+    scroll_x: f32 = 0.0
+    scroll_y: f32 = 0.0
+    mods: Mods = Mods {}
+    /// Seconds since the program started.
+    time: f64 = 0.0
+    /// Keys and letters in the order they were pressed.
+    keys: Vec<KeyPress> = []
+    pasted: Option<str> = .None
+    held: Vec<u32> = []
+    down: [bool; 3] = [false, false, false]
+    pressed: [bool; 3] = [false, false, false]
+    released: [bool; 3] = [false, false, false]
+    /// 2 for a double click, 3 for a triple one.
+    clicks: u32 = 0
+    priv last_click: f64 = -10.0
+    priv last_x: f32 = 0.0
+    priv last_y: f32 = 0.0
+}
+
+pub fn Button.index(b: Button) -> u64 { match b { .Left => 0, .Right => 1, .Middle => 2 } }
+
+/// Takes in events up to and including the first mouse button that changes, because a window looks
+/// at one press or release per frame. Returns how many it took.
+pub fn Input.take(mut i: Input, events: [Event], time: f64) -> u64 {
+    i.time = time
+    i.dx = 0.0
+    i.dy = 0.0
+    i.turn_x = 0.0
+    i.turn_y = 0.0
+    i.scroll_x = 0.0
+    i.scroll_y = 0.0
+    i.keys.clear()
+    i.pasted = .None
+    i.pressed = [false, false, false]
+    i.released = [false, false, false]
+    for n in 0..events.len() {
+        match events[n] {
+            .Key { key, place, down, again, mods } => {
+                i.mods = mods
+                if down {
+                    i.keys.push(KeyPress { key, again, mods })
+                    if !i.held.contains(place) { i.held.push(place) }
+                } else { i.held.retain { k => k != place } }
+            }
+            .Text(c) => i.keys.push(KeyPress { key: 0, letter: c })
+            .Paste(s) => { i.pasted = .Some(s.clone()); i.keys.push(KeyPress { key: PASTE }) }
+            .Move { x, y } => {
+                if i.x >= 0.0 { i.dx += x - i.x; i.dy += y - i.y }
+                i.x = x
+                i.y = y
+            }
+            .Turn { x, y } => { i.turn_x += x; i.turn_y += y }
+            .Leave => { if !(i.down[0] || i.down[1] || i.down[2]) { i.x = -1.0; i.y = -1.0 } }
+            .Scroll { x, y } => { i.scroll_x += x; i.scroll_y += y }
+            // Keys that are let go while another program is in front would stay down forever.
+            .Focus(on) => { if !on { i.held.clear(); i.mods = Mods {} } }
+            .Button { button, down, mods } => {
+                i.mods = mods
+                let b = button.index()
+                i.down[b] = down
+                if down {
+                    i.pressed[b] = true
+                    // The way to the button is not part of a drag.
+                    i.dx = 0.0
+                    i.dy = 0.0
+                } else { i.released[b] = true }
+                if down && b == 0 {
+                    let near = std.f32.abs(i.x - i.last_x) < 5.0 && std.f32.abs(i.y - i.last_y) < 5.0
+                    i.clicks = if near && time - i.last_click < 0.4 { i.clicks + 1 } else { 1 }
+                    i.last_click = time
+                    i.last_x = i.x
+                    i.last_y = i.y
+                }
+                return n + 1
+            }
+        }
+    }
+    events.len()
+}
+
+/// Whether a key is down, by its place on a US keyboard.
+pub fn Input.is_held(i: Input, place: u32) -> bool { i.held.contains(place) }
+
+/// Takes a key press out of the frame, so that nothing else reacts to it.
+pub fn Input.take_key(mut i: Input, key: u32) -> Option<Mods> {
+    for n in 0..i.keys.len() {
+        if i.keys[n].key == key {
+            let k = i.keys[n]
+            let _ = i.keys.try_remove(n)
+            return .Some(k.mods)
+        }
+    }
+    .None
+}
+
+/// Keys that belong together, such as Ctrl+Shift+S. On a Mac, Ctrl stands for the Command key.
+@derive(Copy, Eq, Show) pub struct Shortcut { key: u32, ctrl: bool = false, shift: bool = false, alt: bool = false }
+
+/// Takes either of the two Enter keys.
+pub fn Input.take_enter(mut i: Input) -> bool { i.take_key(ENTER).is_some() || i.take_key(NUMPAD_ENTER).is_some() }
+
+/// Takes a shortcut out of the frame when it was pressed.
+pub fn Input.take_shortcut(mut i: Input, s: Shortcut) -> bool {
+    for n in 0..i.keys.len() {
+        let k = i.keys[n]
+        if k.key == s.key && (k.mods.ctrl || k.mods.cmd) == s.ctrl && k.mods.shift == s.shift && k.mods.alt == s.alt {
+            let _ = i.keys.try_remove(n)
+            return true
+        }
+    }
+    false
+}
+
+/// The shortcut as people read it.
+pub fn Shortcut.text(s: Shortcut) -> str {
+    let out = ""
+    if s.ctrl { out.push("Ctrl+") }
+    if s.alt { out.push("Alt+") }
+    if s.shift { out.push("Shift+") }
+    out.push(key_name(s.key))
+    out
+}
+
+pub fn key_name(key: u32) -> str {
+    match key {
+        32 => "Space", 256 => "Esc", 257 => "Enter", 258 => "Tab", 259 => "Backspace", 260 => "Insert", 261 => "Delete"
+        262 => "Right", 263 => "Left", 264 => "Down", 265 => "Up", 266 => "Page Up", 267 => "Page Down", 268 => "Home", 269 => "End"
+        _ => {
+            if key >= 290 && key <= 314 { return "F${key - 289}" }
+            if key >= 320 && key <= 329 { return "Num ${key - 320}" }
+            let name = ""
+            if key > 32 && key < 127 { std.text.push_scalar(mut name, key) } else { name.push("Key $key") }
+            name
+        }
+    }
+}

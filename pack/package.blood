@@ -1,0 +1,4 @@
+/// One file that holds many: fonts, icons and shaders for the editor, and the files of a game.
+Package {
+    name: "pack"
+}

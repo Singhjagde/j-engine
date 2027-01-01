@@ -1,0 +1,134 @@
+/// Picking a color.
+namespace gui
+
+/// What dragging and the color window remember between frames.
+struct Picker { rest: f64 = 0.0, id: u64 = 0, hue: f32 = 0.0, sat: f32 = 0.0, val: f32 = 0.0, code: str = "" }
+
+/// Hue, strength and brightness, each from 0 to 1.
+pub fn to_hsv(c: gfx.Color) -> (f32, f32, f32) {
+    let high = std.f32.max(c.r, std.f32.max(c.g, c.b))
+    let d = high - std.f32.min(c.r, std.f32.min(c.g, c.b))
+    let h = if d <= 0.0 { 0.0 } else if high == c.r { (c.g - c.b) / d } else if high == c.g { (c.b - c.r) / d + 2.0 } else { (c.r - c.g) / d + 4.0 }
+    (if h < 0.0 { h / 6.0 + 1.0 } else { h / 6.0 }, if high > 0.0 { d / high } else { 0.0 }, high)
+}
+
+pub fn from_hsv(h: f32, s: f32, v: f32) -> gfx.Color {
+    gfx.Color { r: hsv_part(5.0, h, s, v), g: hsv_part(3.0, h, s, v), b: hsv_part(1.0, h, s, v) }
+}
+priv fn hsv_part(n: f32, h: f32, s: f32, v: f32) -> f32 {
+    let x = (n + h * 6.0) % 6.0
+    v - v * s * std.f32.clamp(std.f32.min(x, 4.0 - x), 0.0, 1.0)
+}
+
+/// A color as people write it on the web, such as `6fb7fa` or `6fb7fa80`.
+pub fn color_text(c: gfx.Color) -> str {
+    let n = pack_color(c)
+    let out: Vec<u8> = []
+    for i in 0u32..if c.a < 1.0 { 4u32 } else { 3u32 } { out.push_hex(((n >> (i * 8)) & 255).to_u64(), 2, .Lower) }
+    out.to_str() ?? "000000"
+}
+
+priv fn part(n: u32) -> f32 { n.to_f32() / 255.0 }
+
+/// Reads `6fb7fa`, `#6fb7fa`, `6fb7fa80` or `fff`.
+pub fn color_from(s: str) -> Option<gfx.Color> {
+    let digits: Vec<u32> = []
+    let text = s.replace("#", "").trim().clone()
+    for i in 0..text.len() {
+        let b = std.text.ascii_lower(text.byte(i))
+        if std.text.is_ascii_digit(b) { digits.push((b - '0').to_u32()) } else if b >= 'a' && b <= 'f' { digits.push((b - 'a').to_u32() + 10) } else { return .None }
+    }
+    match digits.len() {
+        3 => .Some(gfx.Color { r: part(digits[0] * 17), g: part(digits[1] * 17), b: part(digits[2] * 17) })
+        6 => .Some(gfx.Color { r: part(digits[0] * 16 + digits[1]), g: part(digits[2] * 16 + digits[3]), b: part(digits[4] * 16 + digits[5]) })
+        8 => .Some(gfx.Color { r: part(digits[0] * 16 + digits[1]), g: part(digits[2] * 16 + digits[3]), b: part(digits[4] * 16 + digits[5]), a: part(digits[6] * 16 + digits[7]) })
+        _ => .None
+    }
+}
+
+/// A field that shows a color and opens a window for changing it. True when it changed.
+pub fn Ui.color(mut ui: Ui, name: str, mut value: gfx.Color, alpha: bool = false, w: Size = .Grow(1.0)) -> bool {
+    let id = ui.key(name)
+    let t = ui.theme
+    let m = ui.touch(id)
+    let window = mix_id(id, "window")
+    let r = ui.rect(id)
+    let height = std.f32.ceil(ui.text_size * 1.4) + 8.0
+    if m.pressed {
+        let (hue, sat, val) = to_hsv(value)
+        ui.picker = Picker { id, hue, sat, val, code: color_text(value) }
+        ui.show_popup(window, r.x, r.bottom() + 2.0)
+    }
+    ui.open(id, w: w, h: .Px(height), min_w: 40.0, solid: true, radius: corners(t.radius), border: if m.over { t.text_dim } else { t.line })
+    let place = Rect { x: 2.0, y: 2.0, w: std.f32.max(r.w - 4.0, 0.0), h: height - 4.0 }
+    if value.a < 1.0 { ui.draw_checker(place, t.radius) }
+    ui.draw_box(place, value, radius: t.radius)
+    ui.close()
+    if !ui.popup(window, dir: .Column, pad: edges(10.0), gap: 8.0, w: .Px(260.0)) { return false }
+    let old = value
+    let (hue, sat, val) = (ui.picker.hue, ui.picker.sat, ui.picker.val)
+
+    // The large field: strength from left to right, brightness from bottom to top.
+    let size = 240.0f32
+    let field = ui.key("field")
+    let f = ui.touch(field)
+    let (mx, my) = ui.mouse()
+    if f.held {
+        let at = ui.rect(field)
+        sat = std.f32.clamp((mx - at.x) / size, 0.0, 1.0)
+        val = 1.0 - std.f32.clamp((my - at.y) / 160.0, 0.0, 1.0)
+    }
+    ui.open(field, w: .Px(size), h: .Px(160.0), solid: true)
+    let all = Rect { w: size, h: 160.0 }
+    ui.draw_blend(all, WHITE, from_hsv(hue, 1.0, 1.0), false, 2.0)
+    ui.draw_blend(all, fade(BLACK, 0.0), BLACK, true, 2.0)
+    ui.draw_box(Rect { x: sat * size - 6.0, y: (1.0 - val) * 160.0 - 6.0, w: 12.0, h: 12.0 }, from_hsv(hue, sat, val), border: if val > 0.6 { BLACK } else { WHITE }, width: 2.0, radius: 6.0)
+    ui.close()
+
+    let strip = ui.key("hue")
+    let h = ui.touch(strip)
+    if h.held { hue = std.f32.clamp((mx - ui.rect(strip).x) / size, 0.0, 0.9999) }
+    ui.open(strip, w: .Px(size), h: .Px(16.0), solid: true)
+    for i in 0u32..6u32 {
+        let from = i.to_f32() / 6.0
+        ui.draw_blend(Rect { x: from * size, w: size / 6.0, h: 16.0 }, from_hsv(from, 1.0, 1.0), from_hsv(from + 1.0 / 6.0, 1.0, 1.0), false)
+    }
+    ui.draw_box(Rect { x: hue * size - 2.0, y: -1.0, w: 4.0, h: 18.0 }, WHITE, border: BLACK, radius: 1.0)
+    ui.close()
+    if f.held || h.held { value = gfx.Color { a: value.a, ..from_hsv(hue, sat, val) } }
+
+    if alpha {
+        let see = ui.key("alpha")
+        let a = ui.touch(see)
+        if a.held { value.a = std.f32.clamp((mx - ui.rect(see).x) / size, 0.0, 1.0) }
+        ui.open(see, w: .Px(size), h: .Px(16.0), solid: true)
+        ui.draw_checker(Rect { w: size, h: 16.0 })
+        ui.draw_blend(Rect { w: size, h: 16.0 }, fade(gfx.Color { a: 1.0, ..value }, 0.0), gfx.Color { a: 1.0, ..value }, false)
+        ui.draw_box(Rect { x: value.a * size - 2.0, y: -1.0, w: 4.0, h: 18.0 }, WHITE, border: BLACK, radius: 1.0)
+        ui.close()
+    }
+
+    ui.group(w: GROW, gap: 5.0, y: .Middle)
+    let (r8, g8, b8) = ((value.r * 255.0).to_f64(), (value.g * 255.0).to_f64(), (value.b * 255.0).to_f64())
+    let typed = false
+    if ui.number("r", mut r8, channel("R", t.axis_x)) { value.r = (r8 / 255.0).to_f32(); typed = true }
+    if ui.number("g", mut g8, channel("G", t.axis_y)) { value.g = (g8 / 255.0).to_f32(); typed = true }
+    if ui.number("b", mut b8, channel("B", t.axis_z)) { value.b = (b8 / 255.0).to_f32(); typed = true }
+    ui.close()
+    ui.group(w: GROW, gap: 6.0, y: .Middle)
+    ui.text("#", font: .Code, color: .Some(t.text_dim))
+    let code = ui.picker.code.clone()
+    let was = value
+    let e = ui.field("code", mut code, code: true, bad: color_from(code).is_none())
+    if e.changed { if color_from(code) is .Some(c) { value = if alpha { c } else { gfx.Color { a: 1.0, ..c } }; typed = true } }
+    ui.close()
+    ui.close()
+    if typed { let (x, y, z) = to_hsv(value); if y > 0.0 { hue = x }; sat = y; val = z }
+    ui.picker.hue = hue
+    ui.picker.sat = sat
+    ui.picker.val = val
+    ui.picker.code = if e.changed { code } else if was != old || value != old { color_text(value) } else { code }
+    value != old
+}
+
+priv fn channel(letter: str, color: gfx.Color) -> NumberLook { NumberLook { letter: letter.clone(), color, low: 0.0, high: 255.0, step: 1.0 } }

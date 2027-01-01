@@ -1,0 +1,66 @@
+/// One file that holds many. It starts with `JPAK1`, a zero byte and how many files follow; then for
+/// each its name's length, its name, where it starts and its size; then the files themselves.
+/// Numbers are 32 bits, smallest byte first.
+namespace pack
+
+priv const MAGIC: [u8; 6] = b"JPAK1\x00"
+
+pub struct File { name: str, bytes: Vec<u8> }
+
+priv struct Entry { name: str, at: u64, size: u64 }
+
+/// A pack that has been read. Files stay in the pack's bytes until someone asks for them.
+pub struct Pack { priv bytes: Vec<u8> = [], priv entries: Vec<Entry> = [] }
+
+/// Why some bytes are not a pack.
+@derive(Show) pub struct Damaged { why: str }
+
+/// Joins files into the bytes of a pack.
+pub fn write(files: Vec<File>) -> Vec<u8> {
+    let out: Vec<u8> = []
+    out.push_bytes(MAGIC)
+    out.push_u32_le(files.len().to_u32())
+    let at = out.len() + files.len() * 12
+    for f in files { at += f.name.len() }
+    for f in files {
+        out.push_u32_le(f.name.len().to_u32())
+        out.push_str(f.name)
+        out.push_u32_le(at.to_u32())
+        out.push_u32_le(f.bytes.len().to_u32())
+        at += f.bytes.len()
+    }
+    for f in files { out.push_bytes(f.bytes) }
+    out
+}
+
+pub fn read(move bytes: Vec<u8>) -> Pack fails { Damaged } {
+    if bytes.len() < 10 || bytes.view_of()[0..6].to_vec() != MAGIC.to_vec() { fail Damaged { why: "this is not a J Engine pack file" } }
+    let entries: Vec<Entry> = []
+    let at = 10u64
+    for _ in 0..word(bytes, 6)?.to_u64() {
+        let size = word(bytes, at)?.to_u64()
+        at += 4
+        if at + size > bytes.len() { fail Damaged { why: "the pack file ends too early" } }
+        let name = bytes.to_str_range(at, at + size) catch { _ => fail Damaged { why: "a name in the pack file is not text" } }
+        at += size
+        let entry = Entry { name, at: word(bytes, at)?.to_u64(), size: word(bytes, at + 4)?.to_u64() }
+        at += 8
+        if entry.at + entry.size > bytes.len() { fail Damaged { why: "the pack file ends too early" } }
+        entries.push(entry)
+    }
+    Pack { bytes: move bytes, entries }
+}
+
+priv fn word(bytes: [u8], at: u64) -> u32 fails { Damaged } {
+    if at + 4 > bytes.len() { fail Damaged { why: "the pack file ends too early" } }
+    std.bytes.load_u32_le(bytes, at)
+}
+
+/// The bytes of a file, or `None` when the pack does not have it.
+pub fn Pack.get(p: Pack, name: str) -> Option<[u8]> from { p } {
+    for e in p.entries { if e.name == name { return .Some(p.bytes.view_of()[e.at..e.at + e.size]) } }
+    .None
+}
+
+/// Every name that starts with `start`, in the pack's order.
+pub fn Pack.names(p: Pack, start: str) -> Vec<str> { [e.name.clone() for e in p.entries if e.name.starts_with(start)] }

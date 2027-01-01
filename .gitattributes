@@ -2,4 +2,7 @@
 *.cmd text eol=crlf
 *.png binary
 *.glb binary
+*.ico binary
+*.ttf binary
+*.spv binary
 **/vendor/** -diff linguist-vendored

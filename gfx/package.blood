@@ -1,0 +1,4 @@
+/// What the engine asks of a graphics card, as plain data. The browser and Vulkan carry it out.
+Package {
+    name: "gfx"
+}

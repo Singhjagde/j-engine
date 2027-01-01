@@ -1,0 +1,192 @@
+/// Menus, pop-ups and dialogs: things in front of the window.
+namespace gui
+
+/// An open menu or pop-up and where it hangs, in points. `owner` is the line of a menu that opened it.
+@derive(Copy, Eq) struct Popup { id: u64, x: f32, y: f32, owner: u64 = 0, seen: bool = false }
+
+/// One line of a menu. `act` is what choosing it returns.
+pub struct Item<A> {
+    text: str = ""
+    icon: str = ""
+    /// The icon's color; the text's when it is clear.
+    color: gfx.Color = gfx.Color { r: 0.0, g: 0.0, b: 0.0, a: 0.0 }
+    keys: Option<Shortcut> = .None
+    act: Option<A> = .None
+    /// A tick in front when it is on.
+    on: Option<bool> = .None
+    off: bool = false
+    /// Only a line between groups.
+    line: bool = false
+    more: Vec<Item<A>> = []
+    tip: str = ""
+}
+
+/// The lowest layer of pop-ups. Dialogs are below, tips above.
+const POPUP_LAYER: i32 = 5000
+
+/// Opens a pop-up with its top left corner at a place in the window, in points.
+pub fn Ui.show_popup(mut ui: Ui, id: u64, x: f32, y: f32, owner: u64 = 0) {
+    ui.popups.push(Popup { id, x, y, owner })
+    ui.again = true
+}
+
+pub fn Ui.popup_shows(ui: Ui, id: u64) -> bool { for p in ui.popups { if p.id == id { return true } }; false }
+
+/// Closes the pop-up and everything it opened.
+pub fn Ui.hide_popup(mut ui: Ui, id: u64) {
+    for i in 0..ui.popups.len() { if ui.popups[i].id == id { ui.popups.truncate(i); ui.again = true; return } }
+}
+pub fn Ui.hide_popups(mut ui: Ui) { if ui.popups.len() > 0 { ui.popups.clear(); ui.again = true } }
+
+/// Opens the pop-up's box when it shows; then fill it and call `close`.
+pub fn Ui.popup(mut ui: Ui, id: u64, style: Style) -> bool {
+    let at = ui.popups.find_index({ p => p.id == id }) ?? 1000
+    if at == 1000 { return false }
+    let p = ui.popups[at]
+    let t = ui.theme
+    let layer = POPUP_LAYER + at.to_i32() * 10
+    if at == 0 {
+        // A press anywhere else closes everything that is open, and does nothing more.
+        let shield = mix_id(id, "shield")
+        let s = ui.touch(shield)
+        ui.open(shield, w: .Part(1.0), h: .Part(1.0), solid: true, float: .Some(Float { layer, window: true }))
+        ui.close()
+        if s.pressed || s.right || s.middle { ui.hide_popup(id); return false }
+    } else if (ui.input.pressed[0] || ui.input.pressed[1] || ui.input.pressed[2]) && !ui.path.contains(id) && !ui.path.contains(p.owner) {
+        // One that hangs on another goes with a press in that one, which still does its work.
+        ui.hide_popup(id)
+        return false
+    }
+    ui.open(id, Style {
+        fill: t.popup, border: t.line, radius: corners(t.radius + 1.0), shadow: 14.0, solid: true
+        float: .Some(Float { dx: p.x, dy: p.y, layer: layer + 1, window: true }), ..style
+    })
+    true
+}
+
+/// Shows a menu when it is open. Returns what was chosen, once.
+pub fn Ui.menu<A>(mut ui: Ui, id: u64, move items: Vec<Item<A>>) -> Option<A> {
+    if !ui.popup(id, dir: .Column, pad: sides(4.0, 4.0), min_w: 160.0) { return .None }
+    let out: Option<A> = .None
+    let t = ui.theme
+    let ticks = false
+    let icons = false
+    for x in items { if x.on.is_some() { ticks = true }; if !x.icon.is_empty() { icons = true } }
+    let row = std.f32.ceil(ui.text_size * 1.4) + 6.0
+    let depth = ui.popups.find_index({ p => p.id == id }) ?? 0
+    ui.open(ui.key("items"), dir: .Column, w: GROW, max_h: ui.height - 16.0, scroll_y: true)
+    let i = 0u64
+    for x in move items {
+        i += 1
+        if x.line {
+            ui.group(w: GROW, pad: sides(6.0, 4.0))
+            ui.group(w: GROW, h: .Px(1.0), fill: t.line)
+            ui.close()
+            ui.close()
+            if x.text.is_empty() { continue }
+        }
+        let key = ui.key_at("item", i)
+        let sub = mix_id(key, "more")
+        let m = ui.touch(key)
+        let lit = (m.over || ui.popup_shows(sub)) && !x.off
+        ui.tip(key, x.tip)
+        // Moving onto a line opens its own menu and closes that of another.
+        if m.over && (ui.input.dx != 0.0 || ui.input.dy != 0.0 || m.clicked) && ui.rest != key { ui.rest = key; ui.rest_at = ui.input.time }
+        if m.over && ui.rest == key && !ui.popup_shows(sub) {
+            let beside = ui.popups.len() > depth + 1
+            // On its way to a menu at the side the mouse may cross other lines, so those wait a moment.
+            let wait = if beside && !m.clicked { ui.rest_at + 0.2 - ui.input.time } else { 0.0 }
+            if wait > 0.0 { ui.wake_in(wait) } else {
+                if beside { ui.popups.truncate(depth + 1); ui.again = true }
+                if x.more.len() > 0 && !x.off { let r = ui.rect(key); ui.show_popup(sub, r.right() + 2.0, r.y - 5.0, key) }
+            }
+        }
+        ui.open(key, w: GROW, h: .Px(row), pad: sides(8.0, 0.0), gap: 8.0, y: .Middle, solid: true, radius: corners(t.radius), fill: if lit { t.chosen } else { CLEAR })
+        let color = if x.off { t.text_off } else if lit { t.text_strong } else { t.text }
+        if ticks { if x.on ?? false { ui.icon("check", t.accent, 14.0) } else { ui.space(.Px(14.0), .Px(1.0)) } }
+        if icons { if x.icon.is_empty() { ui.space(.Px(16.0), .Px(1.0)) } else { ui.icon(x.icon, if x.off { t.text_off } else if x.color.a > 0.0 { x.color } else { color }) } }
+        ui.text(x.text, color: .Some(color))
+        ui.space(GROW, .Px(1.0))
+        ui.space(.Px(12.0), .Px(1.0))
+        if x.keys is .Some(k) { ui.text(k.text(), color: .Some(if x.off { t.text_off } else { t.text_dim }), size: ui.text_size * 0.92) }
+        if x.more.len() > 0 { ui.icon("right", color, 12.0) }
+        ui.close()
+        if x.more.len() > 0 { if ui.menu(sub, move x.more) is .Some(a) { out = .Some(a) } }
+        if m.clicked && !x.off && x.act.is_some() { out = x.act }
+    }
+    ui.close()
+    ui.close()
+    if out.is_some() { ui.hide_popups() }
+    out
+}
+
+/// The menus at the top of the window. For little room, `tight` puts them all behind one button.
+pub fn Ui.menu_bar<A>(mut ui: Ui, move menus: Vec<(str, Vec<Item<A>>)>, tight: bool) -> Option<A> {
+    if tight {
+        // One button holds all menus.
+        let all = ui.key("menus")
+        if ui.button("Menu", icon: "menu", flat: true, on: ui.popup_shows(all), tight: true) { let r = ui.rect(ui.button_id("Menu", "menu")); ui.show_popup(all, r.x, r.bottom() + 1.0) }
+        let items: Vec<Item<A>> = []
+        for m in move menus { let (name, more) = m; items.push(Item { text: name, more: move more }) }
+        return ui.menu(all, move items)
+    }
+    let out: Option<A> = .None
+    let t = ui.theme
+    let open_now = false
+    for m in menus { if ui.popup_shows(ui.key(m.0)) { open_now = true } }
+    for m in move menus {
+        let (name, items) = m
+        let id = ui.key(name)
+        let title = mix_id(id, "title")
+        let shows = ui.popup_shows(id)
+        let r = ui.rect(title)
+        let hit = ui.touch(title)
+        // While one menu is open, moving to another title opens that one.
+        if hit.pressed || open_now && !shows && ui.within(title) {
+            ui.hide_popups()
+            ui.show_popup(id, r.x, r.bottom() + 1.0)
+            open_now = true
+        }
+        ui.open(title, pad: sides(8.0, 4.0), solid: true, radius: corners(t.radius), fill: if shows { t.chosen } else if hit.over { t.hover } else { CLEAR })
+        ui.text(name, color: .Some(if shows || hit.over { t.text_strong } else { t.text }))
+        ui.close()
+        if ui.menu(id, move items) is .Some(a) { out = .Some(a) }
+    }
+    out
+}
+
+/// Opens a window in the middle, in front of everything else. Fill it, then call `end_dialog`.
+/// Returns true when it should go away: its cross or Escape was pressed.
+pub fn Ui.dialog(mut ui: Ui, name: str, title: str, w: f32, h: Size) -> bool {
+    let id = ui.key(name)
+    let t = ui.theme
+    let front = ui.dialogs.len() > 0 && ui.dialogs[ui.dialogs.len() - 1] == id
+    let layer = 100 + ui.new_dialogs.len().to_i32() * 100
+    ui.new_dialogs.push(id)
+    ui.open(mix_id(id, "shield"), w: .Part(1.0), h: .Part(1.0), solid: true, fill: fade(BLACK, 0.38), float: .Some(Float { layer, window: true }))
+    ui.close()
+    let (dx, dy) = ui.moved.get_cloned(id) ?? (0.0, 0.0)
+    let bar = mix_id(id, "bar")
+    let grip = ui.touch(bar)
+    if grip.held && (grip.dx != 0.0 || grip.dy != 0.0) { dx += grip.dx; dy += grip.dy; ui.moved.insert(id, (dx, dy)) }
+    let height = if h is .Px(p) { Size.Px(std.f32.min(p, ui.height - 24.0)) } else { h }
+    ui.open(id, Style {
+        dir: .Column, w: .Px(std.f32.min(w, ui.width - 24.0)), h: height, max_h: ui.height - 24.0, solid: true
+        fill: t.panel, border: t.line, radius: corners(t.radius + 3.0), shadow: 30.0
+        float: .Some(Float { on_x: 0.5, on_y: 0.5, at_x: 0.5, at_y: 0.5, dx, dy, layer: layer + 1, window: true })
+    })
+    let top = t.radius + 3.0
+    ui.open(bar, w: GROW, pad: Edges { l: 12.0, t: 6.0, r: 6.0, b: 6.0 }, y: .Middle, solid: true, fill: t.strip, radius: Corners { tl: top, tr: top })
+    ui.text(title, font: .Strong, color: .Some(t.text_strong), w: GROW)
+    let gone = ui.button("", icon: "close", flat: true, tip: "Close (Esc)")
+    ui.close()
+    ui.open(mix_id(id, "body"), dir: .Column, w: GROW, h: if h is .Fit { .Fit } else { GROW }, pad: edges(12.0), gap: 10.0)
+    if front && ui.popups.is_empty() && ui.input.take_key(ESCAPE).is_some() { gone = true }
+    ui.in_front = front
+    gone
+}
+pub fn Ui.end_dialog(mut ui: Ui) { ui.in_front = false; ui.close(); ui.close() }
+/// Whether a dialog is open.
+pub fn Ui.has_dialog(ui: Ui) -> bool { ui.dialogs.len() > 0 }
+/// Whether any dialog or pop-up is in front of the window.
+pub fn Ui.is_covered(ui: Ui) -> bool { ui.dialogs.len() > 0 || ui.popups.len() > 0 }

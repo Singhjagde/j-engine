@@ -14,3 +14,6 @@ games/*/bengine.sh
 # Local settings and secrets
 .claude/
 .env*
+
+# Local copies of build tools
+.tools/

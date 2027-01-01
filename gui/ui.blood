@@ -1,0 +1,713 @@
+/// The window as a tree of boxes that is described anew each frame: `begin`, then `open` and `close`
+/// around what goes inside, then `finish`. Sizes are in points; `scale` turns them into pixels.
+namespace gui
+
+pub struct Ui {
+    paint: Paint
+    theme: Theme
+    input: Input = Input {}
+    /// Pixels in a point.
+    scale: f32 = 1.0
+    /// Size of normal text and of code, in points.
+    text_size: f32 = 14.0
+    code_size: f32 = 13.0
+    /// Size of the window in points.
+    width: f32 = 0.0
+    height: f32 = 0.0
+    /// The pointer this frame asks for.
+    cursor: Cursor = .Arrow
+    /// Text that this frame puts on the clipboard.
+    copied: Option<str> = .None
+    /// Another frame is needed right away, because something moved.
+    again: bool = false
+    /// Seconds until the next frame is needed even if nothing happens.
+    wake: f64 = 1000.0
+    /// The text field that has the keyboard, or 0.
+    focus: u64 = 0
+    /// Seconds since the last frame; 0 while a frame is described again.
+    step: f64 = 0.0
+
+    nodes: Vec<Node> = []
+    open_nodes: Vec<Open> = []
+    words: str = ""
+    shapes: Vec<Shape> = []
+    lines: Vec<Line> = []
+    hits: Vec<Hit> = []
+    rects: Map<u64, Rect> = Map.new()
+    scrolls: Map<u64, Scroll> = Map.new()
+    folds: Map<u64, bool> = Map.new()
+    /// The box under the mouse and all boxes around it, innermost first.
+    path: Vec<u64> = []
+    active: u64 = 0
+    /// The tab that each row of tabs showed in front last.
+    front_tabs: Map<u64, u64> = Map.new()
+    /// The boxes around the place that was pressed last. Keys are meant for them.
+    keys_for: Vec<u64> = []
+    press_x: f32 = 0.0
+    press_y: f32 = 0.0
+    dragged: bool = false
+    /// The field being changed, and the one that was changed until this frame.
+    edit: Edit = Edit {}
+    left: Edit = Edit {}
+    /// Fields in the order that the Tab key visits them.
+    field_order: Vec<u64> = []
+    next_focus: u64 = 0
+    popups: Vec<Popup> = []
+    /// The line of a menu that the mouse came to last, and when.
+    rest: u64 = 0
+    rest_at: f64 = 0.0
+    /// Dialogs that were open in the last frame, and those of this one.
+    dialogs: Vec<u64> = []
+    new_dialogs: Vec<u64> = []
+    /// What is described now belongs to the dialog in front.
+    in_front: bool = false
+    /// How far each dialog has been moved from the middle.
+    moved: Map<u64, (f32, f32)> = Map.new()
+    /// Room below the rows that lists do not draw.
+    below: Vec<f32> = []
+    picker: Picker = Picker {}
+    tip_id: u64 = 0
+    tip_since: f64 = 0.0
+    tip_text: str = ""
+    /// Keeps the words of each frame, so that `find` works.
+    listen: bool = false
+    seen: Vec<Seen> = []
+    /// Boxes that have a name without showing it, such as a button with only an icon.
+    names: Vec<Name> = []
+    priv layout_sum: u64 = 0
+}
+
+/// Words on the screen, where they are, in pixels, and the box in `hits` that gets a click on them.
+struct Seen { text: str, rect: Rect, hit: u32 }
+struct Name { id: u64, text: str }
+@derive(Copy) struct Open { node: u32, scope: u64, count: u64 = 0 }
+/// Letters of one line of wrapped text.
+@derive(Copy) struct Line { from: u32, to: u32 }
+@derive(Copy) struct Hit { id: u64, rect: Rect, parent: u32, keys: bool }
+
+/// Things drawn at fixed places inside a box, in points from its top left corner.
+@derive(Copy)
+enum Shape {
+    Box { place: Rect, fill: gfx.Color, border: gfx.Color, width: f32, radius: Corners }
+    Line { x0: f32, y0: f32, x1: f32, y1: f32, width: f32, color: gfx.Color }
+    Text { from: u32, to: u32, x: f32, y: f32, at: f32, font: Font, size: f32, color: gfx.Color }
+    Icon { from: u32, to: u32, x: f32, y: f32, size: f32, color: gfx.Color }
+    Picture { place: Rect, texture: gfx.Texture, radius: Corners }
+    Blend { place: Rect, from: gfx.Color, to: gfx.Color, down: bool, radius: Corners }
+    Checker { place: Rect, radius: Corners }
+}
+
+pub fn Ui.new(p: pack.Pack, look: Look) -> Ui fails { MissingAsset } { Ui { paint: Paint.open(p)?, theme: Theme.make(look) } }
+
+/// Mixes a name into a number, so that boxes keep their identity from frame to frame.
+@overflow(wrap)
+fn mix_id(seed: u64, name: str) -> u64 {
+    let h = seed ^ 0xcbf2_9ce4_8422_2325
+    for i in 0..name.len() { h = (h ^ name.byte(i).to_u64()) * 0x0000_0100_0000_01b3 }
+    h = (h ^ (h >> 32)) * 0x9e37_79b9_7f4a_7c15
+    h = h ^ (h >> 29)
+    if h == 0 { 1 } else { h }
+}
+
+/// The identity of something with this name inside the box that is open now.
+pub fn Ui.key(ui: Ui, name: str) -> u64 { mix_id(ui.scope(), name) }
+/// The same for the `n`th of many.
+pub fn Ui.key_at(ui: Ui, name: str, n: u64) -> u64 { mix_id(mix_id(ui.scope(), name) ^ (n + 1), "") }
+fn Ui.scope(ui: Ui) -> u64 { let n = ui.open_nodes.len(); if n == 0 { 7 } else { ui.open_nodes[n - 1].scope } }
+
+/// Starts a frame. Returns how many events it used: when some are left, describe the window again
+/// with the rest, because each frame handles one press or release of a mouse button.
+pub fn Ui.begin(mut ui: Ui, events: [Event], time: f64, width: u32, height: u32, scale: f32) -> u64 {
+    ui.scale = scale
+    ui.width = width.to_f32() / scale
+    ui.height = height.to_f32() / scale
+    ui.cursor = .Arrow
+    ui.wake = 1000.0
+    ui.again = false
+    ui.copied = .None
+    ui.tip_text = ""
+    ui.nodes.clear()
+    ui.open_nodes.clear()
+    ui.words.clear()
+    ui.shapes.clear()
+    ui.lines.clear()
+    ui.names.clear()
+    ui.in_front = false
+    ui.step = std.f64.clamp(time - ui.input.time, 0.0, 0.1)
+    let used = ui.input.take(events, time)
+    ui.find_mouse()
+    ui.move_scrolls()
+    let i = ui.input.pressed
+    if i[0] || i[1] || i[2] {
+        ui.press_x = ui.input.x
+        ui.press_y = ui.input.y
+        ui.dragged = false
+        ui.tip_id = 0
+    }
+    if i[0] { ui.active = ui.hot() }
+    // What is chosen in a menu or a dialog does not change who gets the keys afterwards.
+    if (i[0] || i[1] || i[2]) && !ui.is_covered() { ui.keys_for = ui.path.clone() }
+    ui.move_focus()
+    // Escape closes the front menu or pop-up.
+    if ui.popups.len() > 0 && ui.input.take_key(ESCAPE).is_some() { ui.popups.truncate(ui.popups.len() - 1); ui.rest = 0 }
+    if ui.input.down[0] || ui.input.down[1] || ui.input.down[2] {
+        if std.f32.abs(ui.input.x - ui.press_x) > 4.0 * scale || std.f32.abs(ui.input.y - ui.press_y) > 4.0 * scale { ui.dragged = true }
+    }
+    ui.open_box(ui.scope(), Style { dir: .Stack }, .None)
+    used
+}
+
+fn Ui.hot(ui: Ui) -> u64 { if ui.path.is_empty() { 0 } else { ui.path[0] } }
+
+/// Gives the keyboard to the field that was pressed, or to the next one after Tab.
+priv fn Ui.move_focus(mut ui: Ui) {
+    ui.left = Edit {}
+    // A field that is gone gives the keyboard back.
+    let to = if ui.field_order.contains(ui.focus) { ui.focus } else { 0 }
+    if ui.next_focus != 0 { to = if ui.next_focus == NO_FIELD { 0 } else { ui.next_focus }; ui.next_focus = 0 }
+    if ui.input.pressed[0] || ui.input.pressed[1] {
+        to = 0
+        let hot = ui.hot()
+        for h in ui.hits { if h.id == hot && h.keys { to = hot } }
+    }
+    let n = ui.field_order.len()
+    if ui.focus != 0 && n > 0 && ui.field_order.contains(ui.focus) {
+        if ui.input.take_key(TAB) is .Some(mods) {
+            let at = ui.field_order.index_of(ui.focus) ?? 0
+            to = ui.field_order[(at + if mods.shift { n - 1 } else { 1 }) % n]
+        }
+    }
+    if to != ui.focus {
+        ui.left = std.mem.replace(mut ui.edit, Edit {})
+        ui.focus = to
+    }
+}
+
+/// Puts the keyboard into a field.
+pub fn Ui.focus_on(mut ui: Ui, id: u64) { ui.next_focus = id; ui.again = true }
+
+/// Takes the keyboard away from the field that has it.
+pub fn Ui.focus_off(mut ui: Ui) { ui.next_focus = NO_FIELD; ui.again = true }
+
+/// Whether keys are meant for this box: it was pressed last, nothing covers it, and nobody types.
+pub fn Ui.has_keys(ui: Ui, id: u64) -> bool { ui.focus == 0 && !ui.is_covered() && ui.keys_for.contains(id) }
+
+/// From now on keys are meant for this box, for example a view that the mouse has come to.
+pub fn Ui.take_keys(mut ui: Ui, id: u64) { if ui.focus == 0 && !ui.is_covered() && !ui.keys_for.contains(id) { ui.keys_for = [id] } }
+
+/// The box in front at a place, in pixels, among those of the last frame.
+priv fn Ui.front_at(ui: Ui, x: f32, y: f32) -> u32 {
+    let i = ui.hits.len()
+    while i > 0 { i -= 1; if ui.hits[i].rect.contains(x, y) { return i.to_u32() } }
+    NONE
+}
+
+/// Finds the boxes under the mouse.
+priv fn Ui.find_mouse(mut ui: Ui) {
+    ui.path.clear()
+    let at = ui.front_at(ui.input.x, ui.input.y)
+    while at != NONE {
+        let h = ui.hits[at.to_u64()]
+        ui.path.push(h.id)
+        at = h.parent
+    }
+}
+
+/// Whether a click in the middle of a place would miss the box that it belongs to, because
+/// something else is in front.
+priv fn Ui.is_behind(ui: Ui, place: Rect, own: u32) -> bool {
+    let (x, y) = place.middle()
+    let at = ui.front_at(x, y)
+    while at != own { if at == NONE { return true }; at = ui.hits[at.to_u64()].parent }
+    false
+}
+
+/// Lets the wheel move the innermost box under the mouse that can move that way.
+priv fn Ui.move_scrolls(mut ui: Ui) {
+    let step = 48.0 * ui.scale
+    let (x, y) = (ui.input.scroll_x, ui.input.scroll_y)
+    // Shift turns the wheel sideways.
+    if ui.input.mods.shift && x == 0.0 { x = y; y = 0.0 }
+    for id in ui.path {
+        if x == 0.0 && y == 0.0 { return }
+        let .Some(s) = ui.scrolls.get_cloned(id) else { continue }
+        let (nx, ny) = (std.f32.clamp(s.x - (if s.sideways && x == 0.0 { y } else { x }) * step, 0.0, s.most_x), std.f32.clamp(s.y - y * step, 0.0, s.most_y))
+        if nx != s.x || ny != s.y {
+            ui.scrolls.insert(id, Scroll { x: nx, y: ny, ..s })
+            ui.input.scroll_x = 0.0
+            ui.input.scroll_y = 0.0
+            return
+        }
+    }
+}
+
+/// What the mouse does with a box.
+@derive(Copy, Eq, Show)
+pub struct Touch {
+    /// The mouse is on the box or on something inside it.
+    over: bool = false
+    /// The left button went down on the box in this frame.
+    pressed: bool = false
+    /// The left button went down on the box and is still down.
+    held: bool = false
+    /// The left button went down and up on the box.
+    clicked: bool = false
+    double: bool = false
+    right: bool = false
+    middle: bool = false
+    /// Held, and the mouse moved enough to mean it.
+    dragged: bool = false
+    /// How far the mouse moved in this frame while the box is held, in points.
+    dx: f32 = 0.0
+    dy: f32 = 0.0
+}
+
+pub fn Ui.touch(ui: Ui, id: u64) -> Touch {
+    let i = ui.input
+    let hot = ui.hot() == id
+    let mine = ui.active == id
+    Touch {
+        over: ui.path.contains(id) && (ui.active == 0 || mine)
+        pressed: hot && i.pressed[0]
+        held: mine && i.down[0]
+        clicked: hot && mine && i.released[0]
+        double: hot && i.pressed[0] && i.clicks == 2
+        right: hot && i.pressed[1]
+        middle: hot && i.pressed[2]
+        dragged: mine && i.down[0] && ui.dragged
+        dx: if mine { i.dx / ui.scale } else { 0.0 }
+        dy: if mine { i.dy / ui.scale } else { 0.0 }
+    }
+}
+
+/// Where the mouse is, in points; far away when it is not in the window.
+pub fn Ui.mouse(ui: Ui) -> (f32, f32) { if ui.input.x < 0.0 { (-1000.0, -1000.0) } else { (ui.input.x / ui.scale, ui.input.y / ui.scale) } }
+
+/// Where a box was in the last frame, in points.
+pub fn Ui.rect(ui: Ui, id: u64) -> Rect {
+    let r = ui.rects.get_cloned(id) ?? Rect {}
+    Rect { x: r.x / ui.scale, y: r.y / ui.scale, w: r.w / ui.scale, h: r.h / ui.scale }
+}
+
+/// The middle, in pixels, of something that reads like this: a text on the screen, or else a field or
+/// button whose hint starts with it, or else a text that starts with it. `n` 1 is the one in front,
+/// 2 the next one behind it. What a click would not reach counts only with `covered`. For test
+/// scripts and for programs that use the editor by its words; set `listen` first.
+pub fn Ui.find(ui: Ui, text: str, n: u64 = 1, covered: bool = false) -> Option<(f32, f32)> {
+    let left = n
+    let i = ui.seen.len()
+    while i > 0 {
+        i -= 1
+        if ui.seen[i].text != text || !covered && ui.is_behind(ui.seen[i].rect, ui.seen[i].hit) { continue }
+        left -= 1
+        if left == 0 { return .Some(ui.seen[i].rect.middle()) }
+    }
+    let k = ui.names.len()
+    while k > 0 {
+        k -= 1
+        if !ui.names[k].text.starts_with(text) { continue }
+        for j in 0..ui.hits.len() {
+            let h = ui.hits[j]
+            if h.id != ui.names[k].id || !covered && ui.is_behind(h.rect, j.to_u32()) { continue }
+            left -= 1
+            if left == 0 { return .Some(h.rect.middle()) }
+        }
+    }
+    let m = ui.seen.len()
+    while m > 0 {
+        m -= 1
+        if ui.seen[m].text == text || !ui.seen[m].text.starts_with(text) || !covered && ui.is_behind(ui.seen[m].rect, ui.seen[m].hit) { continue }
+        left -= 1
+        if left == 0 { return .Some(ui.seen[m].rect.middle()) }
+    }
+    .None
+}
+
+/// Whether a frame was drawn since `listen` was set, so that `find` knows what is on the screen.
+pub fn Ui.has_looked(ui: Ui) -> bool { !ui.seen.is_empty() }
+
+/// Whether these words are anywhere on the screen.
+pub fn Ui.shows(ui: Ui, text: str) -> bool { ui.seen.any({ s => s.text.contains(text) }) || ui.names.any({ n => n.text.contains(text) }) }
+
+/// Tells `find` what a box is, when its words are drawn in another way or not at all.
+pub fn Ui.name(mut ui: Ui, id: u64, text: str) {
+    if !ui.listen || text.is_empty() { return }
+    let own = ""
+    own.push(text)
+    ui.names.push(Name { id, text: own })
+}
+
+/// Whether the mouse is inside the box's rectangle, even when something else is in front of it.
+pub fn Ui.within(ui: Ui, id: u64) -> bool { let (x, y) = ui.mouse(); ui.rect(id).contains(x, y) }
+
+/// Asks for another frame after this many seconds.
+pub fn Ui.wake_in(mut ui: Ui, seconds: f64) { ui.wake = std.f64.min(ui.wake, seconds) }
+
+/// Opens a box that the mouse and later frames can find by `id`. Close it with `close`.
+pub fn Ui.open(mut ui: Ui, id: u64, style: Style = Style {}) { ui.open_box(id, style, .Some(id)) }
+
+/// Opens a box that only arranges what is inside.
+pub fn Ui.group(mut ui: Ui, style: Style = Style {}) { let id = ui.scope(); ui.open_box(id, style, .None) }
+
+priv fn Ui.open_box(mut ui: Ui, scope: u64, style: Style, id: Option<u64>) {
+    let s = ui.scale
+    let px = Style {
+        w: style.w.scaled(s), h: style.h.scaled(s)
+        min_w: style.min_w * s, max_w: style.max_w * s, min_h: style.min_h * s, max_h: style.max_h * s
+        pad: Edges { l: std.f32.round(style.pad.l * s), t: std.f32.round(style.pad.t * s), r: std.f32.round(style.pad.r * s), b: std.f32.round(style.pad.b * s) }
+        gap: std.f32.round(style.gap * s), radius: style.radius.scaled(s), shadow: style.shadow * s
+        border_w: std.f32.max(std.f32.round(style.border_w * s), 1.0), ..style
+    }
+    if style.float is .Some(f) { px.float = .Some(Float { dx: f.dx * s, dy: f.dy * s, ..f }) }
+    let node = ui.add_node(Node { id: id ?? 0, style: px, parent: NONE, want: [px.w, px.h] })
+    ui.open_nodes.push(Open { node, scope })
+}
+
+priv fn Size.scaled(x: Size, s: f32) -> Size { if x is .Px(p) { .Px(std.f32.round(p * s)) } else { x } }
+fn Corners.scaled(c: Corners, s: f32) -> Corners { Corners { tl: c.tl * s, tr: c.tr * s, br: c.br * s, bl: c.bl * s } }
+
+/// Adds a node to the box that is open.
+fn Ui.add_node(mut ui: Ui, node: Node) -> u32 {
+    let i = ui.nodes.len().to_u32()
+    let depth = ui.open_nodes.len()
+    let n = node
+    n.end = i + 1
+    if depth > 0 {
+        let p = ui.open_nodes[depth - 1].node
+        n.parent = p
+        let last = ui.nodes[p.to_u64()].last
+        if last == NONE { ui.nodes[p.to_u64()].first = i } else { ui.nodes[last.to_u64()].next = i }
+        ui.nodes[p.to_u64()].last = i
+        if n.takes_room() { ui.nodes[p.to_u64()].kids += 1.0 }
+    }
+    ui.nodes.push(n)
+    i
+}
+
+pub fn Ui.close(mut ui: Ui) {
+    let .Ok(o) = (try ui.open_nodes.pop()) else { return }
+    ui.nodes[o.node.to_u64()].end = ui.nodes.len().to_u32()
+}
+
+/// Remembers words for this frame and returns where they are.
+fn Ui.keep(mut ui: Ui, s: str) -> (u32, u32) {
+    let from = ui.words.len().to_u32()
+    ui.words.push(s)
+    (from, ui.words.len().to_u32())
+}
+
+/// How a piece of text looks. Without a color it takes the theme's.
+@derive(Copy)
+pub struct TextLook { color: Option<gfx.Color> = .None, font: Font = .Normal, size: f32 = 0.0, w: Size = .Fit, align: Align = .Start, wrap: bool = false }
+
+/// Shows text on one line that ends in dots when there is no room, or on as many lines as it needs.
+pub fn Ui.text(mut ui: Ui, s: str, look: TextLook = TextLook {}) {
+    let (from, to) = ui.keep(s)
+    let size = (if look.size > 0.0 { look.size } else if look.font == .Code { ui.code_size } else { ui.text_size }) * ui.scale
+    let color = look.color ?? ui.theme.text
+    let node = Node {
+        id: 0, parent: NONE, style: Style {}, want: [look.w.scaled(ui.scale), .Fit]
+        content: .Text { from, to, font: look.font, size, color, wrap: look.wrap, align: look.align }
+    }
+    let _ = ui.add_node(node)
+}
+
+/// Shows an icon from `assets/icons`, 16 points large unless told otherwise.
+pub fn Ui.icon(mut ui: Ui, name: str, color: gfx.Color, size: f32 = 16.0) {
+    let (from, to) = ui.keep(name)
+    let px = std.f32.round(size * ui.scale)
+    let _ = ui.add_node(Node { id: 0, parent: NONE, style: Style {}, want: [.Px(px), .Px(px)], content: .Icon { from, to, size: px, color } })
+}
+
+/// Empty room.
+pub fn Ui.space(mut ui: Ui, w: Size, h: Size) { ui.group(w: w, h: h); ui.close() }
+pub fn Ui.fill(mut ui: Ui) { ui.space(GROW, .Px(0.0)) }
+
+priv fn Ui.shape(mut ui: Ui, s: Shape) {
+    let at = ui.shapes.len().to_u32()
+    ui.shapes.push(s)
+    let last = ui.nodes.len() - 1
+    if ui.nodes[last].content is .Shapes { from, to } && to == at && ui.nodes[last].parent == ui.open_nodes[ui.open_nodes.len() - 1].node {
+        ui.nodes[last].content = .Shapes { from, to: at + 1 }
+        return
+    }
+    let _ = ui.add_node(Node { id: 0, parent: NONE, style: Style {}, want: [.Fit, .Fit], content: .Shapes { from: at, to: at + 1 } })
+}
+
+// Drawing at fixed places inside the open box, in points from its top left corner.
+
+@derive(Copy) pub struct Edge { radius: f32 = 0.0, border: gfx.Color = CLEAR, width: f32 = 1.0 }
+pub fn Ui.draw_box(mut ui: Ui, place: Rect, fill: gfx.Color, edge: Edge = Edge {}) {
+    ui.shape(.Box { place, fill, border: edge.border, width: edge.width, radius: corners(edge.radius) })
+}
+pub fn Ui.draw_line(mut ui: Ui, x0: f32, y0: f32, x1: f32, y1: f32, width: f32, color: gfx.Color) { ui.shape(.Line { x0, y0, x1, y1, width, color }) }
+/// `y` is the middle of the text's height; `at` is 0 when it starts at `x`, 0.5 when its middle is there and 1 when it ends there.
+pub fn Ui.draw_text(mut ui: Ui, s: str, x: f32, y: f32, at: f32, size: f32, color: gfx.Color, font: Font = .Normal) {
+    let (from, to) = ui.keep(s)
+    ui.shape(.Text { from, to, x, y, at, font, size, color })
+}
+pub fn Ui.draw_icon(mut ui: Ui, name: str, x: f32, y: f32, size: f32, color: gfx.Color) { let (from, to) = ui.keep(name); ui.shape(.Icon { from, to, x, y, size, color }) }
+pub fn Ui.draw_picture(mut ui: Ui, place: Rect, texture: gfx.Texture, radius: f32 = 0.0) { ui.shape(.Picture { place, texture, radius: corners(radius) }) }
+pub fn Ui.draw_blend(mut ui: Ui, place: Rect, from: gfx.Color, to: gfx.Color, down: bool, radius: f32 = 0.0) { ui.shape(.Blend { place, from, to, down, radius: corners(radius) }) }
+pub fn Ui.draw_checker(mut ui: Ui, place: Rect, radius: f32 = 0.0) { ui.shape(.Checker { place, radius: corners(radius) }) }
+
+/// How wide text is on one line, in points.
+pub fn Ui.measure(mut ui: Ui, s: str, font: Font = .Normal, size: f32 = 0.0) -> f32 {
+    let points = if size > 0.0 { size } else if font == .Code { ui.code_size } else { ui.text_size }
+    ui.paint.atlas.width(font, points * ui.scale, s) / ui.scale
+}
+
+/// Ends the description of the window: works out where everything goes and collects what to draw.
+pub fn Ui.finish(mut ui: Ui, mut g: gfx.Gpu) {
+    ui.show_tip()
+    while ui.open_nodes.len() > 0 { ui.close() }
+    ui.measure_text(0)
+    count(mut ui.nodes, 0)
+    share_out(mut ui.nodes, 0, ui.width * ui.scale)
+    ui.measure_text(1)
+    count(mut ui.nodes, 1)
+    share_out(mut ui.nodes, 1, ui.height * ui.scale)
+    ui.note_scrolls()
+    place(mut ui.nodes, ui.scrolls, ui.width * ui.scale, ui.height * ui.scale)
+    ui.draw(mut g)
+    // Letters that were placed before the texture started over are gone.
+    if ui.paint.atlas.started_over { ui.paint.atlas.started_over = false; ui.again = true }
+    if ui.input.released[0] || !ui.input.down[0] { ui.active = 0 }
+}
+
+/// Sets how much room text needs: its width first, and its height once the width is known.
+priv fn Ui.measure_text(mut ui: Ui, axis: u64) {
+    for i in 0..ui.nodes.len() {
+        match ui.nodes[i].content {
+            .Text { from, to, font, size, wrap, .. } => {
+                if axis == 0 {
+                    let w = std.f32.ceil(ui.paint.atlas.width(font, size, ui.words[from.to_u64()..to.to_u64()]))
+                    ui.nodes[i].fit[0] = w
+                    ui.nodes[i].least[0] = std.f32.min(w, size * if wrap { 4.0 } else { 1.5 })
+                } else {
+                    let height = std.f32.round(size * 1.4)
+                    ui.nodes[i].lines_from = ui.lines.len().to_u32()
+                    if wrap { ui.wrap_text(from, to, font, size, ui.nodes[i].size[0]) } else { ui.lines.push(Line { from, to }) }
+                    ui.nodes[i].lines_to = ui.lines.len().to_u32()
+                    let n = (ui.nodes[i].lines_to - ui.nodes[i].lines_from).to_f32()
+                    ui.nodes[i].fit[1] = height * n
+                    ui.nodes[i].least[1] = height * n
+                }
+            }
+            _ => {}
+        }
+    }
+}
+
+/// Breaks text into lines at spaces, and inside words that are longer than a line.
+priv fn Ui.wrap_text(mut ui: Ui, from: u32, to: u32, font: Font, size: f32, room: f32) {
+    let start = from
+    let last_space = from
+    let w = 0.0f32
+    let at = from
+    while at < to {
+        let d = std.text.decode_char(ui.words, at.to_u64())
+        let c: u32 = d.c
+        let next = at + d.len.to_u32()
+        if c == '\n' {
+            ui.lines.push(Line { from: start, to: at })
+            start = next
+            last_space = next
+            w = 0.0
+            at = next
+            continue
+        }
+        w += ui.paint.atlas.advance(font, size, c)
+        if c == ' ' { last_space = next }
+        if w > room + 0.5 && c != ' ' && at > start {
+            // Go back to the last space, or cut the word.
+            let cut = if last_space > start { last_space } else { at }
+            ui.lines.push(Line { from: start, to: cut })
+            start = cut
+            last_space = cut
+            at = cut
+            w = 0.0
+            continue
+        }
+        at = next
+    }
+    ui.lines.push(Line { from: start, to })
+}
+
+/// Remembers how far each scrolling box can go, and keeps it in range.
+priv fn Ui.note_scrolls(mut ui: Ui) {
+    for n in ui.nodes {
+        if n.id == 0 || !(n.style.scroll_x || n.style.scroll_y) { continue }
+        let old = ui.scrolls.get_cloned(n.id) ?? Scroll {}
+        let most_x = if n.style.scroll_x { std.f32.max(n.inside[0] - n.size[0], 0.0) } else { 0.0 }
+        let most_y = if n.style.scroll_y { std.f32.max(n.inside[1] - n.size[1], 0.0) } else { 0.0 }
+        let new = Scroll { x: std.f32.min(old.x, most_x), y: std.f32.min(old.y, most_y), most_x, most_y, view_w: n.size[0], view_h: n.size[1], sideways: !n.style.scroll_y }
+        if new != old { ui.scrolls.insert(n.id, new); ui.again = true }
+    }
+}
+
+/// Moves a scrolling box so that the part from `y` to `y + h` shows, in points from its content's top.
+pub fn Ui.scroll_to(mut ui: Ui, id: u64, y: f32, h: f32) {
+    let .Some(s) = ui.scrolls.get_cloned(id) else { return }
+    let (top, bottom) = (y * ui.scale, (y + h) * ui.scale)
+    let to = if top < s.y { top } else if bottom > s.y + s.view_h { bottom - s.view_h } else { return }
+    ui.scrolls.insert(id, Scroll { y: std.f32.clamp(to, 0.0, s.most_y), ..s })
+}
+
+/// How far a scrolling box has gone and how much of it shows, in points.
+pub fn Ui.scroll(ui: Ui, id: u64) -> Scroll {
+    let s = ui.scrolls.get_cloned(id) ?? Scroll {}
+    let k = ui.scale
+    Scroll { x: s.x / k, y: s.y / k, most_x: s.most_x / k, most_y: s.most_y / k, view_w: s.view_w / k, view_h: s.view_h / k, sideways: s.sideways }
+}
+pub fn Ui.set_scroll(mut ui: Ui, id: u64, x: f32, y: f32) {
+    let s = ui.scrolls.get_cloned(id) ?? Scroll {}
+    ui.scrolls.insert(id, Scroll { x: std.f32.clamp(x * ui.scale, 0.0, s.most_x), y: std.f32.clamp(y * ui.scale, 0.0, s.most_y), ..s })
+}
+
+@derive(Copy) priv struct Layer { node: u32, layer: i32, hit: u32 }
+
+/// Goes through all boxes in the order they are drawn, layer by layer.
+priv fn Ui.draw(mut ui: Ui, mut g: gfx.Gpu) {
+    ui.paint.clear()
+    ui.hits.clear()
+    ui.rects.clear()
+    ui.field_order.clear()
+    ui.seen.clear()
+    ui.dialogs = std.mem.take(mut ui.new_dialogs)
+    let words = std.mem.take(mut ui.words)
+    let window = Rect { w: ui.width * ui.scale, h: ui.height * ui.scale }
+    let clips = Vec.filled(ui.nodes.len(), window)
+    let hits = Vec.filled(ui.nodes.len(), NONE)
+    let layers: Vec<Layer> = [Layer { node: 0, layer: 0, hit: NONE }]
+    let sum = 0u64
+    let done = 0u64
+    while done < layers.len() {
+        // The lowest layer that is left; among equals the one that came first.
+        let best = done
+        for k in done + 1..layers.len() { if layers[k].layer < layers[best].layer { best = k } }
+        let now = layers[best]
+        let k = best
+        while k > done { layers[k] = layers[k - 1]; k -= 1 }
+        layers[done] = now
+        done += 1
+        let i = now.node
+        let end = ui.nodes[i.to_u64()].end
+        while i < end {
+            let n = ui.nodes[i.to_u64()]
+            let at = i.to_u64()
+            let root = i == now.node
+            if n.style.float is .Some(f) && !root {
+                let above = if n.parent == NONE { NONE } else { hits[n.parent.to_u64()] }
+                layers.push(Layer { node: i, layer: f.layer + now.layer, hit: above })
+                i = n.end
+                continue
+            }
+            let clip = if root { window } else { clips[n.parent.to_u64()] }
+            let hit = if root { now.hit } else { hits[n.parent.to_u64()] }
+            let r = n.rect()
+            ui.paint.clip = clip
+            ui.draw_node(mut g, n, r, words)
+            sum = mix_place(sum, r)
+            if n.id != 0 { ui.rects.insert(n.id, r) }
+            let seen = r.shared(clip)
+            if ui.listen && seen.w > 0.0 && seen.h > 0.0 {
+                if n.content is .Text { from, to, .. } { ui.seen.push(Seen { text: words[from.to_u64()..to.to_u64()].clone(), rect: seen, hit }) }
+            }
+            if n.style.solid || n.style.scroll_x || n.style.scroll_y {
+                if seen.w > 0.0 && seen.h > 0.0 {
+                    ui.hits.push(Hit { id: n.id, rect: seen, parent: hit, keys: n.style.keys })
+                    hit = (ui.hits.len() - 1).to_u32()
+                    if n.style.keys { ui.field_order.push(n.id) }
+                }
+            }
+            hits[at] = hit
+            clips[at] = if n.style.clip || n.style.scroll_x || n.style.scroll_y { seen } else { clip }
+            i += 1
+        }
+    }
+    ui.words = words
+    // Boxes use their places from the frame before, so a frame that moved something needs another.
+    if sum != ui.layout_sum { ui.again = true }
+    ui.layout_sum = sum
+}
+
+@overflow(wrap)
+priv fn mix_place(sum: u64, r: Rect) -> u64 {
+    let a = (r.x.to_i32().to_u32().to_u64() << 32) ^ (r.y.to_i32().to_u32().to_u64() << 16) ^ (r.w.to_i32().to_u32().to_u64() << 8) ^ r.h.to_i32().to_u32().to_u64()
+    (sum ^ a) * 0x9e37_79b9_7f4a_7c15 + (sum >> 31)
+}
+
+priv fn Ui.draw_node(mut ui: Ui, mut g: gfx.Gpu, n: Node, r: Rect, words: str) {
+    let s = n.style
+    if s.shadow > 0.0 { ui.paint.shadow(Rect { y: r.y + s.shadow * 0.25, ..r }, ui.theme.shadow, s.radius, s.shadow) }
+    ui.paint.framed(r, s.fill, s.radius, s.border, s.border_w)
+    match n.content {
+        .None => {}
+        .Text { from, to, font, size, color, wrap, align } => {
+            let (up, down) = ui.paint.atlas.reach(font, size)
+            let height = std.f32.round(size * 1.4)
+            for l in n.lines_from..n.lines_to {
+                let line = ui.lines[l.to_u64()]
+                let part = words[line.from.to_u64()..line.to.to_u64()]
+                let y = r.y + height * (l - n.lines_from).to_f32() + (height + up - down) * 0.5
+                let w = ui.paint.atlas.width(font, size, part)
+                if !wrap && w > r.w + 1.0 {
+                    let dots = ui.paint.atlas.width(font, size, "…")
+                    let fits = ui.paint.atlas.fit(font, size, part, r.w - dots)
+                    let x = ui.paint.text(mut g, part[0..fits], r.x, y, font, size, color)
+                    let _ = ui.paint.text(mut g, "…", x, y, font, size, color)
+                } else {
+                    let x = r.x + std.f32.max(r.w - w, 0.0) * match align { .Start => 0.0, .Middle => 0.5, .End => 1.0 }
+                    let _ = ui.paint.text(mut g, part, x, y, font, size, color)
+                }
+            }
+        }
+        .Icon { from, to, size, color } => ui.paint.icon(mut g, words[from.to_u64()..to.to_u64()], r.x + (r.w - size) * 0.5, r.y + (r.h - size) * 0.5, size, color)
+        .Shapes { from, to } => { for k in from..to { ui.draw_shape(mut g, ui.shapes[k.to_u64()], r.x, r.y, words) } }
+    }
+}
+
+priv fn Ui.draw_shape(mut ui: Ui, mut g: gfx.Gpu, shape: Shape, x: f32, y: f32, words: str) {
+    let s = ui.scale
+    match shape {
+        .Box { place, fill, border, width, radius } => ui.paint.framed(pixels(place, x, y, s), fill, radius.scaled(s), border, if border.a > 0.0 { std.f32.max(std.f32.round(width * s), 1.0) } else { 0.0 })
+        .Line { x0, y0, x1, y1, width, color } => ui.paint.line(x + x0 * s, y + y0 * s, x + x1 * s, y + y1 * s, width * s, color)
+        .Text { from, to, x: tx, y: ty, at, font, size, color } => {
+            let part = words[from.to_u64()..to.to_u64()]
+            let (up, down) = ui.paint.atlas.reach(font, size * s)
+            let w = if at > 0.0 { ui.paint.atlas.width(font, size * s, part) } else { 0.0 }
+            let _ = ui.paint.text(mut g, part, x + tx * s - w * at, y + ty * s + (up - down) * 0.5, font, size * s, color)
+        }
+        .Icon { from, to, x: ix, y: iy, size, color } => ui.paint.icon(mut g, words[from.to_u64()..to.to_u64()], x + ix * s, y + iy * s, size * s, color)
+        .Picture { place, texture, radius } => ui.paint.picture(pixels(place, x, y, s), texture, radius.scaled(s))
+        .Blend { place, from, to, down, radius } => ui.paint.gradient(pixels(place, x, y, s), from, to, down, radius.scaled(s))
+        .Checker { place, radius } => ui.paint.checker(pixels(place, x, y, s), radius.scaled(s))
+    }
+}
+
+priv fn pixels(r: Rect, x: f32, y: f32, s: f32) -> Rect {
+    let left = std.f32.round(x + r.x * s)
+    let top = std.f32.round(y + r.y * s)
+    Rect { x: left, y: top, w: std.f32.round(x + r.right() * s) - left, h: std.f32.round(y + r.bottom() * s) - top }
+}
+
+/// Explains the box when the mouse rests on it.
+pub fn Ui.tip(mut ui: Ui, id: u64, text: str) {
+    ui.name(id, text)
+    if text.is_empty() || !ui.touch(id).over || ui.input.down[0] { return }
+    if ui.tip_id != id { ui.tip_id = id; ui.tip_since = ui.input.time }
+    let left = ui.tip_since + 0.45 - ui.input.time
+    if left > 0.0 { ui.wake_in(left) } else { ui.tip_text.clear(); ui.tip_text.push(text) }
+}
+
+priv fn Ui.show_tip(mut ui: Ui) {
+    if ui.tip_id != 0 && !ui.path.contains(ui.tip_id) { ui.tip_id = 0 }
+    if ui.tip_text.is_empty() { return }
+    let (x, y) = ui.mouse()
+    let t = ui.theme
+    let text = std.mem.take(mut ui.tip_text)
+    ui.group(max_w: 420.0, pad: sides(8.0, 5.0), fill: t.popup, border: t.line, radius: corners(t.radius), shadow: 10.0, float: .Some(Float { dx: x + 12.0, dy: y + 20.0, layer: 9000, window: true }))
+    ui.text(text, wrap: true)
+    ui.close()
+}

@@ -1,0 +1,207 @@
+/// Collects boxes, text, icons, pictures and lines, and sends them to the card in a few draw calls.
+/// All places and sizes here are in pixels.
+namespace gui
+
+@derive(Copy, Eq, Show) pub struct Rect { x: f32 = 0.0, y: f32 = 0.0, w: f32 = 0.0, h: f32 = 0.0 }
+
+pub fn Rect.right(r: Rect) -> f32 { r.x + r.w }
+pub fn Rect.bottom(r: Rect) -> f32 { r.y + r.h }
+pub fn Rect.middle(r: Rect) -> (f32, f32) { (r.x + r.w * 0.5, r.y + r.h * 0.5) }
+pub fn Rect.contains(r: Rect, x: f32, y: f32) -> bool { x >= r.x && y >= r.y && x < r.x + r.w && y < r.y + r.h }
+
+/// The part that two rectangles share; empty when they do not touch.
+pub fn Rect.shared(a: Rect, b: Rect) -> Rect {
+    let x = std.f32.max(a.x, b.x)
+    let y = std.f32.max(a.y, b.y)
+    Rect { x, y, w: std.f32.max(std.f32.min(a.right(), b.right()) - x, 0.0), h: std.f32.max(std.f32.min(a.bottom(), b.bottom()) - y, 0.0) }
+}
+
+/// The rectangle made smaller by `by` on every side.
+pub fn Rect.inside(r: Rect, by: f32) -> Rect { Rect { x: r.x + by, y: r.y + by, w: std.f32.max(r.w - by * 2.0, 0.0), h: std.f32.max(r.h - by * 2.0, 0.0) } }
+
+/// Corner radii: top left, top right, bottom right, bottom left.
+@derive(Copy, Eq, Show) pub struct Corners { tl: f32 = 0.0, tr: f32 = 0.0, br: f32 = 0.0, bl: f32 = 0.0 }
+pub fn corners(all: f32) -> Corners { Corners { tl: all, tr: all, br: all, bl: all } }
+
+@derive(Copy, Eq) priv enum Kind { Box, Picture, Line, Across, Down, Checker }
+priv fn Kind.code(k: Kind) -> f32 { match k { .Box => 0.0, .Picture => 1.0, .Line => 2.0, .Across => 3.0, .Down => 4.0, .Checker => 5.0 } }
+
+/// Bytes of one quad: five groups of four numbers and two colors, as `ui.wgsl` reads them.
+priv const STRIDE: u32 = 88
+
+/// Quads that use the same picture, drawn together. Picture 0 is the letters and icons.
+@derive(Copy, Eq, Show) pub struct Batch { picture: u32, first: u32, count: u32 }
+
+@derive(Copy) priv struct PictureGroup { picture: u32, group: gfx.Group }
+
+pub struct Paint {
+    atlas: Atlas
+    batches: Vec<Batch> = []
+    /// Nothing is drawn outside this.
+    clip: Rect = Rect { w: 100000.0, h: 100000.0 }
+    priv quads: Vec<u8> = []
+    priv count: u32 = 0
+    priv kit: Option<Kit> = .None
+    priv groups: Vec<PictureGroup> = []
+}
+
+/// What the card keeps for drawing quads.
+@derive(Copy) priv struct Kit { pipeline: gfx.Pipeline, screen: gfx.Buffer, screen_group: gfx.Group, pictures: gfx.Layout, sampler: gfx.Sampler, buffer: gfx.Buffer, room: u32 }
+
+pub fn Paint.open(p: pack.Pack) -> Paint fails { MissingAsset } { Paint { atlas: Atlas.open(p)? } }
+
+pub fn Paint.clear(mut p: Paint) {
+    p.quads.clear()
+    p.batches.clear()
+    p.count = 0
+    p.atlas.started_over = false
+}
+
+priv fn put(mut out: Vec<u8>, a: f32, b: f32, c: f32, d: f32) {
+    out.push_u32_le(a.to_bits())
+    out.push_u32_le(b.to_bits())
+    out.push_u32_le(c.to_bits())
+    out.push_u32_le(d.to_bits())
+}
+
+priv fn byte(x: f32) -> u32 { std.f32.round(std.f32.clamp(x, 0.0, 1.0) * 255.0).to_u32() }
+/// A color as four bytes: red, green, blue, opacity.
+pub fn pack_color(c: gfx.Color) -> u32 { byte(c.r) | byte(c.g) << 8 | byte(c.b) << 16 | byte(c.a) << 24 }
+
+priv fn Paint.quad(mut p: Paint, picture: u32, place: Rect, source: Rect, fill: gfx.Color, border: gfx.Color, radius: Corners, width: f32, soft: f32, kind: Kind) {
+    let c = p.clip
+    if kind != .Line && (place.x - soft > c.right() || place.y - soft > c.bottom() || place.right() + soft < c.x || place.bottom() + soft < c.y) { return }
+    put(mut p.quads, place.x, place.y, place.w, place.h)
+    put(mut p.quads, source.x, source.y, source.w, source.h)
+    put(mut p.quads, c.x, c.y, c.right(), c.bottom())
+    p.quads.push_u32_le(pack_color(fill))
+    p.quads.push_u32_le(pack_color(border))
+    put(mut p.quads, radius.tl, radius.tr, radius.br, radius.bl)
+    put(mut p.quads, width, soft, kind.code(), 0.0)
+    let last = p.batches.len()
+    if last > 0 && p.batches[last - 1].picture == picture { p.batches[last - 1].count += 1 } else { p.batches.push(Batch { picture, first: p.count, count: 1 }) }
+    p.count += 1
+}
+
+/// Which picture shapes without one may join, so that they do not split the draw calls.
+priv fn Paint.current(p: Paint) -> u32 { if p.batches.len() > 0 { p.batches[p.batches.len() - 1].picture } else { 0 } }
+
+pub fn Paint.box(mut p: Paint, r: Rect, fill: gfx.Color, radius: Corners) {
+    if fill.a > 0.0 && r.w > 0.0 && r.h > 0.0 { let i = p.current(); p.quad(i, r, Rect {}, fill, CLEAR, radius, 0.0, 0.0, .Box) }
+}
+
+/// A box with a border that lies inside its edge.
+pub fn Paint.framed(mut p: Paint, r: Rect, fill: gfx.Color, radius: Corners, border: gfx.Color, width: f32) {
+    if width <= 0.0 || border.a == 0.0 { p.box(r, fill, radius); return }
+    // A clear fill takes the border's color, so that no dark edge shows between them.
+    let inside = if fill.a == 0.0 { fade(border, 0.0) } else { fill }
+    if r.w > 0.0 && r.h > 0.0 { let i = p.current(); p.quad(i, r, Rect {}, inside, border, radius, width, 0.0, .Box) }
+}
+
+/// A soft shadow around a box.
+pub fn Paint.shadow(mut p: Paint, r: Rect, color: gfx.Color, radius: Corners, soft: f32) { let i = p.current(); p.quad(i, r, Rect {}, color, CLEAR, radius, 0.0, soft, .Box) }
+
+pub fn Paint.line(mut p: Paint, x0: f32, y0: f32, x1: f32, y1: f32, width: f32, color: gfx.Color) { let i = p.current(); p.quad(i, Rect { x: x0, y: y0, w: x1, h: y1 }, Rect {}, color, CLEAR, Corners {}, width, 0.0, .Line) }
+
+/// Blends from one color to another, from left to right or from top to bottom.
+pub fn Paint.gradient(mut p: Paint, r: Rect, from: gfx.Color, to: gfx.Color, down: bool, radius: Corners) { let i = p.current(); p.quad(i, r, Rect {}, from, to, radius, 0.0, 0.0, if down { .Down } else { .Across }) }
+
+/// The gray squares behind see-through colors.
+pub fn Paint.checker(mut p: Paint, r: Rect, radius: Corners) { let i = p.current(); p.quad(i, r, Rect {}, hex(0x9a9a9a), hex(0x666666), radius, 0.0, 0.0, .Checker) }
+
+/// A texture, stretched over the rectangle.
+pub fn Paint.picture(mut p: Paint, r: Rect, texture: gfx.Texture, radius: Corners) { p.quad(texture.id, r, Rect { w: 1.0, h: 1.0 }, WHITE, CLEAR, radius, 0.0, 0.0, .Picture) }
+
+priv fn Paint.spot(mut p: Paint, s: Spot, x: f32, y: f32, color: gfx.Color) {
+    if s.w == 0 { return }
+    let side = SIDE.to_f32()
+    let (w, h) = (s.w.to_f32(), s.h.to_f32())
+    p.quad(0, Rect { x: x + s.left.to_f32(), y: y + s.top.to_f32(), w, h }, Rect { x: s.x.to_f32() / side, y: s.y.to_f32() / side, w: w / side, h: h / side }, color, CLEAR, Corners {}, 0.0, 0.0, .Picture)
+}
+
+/// Draws one line of text whose letters stand on `baseline`. Returns where the pen stops.
+pub fn Paint.text(mut p: Paint, mut g: gfx.Gpu, s: str, x: f32, baseline: f32, font: Font, size: f32, color: gfx.Color) -> f32 {
+    let pen = x
+    let line = std.f32.round(baseline)
+    for c in s.chars() {
+        let u: u32 = c
+        let whole = std.f32.floor(pen)
+        let part = std.f32.min(std.f32.floor((pen - whole) * STEPS), STEPS - 1.0)
+        // Letters outside the clip only move the pen.
+        if u != ' ' && pen < p.clip.right() && pen > p.clip.x - size * 2.0 {
+            let spot = p.atlas.glyph(mut g, font, size, u, part.to_u32())
+            p.spot(spot, whole, line, color)
+        }
+        pen += p.atlas.advance(font, size, u)
+    }
+    pen
+}
+
+/// Draws an icon in the given color. Icons with their own colors want white.
+pub fn Paint.icon(mut p: Paint, mut g: gfx.Gpu, name: str, x: f32, y: f32, size: f32, color: gfx.Color) {
+    let spot = p.atlas.icon(mut g, name, std.f32.round(size).to_u32())
+    p.spot(spot, std.f32.round(x), std.f32.round(y), color)
+}
+
+/// Forgets a texture that is about to be freed.
+pub fn Paint.forget(mut p: Paint, mut g: gfx.Gpu, texture: gfx.Texture) {
+    for x in p.groups { if x.picture == texture.id { g.free_group(x.group) } }
+    p.groups.retain { x => x.picture != texture.id }
+}
+
+priv fn make_kit(mut g: gfx.Gpu, shader: [u8]) -> Kit {
+    let screen_layout = g.layout([gfx.Slot { kind: .Uniform, vertex: true }])
+    let pictures = g.layout([gfx.Slot { kind: .Texture }, gfx.Slot { kind: .Sampler }])
+    let screen = g.buffer(.Uniform, 16)
+    let four = gfx.FieldKind.F32x4
+    let color = gfx.FieldKind.Color
+    let fields: Vec<gfx.Field> = [
+        gfx.Field { kind: four, at: 0 }, gfx.Field { kind: four, at: 16 }, gfx.Field { kind: four, at: 32 },
+        gfx.Field { kind: color, at: 48 }, gfx.Field { kind: color, at: 52 }, gfx.Field { kind: four, at: 56 }, gfx.Field { kind: four, at: 72 },
+    ]
+    let pipeline = g.pipeline(gfx.PipelineInfo {
+        shader: g.shader(shader), layouts: [screen_layout, pictures], topology: .TriangleStrip, color: g.screen, blend: .Over
+        buffers: [gfx.VertexBuffer { stride: STRIDE, per_instance: true, fields }]
+    })
+    Kit {
+        pipeline, screen, pictures, sampler: g.sampler(gfx.SamplerInfo {}), buffer: gfx.Buffer {}, room: 0
+        screen_group: g.group(screen_layout, [.Buffer { buffer: screen, at: 0, size: 16 }])
+    }
+}
+
+/// Draws everything collected since `clear` over a screen of `width` by `height` pixels.
+/// `shader` is `ui.wgsl`, or its SPIR-V for Vulkan. `into` may be a texture of the screen's format instead.
+pub fn Paint.show(mut p: Paint, mut g: gfx.Gpu, shader: [u8], width: u32, height: u32, background: gfx.Color, into: gfx.Texture = gfx.Texture {}) {
+    if p.kit.is_none() { p.kit = .Some(make_kit(mut g, shader)) }
+    let .Some(kit) = p.kit else { return }
+    if p.atlas.texture.id == 0 { let _ = p.atlas.keep(mut g, Drawn {}) }
+    if p.count > kit.room {
+        g.free_buffer(kit.buffer)
+        kit.room = p.count + p.count / 2 + 256
+        kit.buffer = g.buffer(.Vertex, kit.room * STRIDE)
+        p.kit = .Some(kit)
+    }
+    let from = g.start()
+    put(mut g.bytes, width.to_f32(), height.to_f32(), 0.0, 0.0)
+    g.write_since(kit.screen, 0, from)
+    if p.count > 0 { g.write(kit.buffer, 0, p.quads) }
+    g.begin(gfx.Pass { color: .Some(gfx.Target { texture: into, clear: .Some(background) }) })
+    if p.count > 0 {
+        g.use_pipeline(kit.pipeline)
+        g.use_group(0, kit.screen_group)
+        g.use_vertices(0, kit.buffer, 0)
+        for b in p.batches {
+            g.use_group(1, p.group_for(mut g, kit, b.picture))
+            g.draw(4, b.count, 0, b.first)
+        }
+    }
+    g.end()
+}
+
+priv fn Paint.group_for(mut p: Paint, mut g: gfx.Gpu, kit: Kit, picture: u32) -> gfx.Group {
+    for x in p.groups { if x.picture == picture { return x.group } }
+    let texture = if picture == 0 { p.atlas.texture } else { gfx.Texture { id: picture } }
+    let group = g.group(kit.pictures, [.Texture(texture), .Sampler(kit.sampler)])
+    p.groups.push(PictureGroup { picture, group })
+    group
+}

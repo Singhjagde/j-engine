@@ -1,0 +1,148 @@
+/// The commands as numbers, for the browser. Each command is its code, how many numbers follow, and
+/// those numbers. `host/page/gpu.js` reads them; change both together.
+namespace gfx
+
+priv fn flag(b: bool) -> u32 { if b { 1 } else { 0 } }
+
+pub fn Format.code(f: Format) -> u32 {
+    match f {
+        .None => 0, .Rgba8 => 1, .Bgra8 => 2, .Rgba8Srgb => 3, .R8 => 4, .Rgba16Float => 5
+        .Rg16Float => 6, .R16Float => 7, .R32Float => 8, .Depth32 => 9
+    }
+}
+
+pub fn Format.from_code(code: u32) -> Format {
+    match code {
+        1 => .Rgba8, 2 => .Bgra8, 3 => .Rgba8Srgb, 4 => .R8, 5 => .Rgba16Float
+        6 => .Rg16Float, 7 => .R16Float, 8 => .R32Float, 9 => .Depth32, _ => .None
+    }
+}
+
+priv fn BufferKind.code(k: BufferKind) -> u32 { match k { .Vertex => 0, .Index => 1, .Uniform => 2, .Storage => 3 } }
+
+priv fn SlotKind.code(k: SlotKind) -> u32 {
+    match k {
+        .Uniform => 0, .UniformOffset => 1, .Storage => 2, .Texture => 3, .TextureArray => 4
+        .Cube => 5, .Depth => 6, .DepthArray => 7, .Sampler => 8, .CompareSampler => 9
+    }
+}
+
+priv fn FieldKind.code(k: FieldKind) -> u32 {
+    match k { .F32 => 0, .F32x2 => 1, .F32x3 => 2, .F32x4 => 3, .Color => 4, .U32 => 5, .U16x4 => 6 }
+}
+
+priv fn Topology.code(t: Topology) -> u32 { match t { .Triangles => 0, .TriangleStrip => 1, .Lines => 2 } }
+priv fn Cull.code(c: Cull) -> u32 { match c { .None => 0, .Back => 1, .Front => 2 } }
+priv fn Blend.code(b: Blend) -> u32 { match b { .Opaque => 0, .Over => 1, .Add => 2 } }
+priv fn Compare.code(c: Compare) -> u32 {
+    match c { .Always => 0, .Less => 1, .LessEqual => 2, .Equal => 3, .GreaterEqual => 4, .Greater => 5 }
+}
+
+/// Adds the numbers of every command in the frame to `out`.
+pub fn Gpu.encode(g: Gpu, mut out: Vec<u32>) {
+    for c in g.commands {
+        let head = out.len()
+        out.push(0)
+        out.push(0)
+        let code: u32 = put(c, mut out)
+        out[head] = code
+        out[head + 1] = (out.len() - head - 2).to_u32()
+    }
+}
+
+priv fn put(c: Command, mut out: Vec<u32>) -> u32 {
+    match c {
+        .MakeBuffer { buffer, kind, size } => { out.push(buffer.id); out.push(kind.code()); out.push(size); 1 }
+        .MakeTexture { texture, info } => {
+            for n in [texture.id, info.width, info.height, info.layers, info.mips, info.samples, info.format.code(), flag(info.target), flag(info.cube)] { out.push(n) }
+            2
+        }
+        .MakeSampler { sampler, info } => {
+            for n in [sampler.id, flag(info.smooth), flag(info.repeat), flag(info.mips), flag(info.compare), info.anisotropy] { out.push(n) }
+            3
+        }
+        .MakeShader { shader, from, size } => { out.push(shader.id); out.push(from); out.push(size); 4 }
+        .MakeLayout { layout, slots } => {
+            out.push(layout.id)
+            for s in slots { out.push(s.kind.code()); out.push(flag(s.vertex) + 2 * flag(s.fragment)) }
+            5
+        }
+        .MakeGroup { group, layout, binds } => {
+            out.push(group.id)
+            out.push(layout.id)
+            for b in binds {
+                match b {
+                    .Buffer { buffer, at, size } => { out.push(0); out.push(buffer.id); out.push(at); out.push(size) }
+                    .Texture(t) => { out.push(1); out.push(t.id); out.push(0); out.push(0) }
+                    .Sampler(s) => { out.push(2); out.push(s.id); out.push(0); out.push(0) }
+                }
+            }
+            6
+        }
+        .MakePipeline { pipeline, info } => { out.push(pipeline.id); put_pipeline(info.view(), mut out); 7 }
+        .Write { buffer, at, from, size } => { out.push(buffer.id); out.push(at); out.push(from); out.push(size); 8 }
+        .Paint { texture, mip, layer, x, y, width, height, from, size } => {
+            for n in [texture.id, mip, layer, x, y, width, height, from, size] { out.push(n) }
+            9
+        }
+        .Begin(pass) => { put_pass(pass, mut out); 10 }
+        .End => 11
+        .UsePipeline(p) => { out.push(p.id); 12 }
+        .UseGroup { index, group, offset } => {
+            out.push(index)
+            out.push(group.id)
+            if offset is .Some(at) { out.push(at) }
+            13
+        }
+        .UseVertices { slot, buffer, at } => { out.push(slot); out.push(buffer.id); out.push(at); 14 }
+        .UseIndices { buffer, at } => { out.push(buffer.id); out.push(at); 15 }
+        .Viewport { x, y, width, height } => { for n in [x, y, width, height] { out.push(n.to_bits()) }; 16 }
+        .Clip { x, y, width, height } => { for n in [x, y, width, height] { out.push(n) }; 17 }
+        .Draw { vertices, instances, first_vertex, first_instance } => {
+            for n in [vertices, instances, first_vertex, first_instance] { out.push(n) }
+            18
+        }
+        .DrawIndexed { indices, instances, first_index, base_vertex, first_instance } => {
+            for n in [indices, instances, first_index, base_vertex.to_u32(), first_instance] { out.push(n) }
+            19
+        }
+        .Free { id } => { out.push(id); 20 }
+    }
+}
+
+priv fn put_text(s: str, mut out: Vec<u32>) {
+    out.push(s.len().to_u32())
+    for i in 0..s.len() { out.push(s.byte(i).to_u32()) }
+}
+
+priv fn put_pipeline(p: PipelineInfo, mut out: Vec<u32>) {
+    out.push(p.shader.id)
+    put_text(p.vertex, mut out)
+    put_text(p.fragment, mut out)
+    out.push(p.layouts.len().to_u32())
+    for l in p.layouts { out.push(l.id) }
+    out.push(p.buffers.len().to_u32())
+    for b in p.buffers {
+        out.push(b.stride)
+        out.push(flag(b.per_instance))
+        out.push(b.fields.len().to_u32())
+        for f in b.fields { out.push(f.kind.code()); out.push(f.at) }
+    }
+    for n in [
+        p.topology.code(), p.cull.code(), p.color.code(), p.blend.code(), p.depth.code(), flag(p.depth_write),
+        p.depth_test.code(), p.depth_bias.to_u32(), p.depth_bias_slope.to_bits(), p.samples,
+    ] { out.push(n) }
+}
+
+priv fn put_pass(p: Pass, mut out: Vec<u32>) {
+    if p.color is .Some(t) {
+        let c = t.clear ?? Color {}
+        for n in [
+            1u32, t.texture.id, t.mip, t.layer, flag(t.clear.is_some()),
+            c.r.to_bits(), c.g.to_bits(), c.b.to_bits(), c.a.to_bits(), flag(t.resolve.is_some()), (t.resolve ?? Texture {}).id,
+        ] { out.push(n) }
+    } else { out.push(0) }
+    if p.depth is .Some(d) {
+        for n in [1u32, d.texture.id, d.layer, flag(d.clear.is_some()), (d.clear ?? 0.0).to_bits()] { out.push(n) }
+    } else { out.push(0) }
+}
