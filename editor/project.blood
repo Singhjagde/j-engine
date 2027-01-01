@@ -3,7 +3,7 @@ namespace editor
 
 /// A folder with this file in it is a project.
 pub const PROJECT_FILE: str = "jengine.json"
-pub const VERSION: str = "0.4.0"
+pub const VERSION: str = "0.5.0"
 
 /// One line in the list of projects.
 pub struct ProjectEntry {
