@@ -1,8 +1,7 @@
-/// Colors and sizes. Everything comes from a base color, an accent color and a contrast, so a
-/// new theme needs only those three.
+/// The colors of windows: one dark set and one light set.
 namespace gui
 
-/// A color from its web number, such as `hex(0x363d4a)`.
+/// A color from its web number, such as `hex(0x383838)`.
 pub fn hex(n: u32) -> gfx.Color {
     gfx.Color { r: ((n >> 16) & 255).to_f32() / 255.0, g: ((n >> 8) & 255).to_f32() / 255.0, b: (n & 255).to_f32() / 255.0 }
 }
@@ -22,102 +21,112 @@ pub const CLEAR: gfx.Color = gfx.Color { r: 0.0, g: 0.0, b: 0.0, a: 0.0 }
 pub const WHITE: gfx.Color = gfx.Color { r: 1.0, g: 1.0, b: 1.0, a: 1.0 }
 pub const BLACK: gfx.Color = gfx.Color { r: 0.0, g: 0.0, b: 0.0, a: 1.0 }
 
-/// What a theme is made from.
-@derive(Copy, Eq, Show)
-pub struct Look { base: gfx.Color, accent: gfx.Color, contrast: f32 = 0.3, radius: f32 = 3.0 }
-
-/// The looks people can pick by name.
-pub fn looks() -> Vec<(str, Look)> {
-    [
-        ("Blue Gray", Look { base: hex(0x363d4a), accent: hex(0x6fb7fa) }),
-        ("Graphite", Look { base: hex(0x292929), accent: hex(0x569eff), contrast: 0.35 }),
-        ("Midnight", Look { base: hex(0x171a21), accent: hex(0x59a8ff), contrast: 0.25 }),
-        ("Coffee", Look { base: hex(0x3d3632), accent: hex(0xf0a868) }),
-        ("Pine", Look { base: hex(0x2b3a37), accent: hex(0x6bd6a8) }),
-        ("Light", Look { base: hex(0xe4e7ec), accent: hex(0x2f7fe0), contrast: 0.08 }),
-        ("Paper", Look { base: hex(0xece6da), accent: hex(0xb0631a), contrast: 0.08 }),
-    ]
-}
-
-/// The colors that windows are drawn with.
 @derive(Copy)
 pub struct Theme {
     dark: bool
-    accent: gfx.Color
-    /// Behind everything.
+    /// The bar at the top of the window and the gaps between docked windows.
     outside: gfx.Color
-    /// Docks and bars.
-    panel: gfx.Color
-    /// Lists and text areas inside docks.
-    inner: gfx.Color
-    /// The strip behind tabs.
+    /// Behind tabs.
     strip: gfx.Color
+    /// Buttons on the bar at the top.
+    tool: gfx.Color
+    tool_hover: gfx.Color
+    tool_on: gfx.Color
+    /// The ground of windows.
+    panel: gfx.Color
+    /// Areas that show many things, such as the pictures of files.
+    inner: gfx.Color
+    /// Every second row of a long list.
+    row: gfx.Color
+    /// Bars inside windows, and the tab in front.
+    bar: gfx.Color
+    bar_line: gfx.Color
+    bar_hover: gfx.Color
+    bar_on: gfx.Color
+    /// The head of a list.
+    deep: gfx.Color
     /// Fields that take text and numbers.
     field: gfx.Color
-    /// Headings between groups of settings.
+    field_line: gfx.Color
+    /// Heads of components and of groups that fold.
     heading: gfx.Color
-    /// Menus, pop-ups and dialogs.
+    heading_hover: gfx.Color
+    heading_line: gfx.Color
+    /// Menus, tips and dialogs.
     popup: gfx.Color
+    popup_line: gfx.Color
+    /// Thin lines between groups of things.
     line: gfx.Color
     button: gfx.Color
     button_hover: gfx.Color
+    /// A button that is held, and a switch that is on.
     button_down: gfx.Color
+    button_line: gfx.Color
+    /// Fields that open a list of choices.
+    choice: gfx.Color
+    choice_hover: gfx.Color
+    /// What has the keyboard.
+    accent: gfx.Color
     /// Behind the thing the mouse is over.
     hover: gfx.Color
-    /// Behind the thing that is chosen.
+    /// Behind what is chosen, and the same in a window that does not have the keyboard.
     chosen: gfx.Color
+    chosen_off: gfx.Color
     text: gfx.Color
     text_strong: gfx.Color
     text_dim: gfx.Color
     text_off: gfx.Color
+    /// The name of a value that is being changed.
+    text_on: gfx.Color
+    /// Names of things that came from a prefab, and of those whose prefab is gone.
+    text_prefab: gfx.Color
+    text_missing: gfx.Color
+    link: gfx.Color
     good: gfx.Color
     warning: gfx.Color
     bad: gfx.Color
+    /// Bars that scroll, and sliders.
+    track: gfx.Color
+    thumb: gfx.Color
+    groove: gfx.Color
     shadow: gfx.Color
-    /// The colors of 3D, 2D and interface nodes, and of plain ones.
-    node_3d: gfx.Color
-    node_2d: gfx.Color
-    node_ui: gfx.Color
-    node: gfx.Color
     axis_x: gfx.Color
     axis_y: gfx.Color
     axis_z: gfx.Color
     radius: f32
 }
 
-pub fn Theme.make(l: Look) -> Theme {
-    let dark = brightness(l.base) < 0.5
-    let mono = if dark { WHITE } else { BLACK }
-    let c = l.contrast
-    // Dark themes sink inwards; light themes do too, only much less.
+pub fn Theme.dark() -> Theme {
     Theme {
-        dark, accent: l.accent
-        outside: mix(l.base, BLACK, std.f32.min(c * 1.75, 0.9))
-        panel: l.base
-        inner: mix(l.base, BLACK, std.f32.min(c * 1.32, 0.9))
-        strip: mix(l.base, BLACK, std.f32.min(c * 0.95, 0.9))
-        field: mix(l.base, BLACK, std.f32.min(c * 1.8, 0.9))
-        heading: mix(l.base, mono, 0.11)
-        popup: mix(l.base, BLACK, std.f32.min(c * 0.7, 0.9))
-        line: fade(mono, if dark { 0.10 } else { 0.16 })
-        button: mix(l.base, BLACK, std.f32.min(c * 0.95, 0.9))
-        button_hover: mix(l.base, mono, 0.09)
-        button_down: mix(l.base, BLACK, std.f32.min(c * 1.6, 0.9))
-        hover: fade(mono, if dark { 0.07 } else { 0.06 })
-        chosen: fade(l.accent, if dark { 0.24 } else { 0.28 })
-        text: mix(l.base, mono, 0.84)
-        text_strong: mix(l.base, mono, 0.97)
-        text_dim: mix(l.base, mono, 0.52)
-        text_off: mix(l.base, mono, 0.32)
-        good: if dark { hex(0x73f280) } else { hex(0x1c8a35) }
-        warning: if dark { hex(0xffdd65) } else { hex(0xa06a00) }
-        bad: if dark { hex(0xff7a6b) } else { hex(0xc62f22) }
-        shadow: fade(BLACK, if dark { 0.45 } else { 0.22 })
-        node_3d: if dark { hex(0xfc7f7f) } else { hex(0xc9423f) }
-        node_2d: if dark { hex(0x8da5f3) } else { hex(0x3f5fd0) }
-        node_ui: if dark { hex(0x8eef97) } else { hex(0x23913a) }
-        node: if dark { hex(0xe0e0e0) } else { hex(0x4a4a4a) }
-        axis_x: hex(0xf5334f), axis_y: hex(0x87d602), axis_z: hex(0x298cf5)
-        radius: l.radius
+        dark: true
+        outside: hex(0x191919), strip: hex(0x191919), tool: hex(0x383838), tool_hover: hex(0x424242), tool_on: hex(0x46607c)
+        panel: hex(0x383838), inner: hex(0x333333), row: hex(0x3f3f3f), bar: hex(0x3c3c3c), bar_line: hex(0x232323), bar_hover: hex(0x464646), bar_on: hex(0x505050), deep: hex(0x282828)
+        field: hex(0x2a2a2a), field_line: hex(0x1b1b1b), heading: hex(0x3e3e3e), heading_hover: hex(0x474747), heading_line: hex(0x1f1f1f)
+        popup: hex(0x383838), popup_line: hex(0x191919), line: hex(0x282828)
+        button: hex(0x585858), button_hover: hex(0x676767), button_down: hex(0x46607c), button_line: hex(0x303030), choice: hex(0x515151), choice_hover: hex(0x585858)
+        accent: hex(0x3a79bb), hover: fade(WHITE, 0.055), chosen: hex(0x2c5d87), chosen_off: hex(0x4d4d4d)
+        text: hex(0xd2d2d2), text_strong: hex(0xf0f0f0), text_dim: hex(0x9c9c9c), text_off: hex(0x757575), text_on: hex(0x81b4ff), text_prefab: hex(0x7badf5), text_missing: hex(0xe2726f), link: hex(0x6a97ff)
+        good: hex(0x7ccf6b), warning: hex(0xf4bc02), bad: hex(0xff6e48)
+        track: hex(0x343434), thumb: hex(0x5f5f5f), groove: hex(0x5e5e5e), shadow: fade(BLACK, 0.5)
+        axis_x: hex(0xe8553e), axis_y: hex(0x8fd642), axis_z: hex(0x4a8bf8), radius: 3.0
     }
 }
+
+pub fn Theme.light() -> Theme {
+    Theme {
+        dark: false
+        outside: hex(0x8a8a8a), strip: hex(0xa5a5a5), tool: hex(0xc8c8c8), tool_hover: hex(0xbbbbbb), tool_on: hex(0x96c3fb)
+        panel: hex(0xc8c8c8), inner: hex(0xbebebe), row: hex(0xcacaca), bar: hex(0xcbcbcb), bar_line: hex(0x999999), bar_hover: hex(0xc1c1c1), bar_on: hex(0xefefef), deep: hex(0xb4b4b4)
+        field: hex(0xf0f0f0), field_line: hex(0xa6a6a6), heading: hex(0xcbcbcb), heading_hover: hex(0xd6d6d6), heading_line: hex(0x929292)
+        popup: hex(0xf0f0f0), popup_line: hex(0x8a8a8a), line: hex(0xa9a9a9)
+        button: hex(0xe4e4e4), button_hover: hex(0xececec), button_down: hex(0x96c3fb), button_line: hex(0xb2b2b2), choice: hex(0xdfdfdf), choice_hover: hex(0xe4e4e4)
+        accent: hex(0x1d5087), hover: fade(BLACK, 0.06), chosen: hex(0x3a72b0), chosen_off: hex(0xaeaeae)
+        text: hex(0x090909), text_strong: BLACK, text_dim: hex(0x4c4c4c), text_off: hex(0x828282), text_on: hex(0x003c88), text_prefab: hex(0x003d99), text_missing: hex(0x8f1d1d), link: hex(0x1a4fd0)
+        good: hex(0x1c7a2c), warning: hex(0x7d6000), bad: hex(0xa01c0c)
+        track: hex(0xbfbfbf), thumb: hex(0x9a9a9a), groove: hex(0x8f8f8f), shadow: fade(BLACK, 0.3)
+        axis_x: hex(0xd13c23), axis_y: hex(0x4c9a12), axis_z: hex(0x2368d6), radius: 3.0
+    }
+}
+
+/// The color of text that stands on `chosen`.
+pub fn Theme.on_chosen(t: Theme) -> gfx.Color { WHITE }

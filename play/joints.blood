@@ -1,0 +1,73 @@
+/// Joints: components that hold bodies together.
+namespace play
+
+/// Makes the joints that are missing in the world.
+fn Game.join_all(mut g: Game) {
+    if !g.seen.values_view().any({ s => s.parts.any({ p => p.kind == g.ids.fixed && p.kind != 0 || p.kind == g.ids.hinge && p.kind != 0 || p.kind == g.ids.spring && p.kind != 0 }) }) { return }
+    let there = [j.id for j in g.world.joints]
+    for id in g.bodies.keys_view().to_vec() {
+        let o = g.scene.copy_of(id)
+        for i in 0..o.parts.len() {
+            let p = o.parts[i]
+            if !p.on || p.kind == 0 || p.kind != g.ids.fixed && p.kind != g.ids.hinge && p.kind != g.ids.spring || there.contains(id << 8 | i) { continue }
+            g.join(id, p, id << 8 | i)
+        }
+    }
+}
+
+const DEGREE: f64 = 0.017_453_292_519_943_295
+
+priv fn Game.join(mut g: Game, id: u64, p: scene.Part, name: u64) {
+    let .Some(own) = g.bodies.get_cloned(id) else { return }
+    let k = g.kinds
+    let other = k.object(p, "connected_body")
+    let held = if other == 0 { Option<Held>.None } else { g.bodies.get_cloned(g.owner(other)) }
+    let j = physics.Joint { b: .Some(own.body), id: name, meets: k.on(p, "enable_collision") }
+    // 0 stands for a joint that nothing breaks.
+    let (force, torque) = (k.number(p, "break_force"), k.number(p, "break_torque"))
+    if force > 0.0 { j.breaks_at = force }
+    if torque > 0.0 { j.breaks_turning = torque }
+    let at = own.at
+    if p.kind != g.ids.fixed {
+        at = g.scene.matrix(id).transform_point3(k.vector(p, "anchor").vec3())
+        let way = g.scene.turn(id).mul_vec3(if p.kind == g.ids.hinge { k.vector(p, "axis").vec3() } else { math.DVec3.X }).normalize_or_zero()
+        if way == math.DVec3.ZERO { way = math.DVec3.X }
+        j.axis_b = own.turn.inverse().mul_vec3(way)
+        j.axis_a = if held is .Some(h) { h.turn.inverse().mul_vec3(way) } else { way }
+    }
+    j.on_b = own.turn.inverse().mul_vec3(at.sub(own.at))
+    // The same spot on the other side, unless somebody chose one.
+    let there = at
+    if p.kind != g.ids.fixed && !k.on(p, "auto_configure_connected_anchor") { let spot = k.vector(p, "connected_anchor").vec3(); there = if other == 0 { spot } else { g.scene.matrix(other).transform_point3(spot) } }
+    if held is .Some(h) { j.a = .Some(h.body); j.on_a = h.turn.inverse().mul_vec3(there.sub(h.at)) } else { j.on_a = there }
+    if p.kind == g.ids.hinge {
+        j.holds = .Hinge
+        j.limits = k.on(p, "use_limits")
+        j.low = k.number(p, "min") * DEGREE
+        j.high = k.number(p, "max") * DEGREE
+        j.motor = k.on(p, "use_motor")
+        j.motor_speed = k.number(p, "target_velocity") * DEGREE
+        j.motor_force = k.number(p, "force")
+        j.springy = k.on(p, "use_spring")
+        j.stiff = k.number(p, "spring")
+        j.damping = k.number(p, "damper")
+        j.target = k.number(p, "target_position") * DEGREE
+    } else if p.kind == g.ids.spring {
+        j.holds = .Spring
+        j.stiff = k.number(p, "spring")
+        j.damping = k.number(p, "damper")
+        j.shortest = k.number(p, "min_distance")
+        j.longest = std.f64.max(k.number(p, "max_distance"), j.shortest)
+    }
+    let _ = g.world.hold(j)
+}
+
+/// Joints that broke are gone for good, and so are their components.
+fn Game.break_joints(mut g: Game) {
+    if !g.world.joints.any({ j => j.broken }) { return }
+    let gone = [j.id for j in g.world.joints if j.broken]
+    g.world.joints.retain({ j => !j.broken })
+    gone.sort()
+    gone.reverse()
+    for name in gone { g.scene.change(name >> 8, { mut o => let _ = o.parts.try_remove(name & 255) }); g.broken.push(name >> 8) }
+}

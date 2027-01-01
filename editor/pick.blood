@@ -1,0 +1,137 @@
+/// The window in which people pick an object or a file for a field.
+namespace editor
+
+/// Where the picked thing goes.
+enum Target {
+    Nothing
+    /// The fields of the same component of several objects.
+    Field { objects: Vec<u64>, kind: u64, n: u64, field: u64, at: u64 }
+    File { path: str, field: u64, at: u64 }
+    Light { field: u64, at: u64 }
+    Page { project: bool, page: u64, field: u64, at: u64 }
+    /// A scene to open.
+    Scene
+}
+
+@derive(std.Default)
+struct Pick {
+    target: Target = .Nothing
+    type: scene.Type = .On
+    /// What the field held, for Cancel.
+    start: scene.Value = .On(false)
+    search: str = ""
+    /// The chosen line; 0 stands for nothing.
+    at: u64 = 0
+}
+
+fn App.start_pick(mut a: App, move p: Pick) { a.pick = p; a.show(.Pick) }
+
+/// One thing to pick.
+priv struct Offer { value: scene.Value, name: str, icon: str, about: str = "" }
+
+priv fn App.offers(a: App) -> Vec<Offer> {
+    let out: Vec<Offer> = []
+    match a.pick.type {
+        .Asset(kind) => {
+            if !(a.pick.target is .Scene) { out.push(Offer { value: .Asset(""), name: if kind == "material" { "Default-Material" } else { "None" }, icon: if kind == "material" { "material" } else { "" }, about: if kind == "material" { "Comes with the engine" } else { "" } }) }
+            if kind == "mesh" { for n in render.shape_names() { out.push(Offer { value: .Asset(n.clone()), name: n.clone(), icon: "c-mesh", about: "Comes with the engine" }) } }
+            for p in a.work.files.all { if asset_kind(p) == kind { out.push(Offer { value: .Asset(p.clone()), name: stem(base_name(p)), icon: asset_icon(kind), about: p.clone() }) } }
+        }
+        .Object(part) => {
+            out.push(Offer { value: .Object(0), name: "None", icon: "" })
+            let kind: u64 = if part.is_empty() { 0 } else { a.kinds.find(part) ?? 0 }
+            for (id, _) in a.doc.scene.order({ _ => true }) { if kind == 0 || a.doc.scene.copy_of(id).part(kind).is_some() { out.push(Offer { value: .Object(id), name: a.doc.scene.name(id), icon: a.object_icon(id), about: a.doc.scene.path(id) }) } }
+        }
+        _ => {}
+    }
+    out
+}
+
+fn App.show_pick(mut a: App) needs { Desk } {
+    let t = a.ui.theme
+    let z = a.text_part()
+    let scenes = a.pick.target is .Scene
+    let kind = if a.pick.type is .Asset(k) { k.clone() } else { "" }
+    let title = if scenes { "Open Scene" } else if a.pick.type is .Object(part) { "Select ${if part.is_empty() { "GameObject" } else { scene.name_words(part) }}" } else { "Select ${asset_title(kind)}" }
+    let gone = a.ui.dialog("pick", title, 400.0 * z, .Px(460.0 * z))
+    let all = a.offers()
+    let typed = a.ui.key("search")
+    let fresh = a.fresh
+    if a.fresh {
+        a.fresh = false
+        a.ui.focus_on(typed)
+        a.pick.at = all.find_index({ o => o.value == a.pick.start }) ?? 0
+    }
+    let down = a.ui.input.take_key(gui.DOWN).is_some()
+    let up = a.ui.input.take_key(gui.UP).is_some()
+    let e = a.ui.field("search", mut a.pick.search, hint: "Search", icon: "search", clear: true)
+    let find = std.text.lower(a.pick.search.trim())
+    let shown = [i for i in 0..all.len() if find.is_empty() || std.text.lower(all[i].name).contains(find)]
+    let now: Option<u64> = shown.find_index({ i => i == a.pick.at })
+    let to: Option<u64> = if shown.is_empty() { .None } else if e.changed && !find.is_empty() { .Some(0) } else if down || up { if now is .Some(v) { .Some(if down { std.num.min(v + 1, shown.len() - 1) } else if v > 0 { v - 1 } else { 0 }) } else { .Some(0) } } else { .None }
+    let pictures = kind == "material" || kind == "texture"
+    let row = if pictures { std.f32.round(30.0 * z) } else { a.ui.row_height() + 4.0 }
+    let area = a.ui.key("offers")
+    if to is .Some(v) { a.ui.scroll_to(area, v.to_f32() * row, row) } else if fresh { if now is .Some(v) { a.ui.scroll_to(area, v.to_f32() * row, row) } }
+    let done = false
+    let take: Option<u64> = if to is .Some(v) { .Some(shown[v]) } else { .None }
+    let (list, first, last) = a.ui.rows("offers", gui.Style { fill: t.inner, radius: gui.corners(t.radius) }, shown.len(), row)
+    for v in first..last {
+        let i = shown[v]
+        let o = all[i]
+        let on = a.pick.at == i
+        let id = a.ui.key_at("offer", i)
+        let m = a.ui.touch(id)
+        a.ui.open(id, w: gui.GROW, h: .Px(row), gap: 6.0, y: .Middle, solid: true, pad: gui.sides(6.0, 0.0), fill: if on { t.chosen } else if m.over { t.hover } else if v % 2 == 1 { t.row } else { gui.CLEAR })
+        let path = if o.value is .Asset(p) { p.clone() } else { "" }
+        if kind == "material" { a.still_picture(path, row - 4.0) } else if kind == "texture" && !path.is_empty() { let icon = a.picture(join(a.work.path, path), o.icon); a.ui.icon(icon, gui.WHITE, row - 4.0) } else if !o.icon.is_empty() { a.ui.icon(o.icon, gui.WHITE, a.ui.icon_size()) } else { a.ui.space(.Px(a.ui.icon_size()), .Px(1.0)) }
+        a.ui.text(o.name, w: gui.GROW, color: .Some(if on { t.on_chosen() } else { t.text }))
+        a.ui.group(max_w: 190.0 * z)
+        a.ui.text(o.about, color: .Some(if on { gui.fade(t.on_chosen(), 0.7) } else { t.text_dim }))
+        a.ui.close()
+        a.ui.close()
+        if m.pressed { take = .Some(i) }
+        if m.double { done = true }
+    }
+    a.ui.end_rows(list)
+    if shown.is_empty() { a.ui.text(if scenes && all.is_empty() { "This project has no scene yet. Save the open one first." } else { "Nothing found" }, color: .Some(t.text_dim)) }
+    if e.entered && !shown.is_empty() { done = true; if take.is_none() && now.is_none() { take = .Some(shown[0]) } }
+    a.ui.group(w: gui.GROW, gap: 6.0)
+    a.ui.fill()
+    if a.ui.button("Cancel") { gone = true }
+    if a.ui.button(if scenes { "Open" } else { "OK" }, face: .Main, off: scenes && shown.is_empty()) { done = true }
+    a.ui.close()
+    a.ui.end_dialog()
+    if take is .Some(i) { if a.pick.at != i || now.is_none() { a.pick.at = i; if !scenes { let v = all[i].value.clone(); a.set_picked(v) }; a.ui.again = true } }
+    if done {
+        let path = if scenes && a.pick.at < all.len() { if all[a.pick.at].value is .Asset(p) { p.clone() } else { "" } } else { "" }
+        a.pick = Pick {}
+        a.leave()
+        if !path.is_empty() { a.leave_scene(.OpenScene(path)) }
+    } else if gone {
+        // Everything is as before.
+        if !scenes { let v = a.pick.start.clone(); if a.pick.at >= all.len() || all[a.pick.at].value != v { a.set_picked(v) } }
+        a.pick = Pick {}
+        a.leave()
+    }
+}
+
+/// Puts a value into the field, or at a place of the field's list.
+priv fn put_at(mut v: scene.Value, at: u64, new: scene.Value) {
+    if v is .List(list) { let all = list.clone(); if at < all.len() { all[at] = new.clone() }; v = .List(all) } else { v = new.clone() }
+}
+
+priv fn App.set_picked(mut a: App, v: scene.Value) {
+    match a.pick.target.clone() {
+        .Nothing | .Scene => {}
+        .Field { objects, kind, n, field, at } => { let label = a.kinds.list[kind].fields[field].label.clone(); a.change_part(objects, kind, n, "Change $label") { mut p => put_at(mut p.values[field], at, v) } }
+        .File { path, field, at } => {
+            let .Some(x) = a.stage.assets.get_cloned_str(path) else { return }
+            let label = a.kinds.list[x.part.kind].fields[field].label.clone()
+            put_at(mut x.part.values[field], at, v)
+            a.change_asset(path, x.part, "Change $label")
+        }
+        .Light { field, at } => { let label = a.kinds.list[a.doc.scene.light.kind].fields[field].label.clone(); a.doc.scene.change_light({ mut p => put_at(mut p.values[field], at, v) }); a.acting("Change $label") }
+        .Page { project, page, field, at } => { if project { put_at(mut a.work.project.pages[page].values[field], at, v) } else { put_at(mut a.prefs.pages[page].values[field], at, v) }; a.settings_changed(project) }
+    }
+}

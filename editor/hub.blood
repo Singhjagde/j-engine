@@ -1,0 +1,399 @@
+/// The first window: the list of projects, and making, finding and removing them.
+namespace editor
+
+@derive(std.Default)
+struct Hub {
+    search: str = ""
+    /// What the list is sorted by: 0 the last change, 1 the name, 2 the version; and the other way round.
+    sort: u64 = 0
+    back: bool = false
+    /// The path of the project that is chosen.
+    chosen: str = ""
+    /// 0 projects, 1 templates, 2 preferences.
+    page: u64 = 0
+    choosing: Wanted = .Nothing
+    /// A search for projects that is still going on.
+    scan: Scan = Scan {}
+    /// The new project.
+    name: str = ""
+    folder: str = ""
+    /// The folder was typed or chosen, so it no longer follows the name.
+    own_folder: bool = false
+    template: u64 = 0
+}
+
+fn App.sort_projects(mut a: App) {
+    match a.hub.sort {
+        1 => a.projects.sort_by_key({ p => sort_key(p.name) })
+        2 => a.projects.sort_by_key({ p => sort_key(p.engine) })
+        _ => a.projects.sort_by_key({ p => -p.opened })
+    }
+    if a.hub.back { a.projects.reverse() }
+    // Starred projects stay on top; the sort above keeps the order of equals.
+    a.projects.sort_by_key({ p => if p.star { 0u8 } else { 1u8 } })
+}
+
+fn App.save_list(mut a: App) needs { Desk } { if (try save_projects(a.home, a.projects)) is .Err(e) { a.say(.Error, "The list of projects could not be saved: ${e.why}") } }
+
+fn App.add_project(mut a: App, path: str) needs { Desk } {
+    let p = clean_path(path)
+    if a.projects.find_index({ x => x.path == p }).is_none() { a.projects.push(look_at_project(p)) }
+    a.hub.chosen = p
+    a.hub.search = ""
+    a.sort_projects()
+    a.save_list()
+}
+
+/// Looks into some more folders for projects, and adds what it found when it is done.
+fn App.go_on_scanning(mut a: App) needs { Desk } {
+    if a.hub.scan.folder.is_empty() { return }
+    a.hub.scan.go_on(50)
+    a.ui.wake_in(0.0)
+    if !a.hub.scan.is_done() { return }
+    let s = std.mem.take(mut a.hub.scan)
+    let (found, place) = (s.found, s.folder)
+    let new = 0u64
+    for f in found { if a.projects.find_index({ x => x.path == f }).is_none() { a.projects.push(look_at_project(f)); new += 1 } }
+    a.sort_projects()
+    a.save_list()
+    if new > 0 { a.say(.Message, "Added $new ${if new == 1 { "project" } else { "projects" }} from $place.") } else if found.is_empty() { a.say(.Message, "There are no projects in $place.") } else { a.say(.Message, "Every project in $place is in the list already.") }
+}
+
+priv fn App.chosen_at(a: App) -> Option<u64> { let path = a.hub.chosen.clone(); a.projects.find_index({ p => p.path == path }) }
+
+/// The folder where new projects go.
+fn App.default_folder(a: App) -> str needs { Desk } {
+    let own = a.prefs.text("General", "projects_folder")
+    if !own.is_empty() { return own }
+    let places = Desk.places()
+    if places.is_empty() { "/projects" } else { join(places[0].1, "J Engine Projects") }
+}
+
+/// A folder name made from a project's name: what file systems do not take is left out.
+pub fn folder_name(name: str) -> str {
+    let out = ""
+    for c in name.trim().chars() { let u: u32 = c; if u >= 32 && !std.bytes.of_str(r#"<>:"/\|?*"#).any({ b => b.to_u32() == u }) { std.text.push_scalar(mut out, u) } }
+    while out.ends_with(".") || out.ends_with(" ") { out = out[0..out.len() - 1].clone() }
+    if out.is_empty() { "New Project" } else { out }
+}
+
+fn App.start_new_project(mut a: App) needs { Desk } {
+    a.hub.name = "My project"
+    a.hub.own_folder = false
+    let n = 1u64
+    // The first name whose folder is free.
+    while Desk.exists(join(a.default_folder(), folder_name(a.hub.name))) && n < 1000 { a.hub.name = "My project ($n)"; n += 1 }
+    a.show(.Create)
+}
+
+/// Where projects are, in the words of a hint.
+priv fn App.here(a: App) -> str { if a.web { "in this browser" } else { "on this computer" } }
+
+fn App.show_hub(mut a: App) needs { Desk } {
+    let t = a.ui.theme
+    let z = a.text_part()
+    let room = a.room()
+    a.title = "J Engine: Projects"
+    let ground = if t.dark { gui.hex(0x131313) } else { gui.hex(0xe4e4e4) }
+    let card = if t.dark { gui.hex(0x191919) } else { gui.hex(0xf4f4f4) }
+    let edge = if t.dark { gui.hex(0x303030) } else { gui.hex(0xc6c6c6) }
+    a.ui.group(dir: .Column, w: gui.GROW, h: gui.GROW, fill: ground)
+    a.ui.group(w: gui.GROW, h: .Px(36.0 * z), pad: gui.sides(12.0, 0.0), y: .Middle, gap: 8.0)
+    a.ui.icon("logo", gui.WHITE, 20.0)
+    a.ui.text("J Engine", font: .Strong, size: a.ui.text_size * 1.25, color: .Some(t.text_strong))
+    a.ui.fill()
+    if a.ui.button("Source Code", face: .Flat, tight: true, icon: "external", tip: "The project's page on GitHub") { Desk.open_page(HOME_PAGE) }
+    if a.ui.button("Preferences", face: .Flat, tight: true, icon: "settings") { a.hub.page = if a.hub.page == 2 { 0 } else { 2 } }
+    if a.ui.button("About J Engine", face: .Flat, tight: true, icon: "info") { a.show(.About) }
+    a.ui.close()
+    a.ui.group(w: gui.GROW, h: gui.GROW, pad: gui.Edges { l: 9.0, r: 9.0, b: 9.0 }, gap: 9.0)
+    if room >= 640.0 {
+        a.ui.group(dir: .Column, w: .Px(160.0 * z), pad: gui.edges(6.0), gap: 2.0, radius: gui.corners(7.0), fill: card, border: edge)
+        for (i, name, icon) in [(0u64, "Projects", "folder"), (1, "Templates", "kinds"), (2, "Preferences", "settings")] {
+            let id = a.ui.key(name)
+            let m = a.ui.touch(id)
+            a.ui.open(id, w: gui.GROW, h: .Px(25.0 * z), pad: gui.sides(8.0, 0.0), gap: 9.0, y: .Middle, solid: true, radius: gui.corners(5.0), fill: if a.hub.page == i { gui.fade(if t.dark { gui.WHITE } else { gui.BLACK }, 0.14) } else if m.over { gui.fade(if t.dark { gui.WHITE } else { gui.BLACK }, 0.06) } else { gui.CLEAR })
+            a.ui.icon(icon, t.text, a.ui.icon_size())
+            a.ui.text(name, color: .Some(t.text_strong))
+            a.ui.close()
+            if m.clicked { a.hub.page = i; a.ui.again = true }
+        }
+        a.ui.close()
+    }
+    a.ui.group(dir: .Column, w: gui.GROW, h: gui.GROW, radius: gui.corners(7.0), fill: card, border: edge, clip: true)
+    match a.hub.page { 1 => a.hub_templates(), 2 => { a.ui.open(a.ui.key("preferences"), dir: .Column, w: gui.GROW, h: gui.GROW); a.show_book(false); a.ui.close() }, _ => a.hub_projects(edge) }
+    a.ui.close()
+    a.ui.close()
+    a.ui.close()
+}
+
+/// The title of a page, and what stands at its right end.
+priv fn App.hub_title(mut a: App, title: str) {
+    let z = a.text_part()
+    a.ui.group(w: gui.GROW, h: .Px(if a.room() >= 640.0 { 72.0 } else { 50.0 } * z), pad: gui.sides(if a.room() >= 640.0 { 24.0 } else { 12.0 }, 0.0), y: .Middle, gap: 7.0)
+    a.ui.text(title, font: .Strong, size: a.ui.text_size * 1.5, color: .Some(a.ui.theme.text_strong))
+    a.ui.fill()
+}
+
+priv fn App.hub_projects(mut a: App, edge: gfx.Color) needs { Desk } {
+    let t = a.ui.theme
+    let z = a.text_part()
+    let room = a.room()
+    a.hub_title(if room >= 480.0 { "Projects" } else { "" })
+    // The arrow keys choose a project, also while people type into the search field.
+    let filter = a.ui.key("search")
+    let free = !a.ui.is_covered() && (a.ui.focus == 0 || a.ui.focus == filter) && a.front == .Nothing && a.question.what == .Nothing && a.chooser.wanted == .Nothing
+    let down = free && a.ui.input.take_key(gui.DOWN).is_some()
+    let up = free && a.ui.input.take_key(gui.UP).is_some()
+    let typed = a.ui.field("search", mut a.hub.search, hint: "Search", icon: "search", clear: true, w: if room >= 560.0 { .Px(156.0 * z) } else { gui.GROW })
+    let add = a.ui.key("add menu")
+    let scanning = !a.hub.scan.folder.is_empty()
+    if a.ui.button(if scanning { "Searching…" } else { "Add" }, arrow: true, h: 22.0 * z, off: scanning, tip: "Add a project that is ${a.here()}") { let b = a.ui.button_id("Add"); a.below(add, b) }
+    if a.ui.button("New project", face: .Main, icon: "plus", h: 22.0 * z, tip: "Make a new project (Ctrl+N)") { a.start_new_project() }
+    a.ui.close()
+    match a.ui.menu(add, [gui.Item { text: "Add project from disk", icon: "folder-open", act: .Some(1u8) }, gui.Item { text: "Search a folder for projects", icon: "search", act: .Some(2u8) }, gui.Item { line: true }, gui.Item { text: "Remove missing projects", act: .Some(3u8), off: !a.projects.any({ p => p.missing }) }]) ?? 0 {
+        1 => { let from = a.default_folder(); a.choose_folder(.Import, from) }
+        2 => { let from = a.default_folder(); a.choose_folder(.Scan, from) }
+        3 => a.ask(Question { what: .RemoveMissing, title: "Remove Missing Projects", text: "Take every project whose folder cannot be found out of the list? No files are changed.", yes: "Remove", danger: true })
+        _ => {}
+    }
+
+    let find = std.text.lower(a.hub.search.trim())
+    let visible = [i for i in 0..a.projects.len() if find.is_empty() || std.text.lower(a.projects[i].name).contains(find) || std.text.lower(a.projects[i].path).contains(find)]
+    let at: Option<u64> = visible.find_index({ i => a.projects[i].path == a.hub.chosen })
+    // Typing chooses the first find. A project that does not show is never chosen.
+    let to: Option<u64> = if visible.is_empty() { .None } else if typed.changed && !find.is_empty() { .Some(0) } else if down || up {
+        match at { .Some(v) => .Some(if down { std.num.min(v + 1, visible.len() - 1) } else if v > 0 { v - 1 } else { 0 }), .None => .Some(0) }
+    } else { at }
+    a.hub.chosen = if to is .Some(v) { a.projects[visible[v]].path.clone() } else { "" }
+    if a.projects.is_empty() { a.show_welcome() } else {
+        a.list_head(edge)
+        if visible.is_empty() { a.ui.notice("search", "Nothing found", "No project has these words in its name or path.") } else { a.list_projects(visible, if to != at { to } else { .None }) }
+    }
+    if !free { return }
+    if a.ui.input.take_shortcut(gui.Shortcut { key: 'N', ctrl: true }) { a.start_new_project() } else if a.ui.input.take_shortcut(gui.Shortcut { key: 'F', ctrl: true }) { a.ui.focus_on(filter) } else if a.chosen_at().is_some() {
+        if typed.entered || a.ui.input.take_enter() { a.open_chosen() } else if a.ui.focus == 0 && a.ui.input.take_key(gui.DELETE).is_some() { a.ask_remove() }
+    }
+}
+
+/// The widths of the columns behind the name.
+priv fn App.columns(a: App) -> (f32, f32) { let room = a.room(); let z = a.text_part(); (if room >= 560.0 { 130.0 * z } else { 0.0 }, if room >= 760.0 { 124.0 * z } else { 0.0 }) }
+
+/// The names of the columns. A click sorts by one, a second click turns the order round.
+priv fn App.list_head(mut a: App, edge: gfx.Color) {
+    let t = a.ui.theme
+    let z = a.text_part()
+    let (when, version) = a.columns()
+    a.ui.group(w: gui.GROW, h: .Px(1.0), fill: edge)
+    a.ui.close()
+    a.ui.group(w: gui.GROW, h: .Px(35.0 * z), y: .Middle, pad: gui.Edges { l: 8.0, r: 52.0 }, fill: if t.dark { gui.hex(0x222222) } else { gui.hex(0xe8e8e8) })
+    a.ui.group(w: .Px(40.0 * z), x: .Middle)
+    a.ui.icon("star", t.text_dim, a.ui.icon_size())
+    a.ui.close()
+    for (i, name, wide) in [(1u64, "Name", -1.0f32), (0, "Modified", when), (2, "Editor version", version)] {
+        if wide == 0.0 { continue }
+        let id = a.ui.key(name)
+        let m = a.ui.touch(id)
+        a.ui.open(id, w: if wide < 0.0 { gui.GROW } else { .Px(wide) }, h: gui.GROW, y: .Middle, gap: 6.0, pad: gui.sides(8.0, 0.0), solid: true)
+        a.ui.text(name, font: .Strong, color: .Some(if m.over { t.text_strong } else { t.text }))
+        // The newest stands on top, but names start with A.
+        if a.hub.sort == i { a.ui.icon(if (i == 0) != a.hub.back { "down" } else { "up" }, t.text, 11.0) }
+        a.ui.close()
+        if m.clicked { if a.hub.sort == i { a.hub.back = !a.hub.back } else { a.hub.sort = i; a.hub.back = false }; a.sort_projects(); a.ui.again = true }
+    }
+    a.ui.close()
+    a.ui.group(w: gui.GROW, h: .Px(1.0), fill: edge)
+    a.ui.close()
+}
+
+/// The projects that the search leaves over. The list scrolls until the row `show` can be seen.
+priv fn App.list_projects(mut a: App, visible: Vec<u64>, show: Option<u64>) needs { Desk } {
+    let t = a.ui.theme
+    let z = a.text_part()
+    let height = 50.0 * z
+    let (when, version) = a.columns()
+    if show is .Some(v) { let area = a.ui.key("projects"); a.ui.scroll_to(area, v.to_f32() * height, height) }
+    let menu = a.ui.key("project menu")
+    let (list, first, last) = a.ui.rows("projects", gui.Style {}, visible.len(), height)
+    let star: Option<u64> = .None
+    for v in first..last {
+        let i = visible[v]
+        let p = a.projects[i]
+        let (path, name, engine, missing, starred, opened) = (p.path.clone(), p.name.clone(), p.engine.clone(), p.missing, p.star, p.opened)
+        let id = a.ui.key(path)
+        let m = a.ui.touch(id)
+        let on = a.hub.chosen == path
+        let shade = if t.dark { gui.WHITE } else { gui.BLACK }
+        a.ui.open(id, w: gui.GROW, h: .Px(height), pad: gui.Edges { l: 8.0, r: 12.0 }, y: .Middle, solid: true, fill: if on { gui.fade(shade, 0.11) } else if m.over { gui.fade(shade, 0.05) } else { gui.CLEAR })
+        a.ui.group(w: .Px(40.0 * z), x: .Middle)
+        if a.ui.button("Keep $name on top", icon: if starred { "star-on" } else { "star" }, face: .Flat, tight: true, color: if starred { t.warning } else { t.text_dim }, tip: "Keep on top of the list") { star = .Some(i) }
+        a.ui.close()
+        a.ui.group(dir: .Column, w: gui.GROW, gap: 1.0, pad: gui.sides(8.0, 0.0))
+        a.ui.text(name, font: .Strong, w: gui.GROW, color: .Some(if missing { t.text_off } else { t.text_strong }))
+        a.ui.text(if missing { "The folder or its project file is gone: $path" } else { path.clone() }, w: gui.GROW, color: .Some(if missing { t.warning } else { t.text_dim }))
+        a.ui.close()
+        if when > 0.0 { a.ui.group(w: .Px(when), pad: gui.sides(8.0, 0.0)); a.ui.text(if opened > 0 { when_text(opened, a.now, a.ahead) } else { "not opened yet" }, w: gui.GROW); a.ui.close() }
+        if version > 0.0 { a.ui.group(w: .Px(version), pad: gui.sides(8.0, 0.0)); a.ui.text(engine, w: gui.GROW); a.ui.close() }
+        if a.ui.button("Options of $name", icon: "more", face: .Flat, tight: true, tip: "What can be done with this project") { a.hub.chosen = path.clone(); let (x, y) = a.ui.mouse(); a.ui.show_popup(menu, x - 150.0 * z, y + 8.0) }
+        a.ui.close()
+        if m.pressed { a.hub.chosen = path.clone() }
+        // One click opens a project, as in Unity's Hub; while Ctrl is down it only chooses.
+        if m.clicked && !missing && !a.ui.input.mods.ctrl { a.hub.chosen = path.clone(); a.open_chosen(); a.ui.end_rows(list); return }
+        if m.right { a.hub.chosen = path.clone(); let (x, y) = a.ui.mouse(); a.ui.show_popup(menu, x, y) }
+    }
+    a.ui.end_rows(list)
+    if star is .Some(i) { a.projects[i].star = !a.projects[i].star; a.sort_projects(); a.save_list(); a.ui.again = true }
+    let missing = if a.chosen_at() is .Some(i) { a.projects[i].missing } else { true }
+    let items: Vec<gui.Item<u8>> = [
+        gui.Item { text: "Open", act: .Some(1), off: missing }, gui.Item { text: "Rename…", act: .Some(2), off: missing }, gui.Item { text: "Duplicate", act: .Some(3), off: missing }
+        gui.Item { text: "Show in Explorer", act: .Some(4), off: missing || a.web, tip: if a.web { IN_BROWSER } else { "" } }, gui.Item { line: true }, gui.Item { text: "Remove project from list…", act: .Some(5) }
+    ]
+    match a.ui.menu(menu, move items) ?? 0 { 1 => a.open_chosen(), 2 => a.start_rename(), 3 => a.duplicate_project(), 4 => Desk.show(a.hub.chosen), 5 => a.ask_remove(), _ => {} }
+}
+
+priv fn App.show_welcome(mut a: App) needs { Desk } {
+    let t = a.ui.theme
+    a.ui.group(dir: .Column, w: gui.GROW, h: gui.GROW, x: .Middle, y: .Middle, gap: 14.0)
+    a.ui.icon("logo", gui.WHITE, 84.0)
+    a.ui.text("Welcome to J Engine", font: .Strong, size: a.ui.text_size * 1.6, color: .Some(t.text_strong))
+    a.ui.group(max_w: 430.0)
+    a.ui.text("You have no projects yet. Make a new one to start your first game, or add one that is ${a.here()}.", wrap: true, align: .Middle, color: .Some(t.text_dim))
+    a.ui.close()
+    a.ui.group(gap: 9.0)
+    if a.ui.button("New project", face: .Main, icon: "plus", h: 26.0 * a.text_part()) { a.start_new_project() }
+    if a.ui.button("Add project from disk", h: 26.0 * a.text_part()) { let from = a.default_folder(); a.choose_folder(.Import, from) }
+    a.ui.close()
+    a.ui.close()
+}
+
+/// What a new project can start with.
+priv fn App.hub_templates(mut a: App) needs { Desk } {
+    a.hub_title("Templates")
+    a.ui.close()
+    a.ui.group(w: gui.GROW, pad: gui.sides(24.0, 0.0), gap: 10.0)
+    let cards = templates()
+    for i in 0..cards.len() { if a.template_card(cards[i], false, .Px(190.0 * a.text_part())) { a.hub.template = i; a.start_new_project() } }
+    a.ui.close()
+}
+
+/// A template as a card with a picture. True when it was pressed.
+priv fn App.template_card(mut a: App, c: TemplateCard, on: bool, w: gui.Size) -> bool {
+    let t = a.ui.theme
+    let id = a.ui.key(c.name)
+    let m = a.ui.touch(id)
+    let shade = if t.dark { gui.WHITE } else { gui.BLACK }
+    a.ui.open(id, dir: .Column, w: w, h: .Fit, gap: 6.0, solid: true, radius: gui.corners(6.0), clip: true, border: if on { t.accent } else { gui.fade(shade, 0.14) }, border_w: if on { 2.0 } else { 1.0 }, fill: gui.fade(shade, if m.over || on { 0.08 } else { 0.03 }))
+    a.ui.group(w: gui.GROW, h: .Px(74.0 * a.text_part()), x: .Middle, y: .Middle, fill: gui.fade(shade, 0.05))
+    a.ui.icon(c.icon, gui.WHITE, 40.0)
+    a.ui.close()
+    a.ui.group(dir: .Column, w: gui.GROW, pad: gui.Edges { l: 10.0, r: 10.0, b: 10.0 }, gap: 3.0)
+    a.ui.text(c.name, font: .Strong, color: .Some(t.text_strong))
+    a.ui.text(c.about, wrap: true, w: gui.GROW, color: .Some(t.text_dim))
+    a.ui.close()
+    a.ui.close()
+    m.pressed
+}
+
+priv fn App.open_chosen(mut a: App) needs { Desk } { let path = a.hub.chosen.clone(); a.open_project(path) }
+
+priv fn App.start_rename(mut a: App) {
+    let .Some(i) = a.chosen_at() else { return }
+    a.text = a.projects[i].name.clone()
+    a.show(.RenameProject)
+}
+
+/// Gives the chosen project another name. Its folder keeps the old one.
+fn App.rename_project(mut a: App, name: str) needs { Desk } {
+    let .Some(i) = a.chosen_at() else { return }
+    let path = a.projects[i].path.clone()
+    let b = Book.read(PROJECT_SETTINGS)
+    let done = try {
+        let _ = load_project(mut b, read_text(join(path, PROJECT_FILE))?)?
+        b.set("Player", "product_name", .Text(name.trim().clone()))
+        save_project(path, b)?
+    }
+    if done is .Err(e) { a.say(.Error, "The project could not be renamed: ${e.why}"); return }
+    a.projects[i].name = name.trim().clone()
+    a.sort_projects()
+}
+
+priv fn App.duplicate_project(mut a: App) needs { Desk } {
+    let .Some(i) = a.chosen_at() else { return }
+    let from = a.projects[i].path.clone()
+    let to = "$from - Copy"
+    let n = 2u64
+    while Desk.exists(to) { to = "$from - Copy ($n)"; n += 1 }
+    if (try copy_tree(from, to)) is .Err(e) { a.say(.Error, "The project could not be copied: ${e.why}"); return }
+    let name = a.projects[i].name.clone()
+    a.add_project(to)
+    a.rename_project("$name - Copy")
+    a.say(.Message, "The copy is in $to.")
+}
+
+priv fn App.ask_remove(mut a: App) {
+    let .Some(i) = a.chosen_at() else { return }
+    let e = a.projects.view_of()[i]
+    let name = e.name.clone()
+    let missing = e.missing
+    a.ask(Question {
+        what: .RemoveProject, title: "Remove project from list", text: "Take \"$name\" out of the list?", yes: "Remove", danger: true
+        tick: if missing { "" } else if a.web { "Delete the project's folder too, for good" } else { "Move the project's folder to the recycle bin too" }
+    })
+}
+
+fn App.remove_project(mut a: App, files: bool) needs { Desk } {
+    let .Some(i) = a.chosen_at() else { return }
+    let path = a.projects[i].path.clone()
+    if files { if (try Desk.trash(path)) is .Err(e) { a.say(.Error, "The folder could not be deleted: ${e.why}"); return } }
+    let _ = a.projects.try_remove(i)
+    a.hub.chosen = ""
+    a.save_list()
+}
+
+fn App.remove_missing(mut a: App) needs { Desk } { a.projects.retain { p => !p.missing }; a.hub.chosen = ""; a.save_list() }
+
+/// The dialog for a new project: the templates, and beside them the name and the place.
+fn App.show_create(mut a: App) needs { Desk } {
+    let t = a.ui.theme
+    let gone = a.ui.dialog("create", "New project", 720.0, .Fit)
+    if !a.hub.own_folder { a.hub.folder = join(a.default_folder(), folder_name(a.hub.name)) }
+    if a.fresh { a.fresh = false; let id = a.ui.key("name"); a.ui.focus_on(id) }
+    let cards = templates()
+    a.hub.template = std.num.min(a.hub.template, cards.len() - 1)
+    a.ui.text("Template", font: .Strong)
+    a.ui.group(w: gui.GROW, gap: 8.0, y: .Start)
+    for i in 0..cards.len() { if a.template_card(cards[i], a.hub.template == i, gui.GROW) { a.hub.template = i } }
+    a.ui.close()
+    a.ui.space(.Px(1.0), .Px(2.0))
+    a.ui.text("Project name", font: .Strong)
+    let named = a.ui.field("name", mut a.hub.name, hint: "Name of the game")
+    // The folder below follows the name.
+    if named.changed { a.ui.again = true }
+    let entered = named.entered
+    a.ui.text("Location", font: .Strong)
+    a.ui.group(w: gui.GROW, gap: 6.0)
+    let e = a.ui.field("folder", mut a.hub.folder, hint: "Path of the folder")
+    if e.changed { a.hub.own_folder = true }
+    if e.entered { entered = true }
+    if a.ui.button("Browse…") { let from = folder_of(clean_path(a.hub.folder)); a.choose_folder(.NewProject, from) }
+    a.ui.close()
+    let problem = new_project_problem(a.hub.name, a.hub.folder)
+    let free = problem.is_empty()
+    a.ui.group(gap: 6.0, y: .Middle, w: gui.GROW)
+    if !free { a.ui.icon("error", t.bad, a.ui.icon_size()) }
+    a.ui.text(if free { "The folder will be made for the project." } else { problem }, color: .Some(if free { t.text_dim } else { t.bad }), wrap: true, w: gui.GROW)
+    a.ui.close()
+    a.ui.group(w: gui.GROW, gap: 6.0)
+    a.ui.fill()
+    if a.ui.button("Cancel") { gone = true }
+    let make = a.ui.button("Create project", face: .Main, off: !free) || entered && free
+    a.ui.close()
+    a.ui.end_dialog()
+    if make {
+        match try create_project(a.kinds, a.hub.name, a.hub.folder, cards[a.hub.template].template) {
+            .Ok(p) => { a.front = .Nothing; let path = p.path.clone(); a.add_project(path); a.open_project(path); return }
+            .Err(e) => a.say(.Error, "The project could not be made: ${e.why}")
+        }
+    }
+    if gone { a.front = .Nothing; a.ui.again = true }
+}

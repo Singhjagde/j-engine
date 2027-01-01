@@ -1,189 +1,78 @@
 <!DOCTYPE html>
 <html lang="en"><head><meta charset="utf-8">
 <meta name="viewport" content="width=device-width,initial-scale=1">
-<title>J Engine editor plan</title>
-<meta name="claude:search" content="A plan for J Engine, a game engine and editor laid out like Godot and written in the Blood language. It opens with a clickable drawing of the editor window (2D, 3D and Script views), then lists every planned feature by stage, the tools it is made with, and what is left for later. Dark, blue-grey, like a game editor.">
+<title>J Engine plan</title>
+<meta name="claude:search" content="The plan for J Engine, a free game engine and editor that looks and works like Unity and is written in the Blood language. It shows a picture of the editor, nine building stages with what works and what is still to come, which parts of Unity are planned where, and what stays different. Dark gray, like a game editor.">
 <style>
-body{color-scheme:dark;--out:#1d2229;--panel:#363d4a;--in:#21262e;--in2:#262c36;--ink:#dfe3ea;--dim:#9aa3b2;--acc:#6fb7fa;--red:#fc7f7f;--blue:#8da5f3;--green:#8eef97;--x:#f5334f;--y:#87d602;--z:#298cf5;--gold:#ffdd65}
+body{color-scheme:dark;--bg:#1b1b1b;--band:#282828;--ink:#ececec;--dim:#a9a9a9;--line:#434343;--blue:#6eaef0;--sel:#2c5d87;--ball:#f08a24}
 *{box-sizing:border-box;min-width:0}
-body{margin:0;background:var(--out);color:var(--ink);font:16px/1.55 "Noto Sans","Segoe UI",system-ui,sans-serif;overflow-x:clip}
-.band{padding:clamp(24px,3.5vw,52px) max(4vw,16px)}.band>*{max-width:1240px;margin-inline:auto}
-h1{font-size:clamp(30px,4vw,44px);line-height:1.05;margin-block:0 10px}h2{font-size:clamp(24px,2.6vw,32px);line-height:1.1;margin-block:0 8px}
-p{margin-block:0 14px}.band>p{max-width:1240px}.band>p>span{display:block;max-width:70ch}
-.alt{background:var(--in)}small{font-size:13px;color:var(--dim)}
-#fit{overflow:hidden}#ed{width:1240px;height:740px;transform-origin:0 0;background:var(--out);font-size:14px;line-height:1.3;user-select:none;padding:6px 8px 8px;display:grid;grid-template:38px minmax(0,1fr)/240px minmax(0,1fr) 262px;gap:6px}
-#ed button{font:inherit;color:inherit;background:none;border:0;padding:0;cursor:pointer}
-#ed button:focus-visible,a:focus-visible{outline:2px solid var(--acc);outline-offset:2px}
-#top{grid-column:1/-1;display:flex;align-items:center;justify-content:space-between}
-#top>div{display:flex;gap:18px;align-items:center}#top .menu{width:330px}#top .run{width:330px;justify-content:flex-end;gap:12px}
-.run span.box{display:flex;gap:16px;background:#171b21;border-radius:4px;padding:9px 14px}.run svg{width:15px;height:15px}
-#views button{font-weight:600;font-size:15px;display:flex;gap:6px;align-items:center;height:34px}#views [aria-pressed=true]{color:var(--acc)}
-.col{display:grid;gap:6px;min-height:0}.dock{background:var(--panel);border-radius:4px;display:flex;flex-direction:column;min-height:0;overflow:hidden}
-.tabs{background:#272d37;display:flex;height:32px;flex:none}.tabs span{padding:7px 13px;color:var(--dim)}.tabs .on{background:var(--panel);color:var(--ink);border-top:2px solid var(--acc);padding-top:5px}
-.bar{display:flex;gap:10px;align-items:center;padding:7px 8px;flex:none}.fld{background:var(--in);border-radius:3px;padding:5px 9px;color:var(--dim);flex:1;white-space:nowrap;overflow:hidden}
-.list{background:var(--in);margin:0 5px 5px;border-radius:3px;flex:1;padding:5px 3px;overflow:hidden}
-.row{display:flex!important;width:100%;align-items:center;gap:7px;height:25px;border-radius:3px;padding-right:7px!important;text-align:left}.row i{width:12px;height:12px;border-radius:50%;border:2.5px solid;flex:none}.row b{font-weight:400;flex:1;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}.row em{font-style:normal;color:var(--dim);font-size:12px}
-.row.on{background:#3b4f69}.row i.sq{border-radius:2px}.row i.fo{border-radius:2px;background:currentColor;height:10px;border-color:currentColor}
-#mid{display:grid;grid-template-rows:32px 40px minmax(0,1fr) 126px 32px;background:var(--panel);border-radius:4px;overflow:hidden}
-.tool{display:flex;align-items:center;gap:15px;padding:0 12px}.tool svg{width:17px;height:17px;flex:none}.tool .sel{color:var(--acc)}
-#stage{position:relative;overflow:hidden;background:#12161c}#stage>*{position:absolute;inset:0;width:100%;height:100%}#stage canvas{cursor:grab;touch-action:pan-y}
-[hidden]{display:none!important}.tag{inset:8px auto auto 8px!important;width:auto!important;height:auto!important;background:#0006;border-radius:3px;padding:3px 9px;pointer-events:none}
-#code{margin:0;padding:10px 0;background:#1d2229;font:13.5px/1.55 "JetBrains Mono",Consolas,monospace;overflow:hidden;white-space:pre}#code u{text-decoration:none;display:inline-block;width:44px;text-align:right;margin-right:18px;color:#6d7786}
-.k{color:#ff7085}.t{color:#42ffc2}.f{color:#57b3ff}.s{color:#ffeca1}.c{color:#7e8795}.n{color:#a1ffe0}
-#out{background:var(--in);margin:5px 5px 0;border-radius:3px;padding:8px 12px;font:13px/1.65 "JetBrains Mono",Consolas,monospace;color:#c3cad5}
-.bot{display:flex;gap:20px;align-items:center;padding:0 14px}.bot .on{color:var(--acc)}
-.cat{background:#4a5160;text-align:center;font-weight:600;padding:4px;margin:3px 0;border-radius:2px}.pr{display:grid;grid-template-columns:96px minmax(0,1fr);align-items:center;gap:6px;padding:3px 7px}.pr>span{color:#c8ced8}.pr>div{display:flex;gap:3px}.pr>div>*{background:#191d24;border-radius:3px;padding:4px 6px;flex:1;white-space:nowrap;overflow:hidden}.sec{padding:4px 7px;font-weight:600}
-.stages{display:grid;gap:0;padding:0;margin-block:22px 0;list-style:none}.stages li{display:grid;grid-template-columns:minmax(0,300px) minmax(0,1fr);gap:6px 36px;padding-block:22px;border-top:1px solid #4a5364}
-.stages h3{margin:0 0 4px;font-size:20px;line-height:1.2}.stages h3+p{color:var(--acc);margin:0}.stages ul{margin:0;padding-left:18px;columns:2;column-gap:36px}.stages ul li{display:list-item;border:0;padding:0 0 5px;break-inside:avoid}
-.two{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:36px 56px}.two ul{margin:0;padding-left:18px}.two li{margin-bottom:6px}
-table{border-collapse:collapse;width:100%}td{padding:10px 24px 10px 0;border-top:1px solid #3a424f;vertical-align:top}td:first-child{width:270px;font-weight:600}
-a{color:var(--acc)}
-@media(max-width:760px){.stages li,.two{grid-template-columns:minmax(0,1fr)}.stages ul{columns:1}td{display:block;padding:2px 0 10px}td:first-child{width:auto;padding:10px 0 0}td+td{border:0}#fit{overflow-x:auto}}
+body{margin:0;background:var(--bg);color:var(--ink);font:16px/1.55 Inter,"Segoe UI",system-ui,sans-serif;overflow-x:clip}
+.band{padding:clamp(28px,4vw,56px) max(4vw,16px)}.band>*{max-width:1240px;margin-inline:auto}.alt{background:var(--band)}
+h1{font-size:clamp(32px,4.4vw,50px);line-height:1.05;letter-spacing:-.02em;margin-block:0 12px}
+h2{font-size:clamp(24px,2.8vw,34px);line-height:1.12;letter-spacing:-.01em;margin-block:0 10px}
+h3{font-size:20px;line-height:1.25;margin:0}
+p{margin-block:0 16px}.lead>span{display:block;max-width:68ch}
+img{display:block;width:100%;height:auto;border-radius:6px}
+a{color:var(--blue)}a:focus-visible{outline:2px solid var(--blue);outline-offset:2px}
+.way{display:grid;grid-template-columns:repeat(9,minmax(0,1fr));gap:4px;margin-block:22px 0;padding:0;list-style:none;font-size:13px;line-height:1.3}
+.way li{border-top:8px solid var(--line);padding-top:8px;color:var(--dim)}.way .done{border-color:var(--blue);color:var(--ink)}.way .next{border-color:var(--ball);color:var(--ink)}
+.stage{display:grid;grid-template-columns:minmax(0,290px) minmax(0,1fr);gap:8px 40px;padding-block:24px;border-top:1px solid var(--line)}
+.stage p{color:var(--dim);margin:4px 0 0}.stage b{display:block;font-size:14px;margin-top:8px;color:var(--blue)}.stage.next b{color:var(--ball)}
+.stage ul{margin:0;padding:0;list-style:none;columns:2;column-gap:36px}.stage ul li{break-inside:avoid;padding:0 0 7px 24px;position:relative}
+.stage ul li::before{content:"";position:absolute;left:0;top:7px;width:11px;height:11px;border:2px solid #777;border-radius:3px}
+.stage ul li.ok::before{background:var(--blue);border-color:var(--blue)}.stage ul li.ok::after{content:"";position:absolute;left:4px;top:8px;width:4px;height:7px;border:solid #10161d;border-width:0 2px 2px 0;transform:rotate(40deg)}
+.two{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:36px 56px}.two ul{margin:0;padding-left:18px}.two li{margin-bottom:7px}
+small{font-size:13.5px;color:var(--dim)}
+@media(max-width:760px){.stage,.two{grid-template-columns:minmax(0,1fr)}.stage ul{columns:1}.way{grid-template-columns:repeat(3,minmax(0,1fr));gap:12px 4px}}
 </style></head><body>
-<section class="band" style="padding-bottom:28px">
-<h1>J Engine, laid out like Godot</h1>
-<p><span>This is a drawing of the editor I would build, with everything where Godot has it. Click 2D, 3D and Script, pick things in the tree, or drag the 3D view. The real editor does not exist yet.</span></p>
-<div id="fit"><div id="ed">
-<div id="top"><div class="menu"><span>Scene</span><span>Project</span><span>Debug</span><span>Editor</span><span>Help</span></div>
-<div id="views"><button id="v2" aria-pressed="false">2D</button><button id="v3" aria-pressed="true">3D</button><button id="vs" aria-pressed="false">Script</button><span style="font-weight:600;font-size:15px">Game</span><span style="font-weight:600;font-size:15px">Assets</span></div>
-<div class="run"><span class="box"><svg viewBox="0 0 16 16" fill="#dfe3ea"><path d="M3 1l11 7-11 7z"/></svg><svg viewBox="0 0 16 16" fill="#7d8695"><path d="M3 2h4v12H3zM9 2h4v12H9z"/></svg><svg viewBox="0 0 16 16" fill="#7d8695"><path d="M2 2h12v12H2z"/></svg></span><span style="color:var(--green)">WebGPU</span></div></div>
-<div class="col" style="grid-template-rows:55% minmax(0,1fr)">
-<div class="dock"><div class="tabs"><span class="on">Scene</span><span>Import</span></div><div class="bar"><b style="font-size:20px;line-height:1">+</b><div class="fld">Filter nodes</div></div><div class="list" id="tree"></div></div>
-<div class="dock"><div class="tabs"><span class="on">FileSystem</span></div><div class="bar"><div class="fld">Filter files</div></div><div class="list" id="files"></div></div></div>
-<div id="mid"><div class="tabs"><span class="on" id="tab">level_1</span><span>player</span><span>+</span></div>
-<div class="tool" id="tools"></div>
-<div id="stage"><canvas id="c3"></canvas><canvas id="c2" hidden></canvas><pre id="code" hidden></pre><div class="tag" id="tag">Perspective</div></div>
-<div id="out"></div><div class="bot"><span class="on">Output</span><span>Debugger</span><span>Audio</span><span>Animation</span><span>Shader Editor</span><span style="margin-left:auto;color:var(--dim)">J Engine</span></div></div>
-<div class="dock"><div class="tabs"><span class="on">Inspector</span><span>Node</span><span>History</span></div><div class="bar"><div class="fld" id="who" style="color:var(--ink)"></div></div><div class="bar" style="padding-top:0"><div class="fld">Filter properties</div></div><div class="list" id="insp"></div></div>
-</div></div>
-<p style="margin-top:10px"><small>Drawing with sample content. J Engine gets its own icons, logo and name. Colours will be a setting, with a dark grey and a light theme too.</small></p>
+<section class="band" style="padding-bottom:36px">
+<h1>J Engine: two of nine stages done</h1>
+<p class="lead"><span>A free game engine with an editor that looks and works like Unity, written in the Blood language. You can now build a scene with the mouse and press Play. Next come scripts, so that your objects can do what you tell them.</span></p>
+<img src="editor-0.3.0.png" width="1920" height="1200" alt="The J Engine editor. In the middle a blue ball on a ramp above a tower of orange blocks, at the left the list of objects, at the right the settings of the ball, and below the files with three materials.">
+<ol class="way" id="way"></ol>
 </section>
 
-<section class="band alt"><h2>What I will build, in order</h2>
-<p><span>The editor window comes first, so you can open it early and watch it grow. After each stage you get something to try, and it runs in the browser too.</span></p>
-<ol class="stages" id="st"></ol></section>
+<section class="band alt"><h2>What works, and what comes in which stage</h2>
+<p class="lead"><span>A blue tick means it is built and tested. After every stage there is something new to try, on the desktop and in the browser.</span></p>
+<div id="stages"></div></section>
 
-<section class="band"><h2>What I will make it with</h2>
-<table id="with"></table></section>
+<section class="band"><div class="two">
+<div><h2>After version 1.0</h2><p>Unity has these too. Each is a big job of its own.</p><ul>
+<li>Online multiplayer</li><li>Virtual and augmented reality</li><li>Ray tracing and bounced light in real time</li><li>Plugins for the editor made by other people</li><li>Version control inside the editor</li><li>Visual scripting, by connecting boxes</li><li>Cloud services, such as scores and sign-in</li></ul></div>
+<div><h2>What stays different from Unity</h2><ul>
+<li><b>Scripts are in Blood.</b> There is no C#.</li>
+<li><b>Unity projects do not open in it.</b> Models, pictures and sounds can be imported.</li>
+<li><b>It will not match all of Unity.</b> Large teams have built Unity for about twenty years. Version 1.0 covers what most games use.</li>
+<li><b>It is free, and the code is open.</b></li>
+<li><b>AI can use all of it.</b> Commands in the terminal will do what the mouse can do.</li></ul></div></div></section>
 
 <section class="band alt"><div class="two">
-<div><h2>After version 1.0</h2><p>Godot has these too. They are big jobs of their own, so they come later.</p><ul>
-<li>Online multiplayer</li><li>Drag-and-connect shader editor</li><li>Baked lighting and bounced light</li><li>3D tile maps and cutting shapes out of shapes</li><li>Soft bodies, ragdolls and vehicles</li><li>Inverse kinematics and springy bones</li><li>Video playback and movie recording</li><li>VR and AR</li><li>Editor plugins made by other people</li></ul></div>
-<div><h2>What will be different from Godot</h2><ul>
-<li><b>Scripts are in Blood only.</b> There is no GDScript or C#.</li>
-<li><b>Godot projects will not open in it.</b> Models, pictures and sounds can be imported again.</li>
-<li><b>It will not match all of Godot.</b> Godot has been built by hundreds of people over many years, and its manual describes more than 800 built-in types. Version 1.0 covers what most games use.</li>
-<li><b>AI is built in.</b> Everything you can click, Claude can do too, with commands in the terminal.</li></ul></div></div></section>
-
-<section class="band"><h2>What could go wrong</h2><ul style="padding-left:18px;margin-bottom:0">
-<li><b>Two kinds of graphics code.</b> Browsers and Vulkan read shaders in different formats. The converter is not tested yet, so that is the first thing I do.</li>
-<li><b>Pausing code on a line.</b> Blood comes with no step-by-step debugger. Errors, logs and live values will work. Breakpoints need research, and I will tell you if they are not possible.</li>
-<li><b>Phones.</b> The engine code builds for Android and iPhone but has never run on one. Stage 8 needs a real phone, and iPhone also needs an Apple developer account.</li>
-<li><b>One licence exception.</b> You asked for only original or CC0 assets. Good fonts are rarely CC0, so I would use one with the free Open Font License and record it.</li></ul>
-<p style="margin:26px auto 0"><small>Sources: <a href="https://github.com/godotengine/godot">Godot's code on GitHub</a> (latest release 4.8, MIT licence) and <a href="https://docs.godotengine.org/en/stable/about/list_of_features.html">Godot's official feature list</a>, read on 31 December 2026. J Engine is a separate project and is not connected to Godot.</small></p></section>
+<div><h2>What could go wrong</h2><ul>
+<li><b>Scripts in the browser.</b> The Blood compiler runs on computers only. The browser version of the editor can play scenes but may not be able to build scripts.</li>
+<li><b>Stopping a script on a line.</b> Blood has no step-by-step debugger yet. Messages, errors with their line and live values will work.</li>
+<li><b>Phones.</b> The engine builds for Android and iPhone but has never run on one. Stage 8 needs a real phone, and iPhone also an Apple developer account.</li>
+<li><b>Older browsers.</b> The editor needs WebGPU, which Chrome and Edge have. Firefox and Safari were not tried.</li></ul></div>
+<div><h2>What it is made with</h2><ul>
+<li><b>Engine and editor:</b> Blood 0.0.28. The engine draws its own editor, so it is the same on the desktop and in the browser.</li>
+<li><b>Graphics:</b> Vulkan on computers, WebGPU in browsers.</li>
+<li><b>Physics:</b> our own, in Blood, so that a game runs the same everywhere.</li>
+<li><b>Windows on the desktop:</b> GLFW, a small free library.</li>
+<li><b>Font:</b> Inter, under the free Open Font License. Icons are our own.</li></ul></div></div>
+<p style="margin-top:30px"><small>The list of features follows <a href="https://docs.unity.com/en-us/engine/7000.0/manual">Unity's manual</a>, read in December 2026. J Engine has its own code, name and icons, and is not made by or connected with Unity Technologies. The code is on <a href="https://github.com/Singhjagde/j-engine">GitHub</a>.</small></p></section>
 
 <script>{
-const $=i=>document.getElementById(i),R='#fc7f7f',B='#8da5f3',G='#8eef97',W='#dfe3ea';
+// A star in front means that it works.
 const stages=[
-['The editor window','You can open it, look around and make a project.',['Project manager: new, open, recent, templates','Godot layout: Scene, FileSystem, Inspector, main view, bottom panel','Menus, tabs, docks you can move and resize','Dark and light themes, text at any size','New renderer: WebGPU in the browser, Vulkan on Windows','Editor and project settings']],
-['Building a scene','You can build a room and press Play.',['Scene tree with nodes inside nodes','Drag files from FileSystem into the scene','Move, rotate and scale handles, snapping, grid','Inspector for every setting','Undo and redo with history','Scenes inside scenes, saved as text files','Play, pause, stop, and a Game tab','AI control of all of this, plus screenshots']],
-['Code in Blood','You can write a script on a node and see it change live.',['Script editor: colours, completion, errors, find and replace','Script settings shown in the Inspector','Signals and groups, connected in the Node tab','Input map: keyboard, mouse, gamepad, touch','Output, error list and live values of a running game','Code changes go live without restarting','Speed profiler and built-in help pages']],
-['3D','You can make a good-looking 3D level.',['Realistic materials, .glb model import','Sun, lamp and spot lights with soft shadows','Sky pictures, fog, glow, contact shadows, colour correction','Quality presets from phones to strong PCs','Physics: still, moving, character and trigger bodies, joints, rays','Particles, decals, reflections, 3D text','Level of detail and hiding what is out of view','Custom shaders written as text']],
-['2D','You can make a full 2D game.',['Sprites and frame-by-frame animation','Tile map editor with collisions','2D camera, parallax backgrounds, layers','2D lights and shadows','2D physics with the same body types','Paths, lines, shapes and 2D particles']],
-['Animation, sound and game menus','You can finish a game: moving characters, music, menus.',['Animation timeline for any setting','Character skeletons, blending, state machine, tweens','Sound in 2D and 3D, mixer with effects','Buttons, labels, lists, sliders and layout boxes','Themes for menus, rich text, translations','Path finding so enemies walk round walls']],
-['Easy mode','You can make a shooter with no code.',['Player, weapons and enemies to drag in','Pickups, doors, crates, level blocks that snap together','Triggers, spawn points, win and lose','Health bar, ammo, start and pause menus','Templates: first person, empty 3D, third person, 2D platformer','Asset tab with free CC0 models and sounds']],
-['Export and share','You can give your game to other people.',['Web first: one click makes a folder to upload','Share button','Windows, Linux and Mac programs','Android and iPhone, with on-screen touch controls','Icons, names and versions per platform']],
-['Prove it, then version 1.0','You can trust it.',['A first-person level made only by drag and drop','Tetris made only by AI commands','A test scene that uses every feature','Guides, tutorials and the full manual','Tests on Windows, Linux, Mac and in the browser']]];
-$('st').innerHTML=stages.map((s,i)=>`<li><div><h3>${i+1}. ${s[0]}</h3><p>${s[1]}</p></div><ul>${s[2].map(x=>`<li>${x}</li>`).join('')}</ul></li>`).join('');
-$('with').innerHTML=[
-['Engine, editor and games','Blood 0.0.28. The editor is drawn by the engine itself, the way Godot does it, so the same editor runs on the desktop and in the browser.'],
-['Graphics','WebGPU in the browser, with WebGL 2 for older ones. Vulkan on Windows, Linux and Android, and through MoltenVK on Mac and iPhone.'],
-['3D physics','Box3D. It already passed its tests on Windows, Linux, Mac and in the browser.'],
-['2D physics','Box2D, by the same author. Not tried with Blood yet.'],
-['Sound','miniaudio on computers and phones, Web Audio in the browser.'],
-['Opening the desktop window','GLFW. Already tested on Windows, Linux and Mac.'],
-['Script help','Blood’s own language server, for completion and errors.'],
-['Text','stb_truetype, a small free font reader.'],
-['Browser page','One small JavaScript file, because browsers require it.']].map(r=>`<tr><td>${r[0]}</td><td>${r[1]}</td></tr>`).join('');
-
-const n3=[['Level1',W,0,'Node3D',[0,0,0]],['Sun',R,1,'DirectionalLight3D',[4,8,3]],['WorldEnvironment',W,1,'WorldEnvironment',null],['Floor',R,1,'StaticBody3D',[0,0,0]],['Walls',R,1,'StaticBody3D',[0,0,-5]],['Player',R,1,'CharacterBody3D',[-2.2,0,1.6]],['Camera',R,2,'Camera3D',[-2.2,1.6,1.6]],['Crate',R,1,'RigidBody3D',[1.2,0,.4]],['Crate2',R,1,'RigidBody3D',[2.6,0,-1.4]],['Drone',R,1,'CharacterBody3D',[.4,2.2,-2.6]],['Hud',G,1,'CanvasLayer',null]];
-const n2=[['PlatformLevel',B,0,'Node2D',[0,0]],['Sky',B,1,'Parallax2D',[0,0]],['Ground',B,1,'TileMapLayer',[0,0]],['Player',B,1,'CharacterBody2D',[118,390]],['Picture',B,2,'AnimatedSprite2D',[0,0]],['Camera',B,2,'Camera2D',[0,0]],['Coins',B,1,'Node2D',[0,0]],['Coin1',B,2,'Area2D',[366,300]],['Coin2',B,2,'Area2D',[432,300]],['Hud',G,1,'CanvasLayer',null]];
-let nodes=n3,pick=7;
-const files=[['project',W,0,'fo'],['assets','#7fb8ea',1,'fo'],['crate.glb',R,2,'sq'],['drone.glb',R,2,'sq'],['scenes','#7fb8ea',1,'fo'],['level_1.scene',W,2,'sq'],['player.scene',W,2,'sq'],['scripts','#7fb8ea',1,'fo'],['player.blood',B,2,'sq'],['drone.blood',B,2,'sq']];
-$('files').innerHTML=files.map(f=>`<div class="row" style="padding-left:${8+f[2]*17}px"><i class="${f[3]}" style="color:${f[1]}"></i><b>${f[0]}</b></div>`).join('');
-$('out').innerHTML='J Engine editor started (WebGPU)<br>Scene level_1 opened, 11 nodes<br><span style="color:var(--green)">player.blood changed and went live</span><br>Player: jumped';
-const ic={sel:'M3 1l10 7-5 1-2 5z',mv:'M8 0l3 3H9v4h4V5l3 3-3 3V9H9v4h2l-3 3-3-3h2V9H3v2L0 8l3-3v2h4V3H5z',ro:'M8 2a6 6 0 105.7 4H11.500a4 4 0 11-1.500-1.500L8 6h6V0l-2 2.500A6 6 0 008 2z',sc:'M1 15V9h2v2.500L11.500 3H9V1h6v6h-2V4.500L4.500 13H7v2z',lk:'M3 7h1V5a4 4 0 018 0v2h1v8H3zM6 7h4V5a2 2 0 00-4 0z',sn:'M2 1h4v7a2 2 0 004 0V1h4v7a6 6 0 01-12 0z'};
-$('tools').innerHTML=Object.entries(ic).map(([k,d])=>`<svg viewBox="0 0 16 16" fill="currentColor" class="${k=='mv'?'sel':''}"><path d="${d}"/></svg>`).join('')+'<span style="margin-left:10px">Transform</span><span>View</span>';
-const box=(l,v)=>`<div class="pr"><span>${l}</span><div>${v}</div></div>`,xyz=(l,a)=>box(l,a.map((n,i)=>`<span><b style="color:${['var(--x)','var(--y)','var(--z)'][i]};font-weight:600">${'xyz'[i]}</b> ${+n.toFixed(2)}</span>`).join(''));
-function tree(){
- $('tree').innerHTML=nodes.map((n,i)=>`<button class="row${i==pick?' on':''}" data-i="${i}" style="padding-left:${8+n[2]*17}px"><i style="color:${n[1]}"></i><b>${n[0]}</b>${n[3].startsWith('Character')?'<em>script</em>':''}</button>`).join('');
- const n=nodes[pick],t=n[3];$('who').textContent=n[0]+'  ('+t+')';let h=`<div class="cat">${t}</div>`;
- if(t=='RigidBody3D')h+=box('Mass','<span>12 kg</span>')+box('Friction','<span>0.6</span>')+box('Bounce','<span>0.1</span>');
- else if(t.startsWith('Character'))h+=box('Speed',`<span>${nodes==n2?'260 px/s':'5 m/s'}</span>`)+box('Jump',`<span>${nodes==n2?520:4.5}</span>`)+box('Health','<span>100</span>');
- else if(t=='DirectionalLight3D')h+=box('Colour','<span style="background:#fff1d2;color:#222">fff1d2</span>')+box('Energy','<span>1.2</span>')+box('Shadow','<span>On</span>');
- else if(t=='Camera3D')h+=box('View angle','<span>75°</span>')+box('Current','<span>On</span>');
- else if(t=='WorldEnvironment')h+=box('Sky','<span>day.hdr</span>')+box('Fog','<span>Off</span>')+box('Glow','<span>On</span>');
- else if(t=='StaticBody3D')h+=box('Friction','<span>0.8</span>')+box('Material','<span>concrete</span>');
- else if(t=='CanvasLayer')h+=box('Layer','<span>1</span>');
- else if(t=='TileMapLayer')h+=box('Tile set','<span>grass</span>')+box('Collision','<span>On</span>');
- if(n[4])h+=nodes==n2?'<div class="cat">Node2D</div>'+xyz('Position',n[4])+box('Rotation','<span>0°</span>')+xyz('Scale',[1,1]):'<div class="cat">Node3D</div>'+xyz('Position',n[4])+xyz('Rotation',[0,pick==7?18:0,0])+xyz('Scale',[1,1,1]);
- h+='<div class="cat">Node</div>'+box('Script',`<span>${n[0]=='Player'?'player.blood':n[0]=='Drone'?'drone.blood':'empty'}</span>`)+'<div class="sec">Process</div><div class="sec">Groups</div>';
- $('insp').innerHTML=h}
-$('tree').onclick=e=>{const b=e.target.closest('[data-i]');if(b){pick=+b.dataset.i;tree();draw()}};
-
-const K=(c,s)=>`<span class="${c}">${s}</span>`;
-$('code').innerHTML=[K('c','/// Moves the player and makes it jump.'),`${K('k','namespace')} player`,'',`${K('k','pub struct')} ${K('t','Player')} {`,`    ${K('c','/// Shown in the Inspector.')}`,`    speed: ${K('t','f32')} = ${K('n','5.0')}`,`    jump: ${K('t','f32')} = ${K('n','4.5')}`,'}','',`${K('k','pub fn')} ${K('f','physics')}(${K('k','mut')} self: ${K('t','Player')}, ${K('k','mut')} body: ${K('t','CharacterBody3D')}, dt: ${K('t','f32')}) {`,`    ${K('k','if')} !body.${K('f','on_floor')}() {`,'        body.velocity.y -= body.gravity * dt','    }',`    ${K('k','if')} input.${K('f','pressed')}(${K('s','"jump"')}) && body.${K('f','on_floor')}() {`,'        body.velocity.y = self.jump','    }',`    ${K('k','let')} way = input.${K('f','direction')}(${K('s','"left"')}, ${K('s','"right"')}, ${K('s','"forward"')}, ${K('s','"back"')})`,'    body.velocity.x = way.x * self.speed','    body.velocity.z = way.y * self.speed',`    body.${K('f','slide')}(dt)`,'}'].map((l,i)=>`<u>${i+1}</u>${l}`).join('\n');
-
-let yaw=.62,pitch=.36,view='3';
-function size(c){const r=devicePixelRatio>1?2:1.5,w=c.offsetWidth,h=c.offsetHeight;c.width=w*r;c.height=h*r;const g=c.getContext('2d');g.setTransform(r,0,0,r,0,0);return[g,w,h]}
-function draw3(){
- const[g,w,h]=size($('c3'));if(!w)return;
- const cy=Math.cos(yaw),sy=Math.sin(yaw),cp=Math.cos(pitch),sp=Math.sin(pitch),D=11.5,F=h*1.25;
- const cam=p=>{const x=p[0]*cy-p[2]*sy,z=p[0]*sy+p[2]*cy,y=p[1]-.7;return[x,y*cp-z*sp,D-(y*sp+z*cp)]};
- const to=c=>[w/2+c[0]/c[2]*F,h/2-c[1]/c[2]*F];
- const hor=h/2-Math.tan(pitch)*F,sk=g.createLinearGradient(0,Math.min(hor-260,-10),0,hor);
- sk.addColorStop(0,'#3f6fa8');sk.addColorStop(1,'#c9dcea');g.fillStyle=sk;g.fillRect(0,0,w,h);
- const gr=g.createLinearGradient(0,hor,0,h);gr.addColorStop(0,'#8d949c');gr.addColorStop(.35,'#4b4f56');gr.addColorStop(1,'#33363c');g.fillStyle=gr;g.fillRect(0,hor,w,h);
- const line=(a,b,c,lw)=>{let p=cam(a),q=cam(b);const n=.4;if(p[2]<n&&q[2]<n)return;if(p[2]<n||q[2]<n){const t=(n-p[2])/(q[2]-p[2]),m=p.map((v,i)=>v+(q[i]-v)*t);p[2]<n?p=m:q=m}const s=to(p),e=to(q);g.strokeStyle=c;g.lineWidth=lw;g.beginPath();g.moveTo(...s);g.lineTo(...e);g.stroke()};
- for(let i=-14;i<=14;i++){const c=i%5?'#ffffff17':'#ffffff33';line([i,0,-14],[i,0,14],c,1);line([-14,0,i],[14,0,i],c,1)}
- const poly=(ps,c)=>{const q=ps.map(cam);if(q.some(p=>p[2]<.4))return;g.fillStyle=c;g.beginPath();q.forEach((p,i)=>g[i?'lineTo':'moveTo'](...to(p)));g.closePath();g.fill()};
- poly([[-6,.005,-5],[6,.005,-5],[6,.005,5],[-6,.005,5]],'#8b8478');
- for(let i=-6;i<=6;i++)line([i,.01,-5],[i,.01,5],'#0000001c',1);for(let i=-5;i<=5;i++)line([-6,.01,i],[6,.01,i],'#0000001c',1);
- line([-14,.02,0],[14,.02,0],'#f5334f',1.6);line([0,.02,-14],[0,.02,14],'#298cf5',1.6);
- const boxes=[];const bx=(c,s,r,col,id)=>boxes.push({c,s,r,col,id});
- bx([0,1.1,-5],[12.2,2.200,.3],0,[196,92,74],4);bx([-6,1.1,-2],[.3,2.200,6],0,[196,92,74],4);bx([4.6,.45,-4],[2.400,.9,1.600],0,[214,170,92],4);
- bx([1.2,.5,.4],[1,1,1],.31,[186,134,78],7);bx([2.6,.65,-1.4],[1.300,1.300,1.300],-.3,[170,120,70],8);
- bx([-2.2,.55,1.6],[.5,1.100,.36],.2,[70,130,210],5);bx([-2.2,1.32,1.6],[.36,.36,.36],.2,[232,190,150],5);
- bx([.4,2.2,-2.6],[.8,.32,.8],.5,[62,70,86],9);bx([.4,2.2,-2.18],[.3,.16,.1],.5,[255,90,80],9);
- for(const b of boxes)if(b.id!=4){const a=b.s[0]*.62,k=b.c[1]-b.s[1]/2,o=[b.c[0]-k*.35,b.c[2]-k*.2],ps=[];for(let i=0;i<16;i++)ps.push([o[0]-.12+Math.cos(i/8*Math.PI)*a,.02,o[1]-.1+Math.sin(i/8*Math.PI)*a]);poly(ps,'#0000004d')}
- const L=[.45,.8,.4],faces=[];
- for(const b of boxes){const c=Math.cos(b.r),s=Math.sin(b.r),v=(x,y,z)=>{x*=b.s[0]/2;y*=b.s[1]/2;z*=b.s[2]/2;return[b.c[0]+x*c+z*s,b.c[1]+y,b.c[2]-x*s+z*c]};
-  for(const[n,q]of[[[0,1,0],[[-1,1,-1],[1,1,-1],[1,1,1],[-1,1,1]]],[[1,0,0],[[1,-1,-1],[1,1,-1],[1,1,1],[1,-1,1]]],[[-1,0,0],[[-1,-1,-1],[-1,1,-1],[-1,1,1],[-1,-1,1]]],[[0,0,1],[[-1,-1,1],[1,-1,1],[1,1,1],[-1,1,1]]],[[0,0,-1],[[-1,-1,-1],[1,-1,-1],[1,1,-1],[-1,1,-1]]]]){
-   const wn=[n[0]*c+n[2]*s,n[1],-n[0]*s+n[2]*c],ps=q.map(p=>v(...p)),cs=ps.map(cam),m=[0,1,2].map(i=>(cs[0][i]+cs[2][i])/2);
-   const vn=[wn[0]*cy-wn[2]*sy,0,0];vn[1]=wn[1]*cp-(wn[0]*sy+wn[2]*cy)*sp;vn[2]=-(wn[1]*sp+(wn[0]*sy+wn[2]*cy)*cp);
-   if(vn[0]*m[0]+vn[1]*m[1]+vn[2]*m[2]>=0||cs.some(p=>p[2]<.4))continue;
-   const lit=.5+.6*Math.max(0,wn[0]*L[0]+wn[1]*L[1]+wn[2]*L[2]);faces.push({ps,z:Math.hypot(...cam(b.c))+(b.id==4?3:0),lit,b})}}
- faces.sort((a,b)=>b.z-a.z);
- for(const f of faces){poly(f.ps,`rgb(${f.b.col.map(v=>Math.min(255,v*f.lit|0))})`);const e=[...f.ps,f.ps[0]],on=f.b.id==pick;for(let i=0;i<4;i++)line(e[i],e[i+1],on?'#ff9d3c':'#0000002e',on?2:1);if(f.b.id==7||f.b.id==8){line(f.ps[0],f.ps[2],'#00000030',2)}}
- const n=nodes[pick],P=n[4];if(P&&pick){const o=[P[0],P[1]+(n[3]=='RigidBody3D'?.5:.05),P[2]];[[1.5,0,0,'#f5334f'],[0,1.5,0,'#87d602'],[0,0,1.5,'#298cf5']].forEach(a=>{const e=[o[0]+a[0],o[1]+a[1],o[2]+a[2]];line(o,e,a[3],3);const p=cam(o),q=cam(e);if(p[2]<.4||q[2]<.4)return;const s=to(p),t=to(q),an=Math.atan2(t[1]-s[1],t[0]-s[0]);g.fillStyle=a[3];g.beginPath();g.moveTo(t[0]+Math.cos(an)*13,t[1]+Math.sin(an)*13);g.lineTo(t[0]+Math.cos(an+1.7)*7,t[1]+Math.sin(an+1.7)*7);g.lineTo(t[0]+Math.cos(an-1.7)*7,t[1]+Math.sin(an-1.7)*7);g.fill()})}
- const gx=w-56,gy=56;[[1,0,0,'#f5334f','X'],[0,1,0,'#87d602','Y'],[0,0,1,'#298cf5','Z']].map(a=>[a[0]*cy-a[2]*sy,a[1]*cp-(a[0]*sy+a[2]*cy)*sp,a[1]*sp+(a[0]*sy+a[2]*cy)*cp,a[3],a[4]]).sort((a,b)=>a[2]-b[2]).forEach(a=>{const x=gx+a[0]*32,y=gy-a[1]*32;g.strokeStyle=g.fillStyle=a[3];g.lineWidth=2.500;g.beginPath();g.moveTo(gx,gy);g.lineTo(x,y);g.stroke();g.beginPath();g.arc(x,y,9.500,0,7);g.fill();g.fillStyle='#10141a';g.font='600 12px "Noto Sans",sans-serif';g.textAlign='center';g.fillText(a[4],x,y+4.500)})}
-function draw2(){
- const[g,w,h]=size($('c2'));if(!w)return;g.fillStyle='#2b3038';g.fillRect(0,0,w,h);
- const T=34,x0=70,y0=46,W2=17,H2=9;g.fillStyle='#6db4e6';g.fillRect(x0,y0,T*W2,T*H2);
- g.fillStyle='#9ccdf0';for(const[x,y,r]of[[3,2,22],[3.8,1.8,28],[4.700,2.100,20],[11,1.500,18],[11.700,1.300,24]]){g.beginPath();g.arc(x0+x*T,y0+y*T,r,0,7);g.fill()}
- g.fillStyle='#4f93c4';g.beginPath();g.moveTo(x0,y0+T*7);for(let i=0;i<=W2;i++)g.lineTo(x0+i*T,y0+T*(5.700+Math.sin(i*.9)*.8));g.lineTo(x0+T*W2,y0+T*7);g.fill();
- const tile=(x,y,t)=>{g.fillStyle='#8a5a3a';g.fillRect(x0+x*T,y0+y*T,T,T);g.fillStyle='#7a4d30';g.fillRect(x0+x*T+7,y0+y*T+17,7,6);g.fillRect(x0+x*T+21,y0+y*T+24,6,5);if(t){g.fillStyle='#69b53f';g.fillRect(x0+x*T,y0+y*T,T,9)}};
- for(let x=0;x<W2;x++)if(x<10||x>11){tile(x,7,1);tile(x,8,0)}for(const[x,y]of[[5,5],[6,5],[7,5],[12,4],[13,4]])tile(x,y,1);
- g.fillStyle='#ffd23f';for(const[x,y]of[[5.500,4.400],[6.500,4.400],[7.500,4.400],[12.500,3.400],[13.500,3.400]]){g.beginPath();g.ellipse(x0+x*T,y0+y*T,7,9,0,0,7);g.fill()}
- const px=x0+2*T,py=y0+5.800*T;g.fillStyle='#e8504a';g.fillRect(px,py,T,T*1.200);g.fillStyle='#fff';g.fillRect(px+17,py+8,6,8);g.fillRect(px+26,py+8,6,8);g.fillStyle='#222';g.fillRect(px+20,py+11,3,5);g.fillRect(px+29,py+11,3,5);
- g.strokeStyle='#ffffff14';g.lineWidth=1;for(let x=0;x<=W2;x++){g.beginPath();g.moveTo(x0+x*T,y0);g.lineTo(x0+x*T,y0+T*H2);g.stroke()}for(let y=0;y<=H2;y++){g.beginPath();g.moveTo(x0,y0+y*T);g.lineTo(x0+W2*T,y0+y*T);g.stroke()}
- g.strokeStyle='#ff9d3c';g.lineWidth=2;g.strokeRect(px-2,py-2,T+4,T*1.200+4);g.fillStyle='#ff9d3c';for(const a of[0,.5,1])for(const b of[0,.5,1])if(a!=.5||b!=.5){g.beginPath();g.arc(px-2+a*(T+4),py-2+b*(T*1.200+4),4.500,0,7);g.fill()}
- g.strokeStyle='#8da5f3';g.strokeRect(x0,y0,T*W2,T*H2);
- g.fillStyle='#20252d';g.fillRect(0,0,w,20);g.fillRect(0,0,20,h);g.fillStyle='#9aa3b2';g.font='11px "Noto Sans",sans-serif';for(let i=0;i<14;i++)g.fillText(i*100,x0+i*52,14)}
-const draw=()=>view=='3'?draw3():view=='2'&&draw2();
-function show(v){view=v;const was=nodes;nodes=v=='2'?n2:n3;if(v=='s')pick=5;else if(nodes!=was||pick==5)pick=v=='2'?3:7;tree();for(const[b,k,el]of[['v2','2','c2'],['v3','3','c3'],['vs','s','code']]){$(b).setAttribute('aria-pressed',v==k);$(el).hidden=v!=k}$('tag').hidden=v!='3';$('tab').textContent=v=='2'?'platform_level':v=='s'?'player.blood':'level_1';$('tools').style.visibility=v=='s'?'hidden':'';draw()}
-$('v2').onclick=()=>show('2');$('v3').onclick=()=>show('3');$('vs').onclick=()=>show('s');
-let drag=null;const c3=$('c3');c3.onpointerdown=e=>{drag=[e.clientX,e.clientY];c3.setPointerCapture(e.pointerId)};c3.onpointermove=e=>{if(!drag)return;yaw-=(e.clientX-drag[0])*.006;pitch=Math.max(.08,Math.min(1.300,pitch+(e.clientY-drag[1])*.005));drag=[e.clientX,e.clientY];draw3()};c3.onpointerup=c3.onpointercancel=()=>drag=null;
-const fit=()=>{const w=$('fit').clientWidth,s=Math.max(w/1240,.5);$('ed').style.transform=`scale(${s})`;$('ed').style.marginRight=(1240*(s-1))+'px';$('fit').style.height=740*s+'px'};
-const ro=new ResizeObserver(fit);ro.observe($('fit'));fit();show(['2','s'].includes(location.hash.slice(1))?location.hash.slice(1):'3');
+['The editor window','Open it, look around and make a project.','done',['*List of projects with templates','*Menus, tabs and windows that you can move, dock or let float','*Saved layouts, dark and light theme, text at any size','*Every shortcut can change','*Project settings and preferences','*The same editor on the desktop and in the browser']],
+['Building a scene','Put a scene together with the mouse, and play it.','done',['*Objects with components, in the Hierarchy','*Move, rotate, scale and Rect tools, with snapping','*Scene view: fly, orbit, 2D, wireframe, icons','*Inspector, also for several objects at once','*Prefabs: overrides, variants, prefabs in prefabs','*Tags, layers, and hiding or locking in the view','*Project window with search, drag and drop','*Undo history','*Play, Pause and Step, Game window, statistics','*Console']],
+['Scripts in Blood','Write a script and see the change at once.','next',['New scripts from the menu, as components','Fields of a script in the Inspector','Mistakes in the Console, with file and line','Changes without restarting the editor','Start, Update, collisions, triggers and timers','Making and removing objects and prefabs while playing','Input: keyboard, mouse, gamepad, touch','Data files for items, enemies and levels','Which layers hit each other','Profiler: what takes how long','Commands for AI: change scenes, play, take pictures']],
+['3D worlds','Build a good-looking 3D level.','begun',['*Materials with color, pictures, metal, glow and glass','*Sun, lamps and spotlights with soft shadows','*3D physics: bodies, colliders, triggers, joints','Models from .glb and .fbx files','Sky pictures, fog, reflections','Glow, color correction, soft corners, blur','Terrain with trees and grass','Particles, trails, lines, decals, lens flares','Baked light and area lights','Shader Graph','Path finding, so that enemies walk around walls','Simpler models far away, and nothing drawn that is hidden','Ragdolls and wind']],
+['2D','Make a full 2D game.','',['*Flat view and sprites','Cutting pictures into sprites, sprite atlas','Tilemaps with a palette','Sorting layers','2D physics and joints','2D lights and shadows','Animation from pictures','Sharp pixels for retro games']],
+['Animation, sound and game menus','Finish a game: moving characters, music, menus.','',['Animation window for any value','Animator with states and blending','Skeletons, shared between characters','Timeline for film scenes','Cameras that follow by themselves','Sound in 2D and 3D, mixer and effects','Canvas: text, buttons, sliders, lists','Other languages','Video']],
+['Easy mode','Make a shooter without code.','',['Player, weapons and enemies to drag in','Pickups, doors, crates, level blocks that snap together','Win, lose, health, ammo, start and pause menus','Templates: first person, third person, 2D platformer','Free models and sounds','Scene templates of your own']],
+['Build and share','Give your game to other people.','',['Build Profiles','Web: a folder to upload, or one file','Windows, Linux and Mac programs','Android and iPhone, with controls on the screen','Icon, name and version for each','Packages to share parts between projects']],
+['Prove it, then version 1.0','Trust it.','',['A 3D level made only by drag and drop','A whole game made only by AI commands','A test scene that uses every feature','Guides, tutorials and a full manual','*Tests on Windows, Linux, Mac and in Chrome at every change']]];
+const word={done:'Done',next:'Next',begun:'Begun'};
+document.getElementById('way').innerHTML=stages.map((s,i)=>`<li class="${s[2]}">${i+1}. ${s[0]}</li>`).join('');
+document.getElementById('stages').innerHTML=stages.map((s,i)=>`<div class="stage ${s[2]}"><div><h3>${i+1}. ${s[0]}</h3><p>${s[1]}</p>${word[s[2]]?`<b>${word[s[2]]}</b>`:''}</div><ul>${s[3].map(x=>x[0]=='*'?`<li class="ok">${x.slice(1)}</li>`:`<li>${x}</li>`).join('')}</ul></div>`).join('');
 }</script></body></html>

@@ -1,0 +1,7 @@
+/// Scenes: objects, the components on them, their files and the history of changes. Nothing here
+/// draws or moves anything, so the editor, the command line and the game can all use it.
+Package {
+    name: "scene"
+    deps: [Dep { name: "math", source: .Blood, caps: [] }]
+    caps: []
+}

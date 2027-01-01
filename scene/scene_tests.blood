@@ -1,0 +1,221 @@
+/// Objects, files and undo, without any window.
+namespace scene_tests
+
+priv fn kinds() -> scene.Kinds fails { scene.BadTable } { scene.Kinds.standard()? }
+
+priv fn near(a: math.DVec3, b: math.DVec3) -> bool { a.distance(b) < 0.0001 }
+priv fn v(x: f64, y: f64, z: f64) -> math.DVec3 { math.DVec3 { x, y, z } }
+
+test "every field of the table starts with a value that fits" {
+    let k = kinds()?
+    assert k.list.len() > 15
+    for i in 1..k.list.len() {
+        let p = k.make_at(i)
+        let kind = k.list[i]
+        assert !kind.about.is_empty() && !kind.icon.is_empty() && !kind.label.is_empty()
+        for n in kind.needs { assert k.find(n).is_some() }
+        for n in 0..kind.fields.len() {
+            let f = kind.fields[n]
+            let bytes = std.bytes.of_str(p.values[n].write(f.type))
+            assert f.type.read(std.json.Cursor.new(bytes)) == .Some(p.values[n].clone())
+            if f.when is .Some(w) { assert kind.fields.any({ x => x.key == w.key }) }
+        }
+    }
+    assert k.picked(k.make("Camera"), "projection") == "Perspective" && k.number(k.make("Rigidbody"), "mass") == 1.0
+}
+
+test "a field shows only when the others say so" {
+    let k = kinds()?
+    let p = k.make("Camera")
+    assert k.shows(p, k.field(p, "field_of_view")) && !k.shows(p, k.field(p, "size"))
+    k.set(mut p, "projection", .Pick(1))
+    assert !k.shows(p, k.field(p, "field_of_view")) && k.shows(p, k.field(p, "size"))
+    let l = k.make("Light")
+    k.set(mut l, "type", .Pick(0))
+    assert !k.shows(l, k.field(l, "range")) && !k.shows(l, k.field(l, "strength"))
+    k.set(mut l, "type", .Pick(2))
+    k.set(mut l, "shadows", .Pick(1))
+    assert k.shows(l, k.field(l, "range")) && k.shows(l, k.field(l, "strength"))
+}
+
+test "names for people" {
+    assert scene.words("field_of_view") == "Field of View" && scene.words("is_trigger") == "Is Trigger" && scene.words("use_2d") == "Use 2D"
+    assert scene.name_words("BoxCollider") == "Box Collider" && scene.name_words("Rigidbody2D") == "Rigidbody 2D" && scene.name_words("Light") == "Light"
+    assert scene.near("mas", ["mass", "drag"]) == " (did you mean \"mass\"?)" && scene.near("color", ["mass"]).is_empty()
+    assert scene.number_text(-0.25) == "-0.25" && scene.number_text(3.0) == "3" && scene.number_text(0.1 + 0.2) == "0.3" && scene.number_text(-0.0) == "0"
+}
+
+test "angles turn as in Unity, and come back" {
+    // Turning 90 degrees around y looks to the right, around x looks down, around z tilts to the left.
+    assert near(scene.turn_of(v(0.0, 90.0, 0.0)).mul_vec3(v(0.0, 0.0, 1.0)), v(1.0, 0.0, 0.0))
+    assert near(scene.turn_of(v(90.0, 0.0, 0.0)).mul_vec3(v(0.0, 0.0, 1.0)), v(0.0, -1.0, 0.0))
+    assert near(scene.turn_of(v(0.0, 0.0, 90.0)).mul_vec3(v(1.0, 0.0, 0.0)), v(0.0, 1.0, 0.0))
+    for e in [v(50.0, -30.0, 0.0), v(10.0, 20.0, 30.0), v(-80.0, 170.0, -120.0), v(0.0, 0.0, 0.0), v(90.0, 40.0, 0.0), v(-90.0, 15.0, 0.0), v(89.0, 1.0, 2.0)] { assert near(scene.euler_of(scene.turn_of(e), e), e) }
+    // A full turn goes on counting instead of jumping back.
+    assert near(scene.euler_of(scene.turn_of(v(0.0, 370.0, 0.0)), v(0.0, 365.0, 0.0)), v(0.0, 370.0, 0.0))
+    assert near(scene.euler_of(scene.turn_of(v(100.0, 0.0, 0.0)), v(95.0, 0.0, 0.0)), v(100.0, 0.0, 0.0))
+}
+
+priv fn family() -> scene.Scene fails { scene.BadTable } {
+    let s = scene.Scene.start(kinds()?)
+    let a = s.add(scene.Object { name: "House", place: scene.Place.at(10.0, 0.0, 0.0) })
+    let b = s.add(scene.Object { name: "Roof", place: scene.Place.at(0.0, 3.0, 0.0) }, a)
+    let _ = s.add(scene.Object { name: "Chimney", place: scene.Place.at(1.0, 1.0, 0.0) }, b)
+    s.change(a, { mut o => o.place.set_euler(math.DVec3 { x: 0.0, y: 90.0, z: 0.0 }) })
+    s.change(a, { mut o => o.place.scale = math.DVec3 { x: 2.0, y: 2.0, z: 2.0 } })
+    s
+}
+
+test "places inside places" {
+    let s = family()?
+    let chimney = s.find("House/Roof/Chimney")
+    assert chimney == s.find("Chimney") && chimney == s.find("#$chimney") && s.find("Nobody") == 0 && s.find("#99") == 0
+    // Up by 3 and 1, doubled; to the right of a house that looks right is behind it.
+    assert near(s.position(chimney), v(10.0, 8.0, -2.0))
+    assert s.path(chimney) == "House/Roof/Chimney" && s.family(s.find("House")).len() == 3
+    assert [x.1 for x in s.order({ _ => true })] == [0u64, 0, 0, 1, 2] && s.order({ _ => false }).len() == 3
+    // Moved out, it stays where it is in the scene.
+    assert s.move_to([chimney], 0, 1)
+    assert near(s.position(chimney), v(10.0, 8.0, -2.0)) && near(s.place(chimney).scale, v(2.0, 2.0, 2.0)) && near(s.place(chimney).euler, v(0.0, 90.0, 0.0))
+    assert s.roots[1] == chimney && s.rank(chimney) == 1
+    // Nothing goes inside itself.
+    assert !s.move_to([s.find("House")], s.find("Roof"), 0) && s.has(s.find("Roof"))
+    s.set_position(s.find("Roof"), v(0.0, 1.0, 0.0))
+    assert near(s.position(s.find("House/Roof")), v(0.0, 1.0, 0.0))
+    s.change(s.find("House"), { mut o => o.on = false })
+    assert !s.is_on(s.find("Roof")) && s.is_on(chimney)
+}
+
+priv fn names(s: scene.Scene) -> str { std.text.join([s.name(i) for i in s.roots], "") }
+
+test "the order of brothers and sisters" {
+    let s = scene.Scene { light: kinds()?.make("Lighting") }
+    let ids: Vec<u64> = []
+    for n in ["a", "b", "c", "d"] { ids.push(s.add(scene.Object { name: n.clone() })) }
+    assert s.move_to([ids[3], ids[0]], 0, 2) && names(s) == "badc"
+    assert s.move_to([ids[1]], 0, 4) && names(s) == "adcb"
+    assert s.move_to([ids[2]], ids[3], 9) && names(s) == "adb" && s.kids(ids[3]) == [ids[2]]
+    assert s.free_name("a", 0) == "a (1)" && s.free_name("new", 0) == "new"
+    let _ = s.add(scene.Object { name: "a (1)" })
+    assert s.free_name("a (1)", 0) == "a (2)" && s.free_name("a", 0) == "a (2)"
+}
+
+test "a scene file holds everything and only what matters" {
+    let k = kinds()?
+    let s = family()?
+    let roof = s.find("Roof")
+    let body = k.make("Rigidbody")
+    k.set(mut body, "mass", .Number(2.5))
+    k.set(mut body, "freeze_rotation", .Bits(5))
+    s.change(roof, { mut o => o.parts.push(body.clone()); o.tag = "Player"; o.layer = 8; o.still = true })
+    let text = s.save(k, "0.3.0")
+    assert text.contains("{\"component\": \"Rigidbody\", \"mass\": 2.5, \"freeze_rotation\": [\"X\", \"Z\"]}") && text.contains("{\"component\": \"Camera\"}")
+    assert !text.contains("\"lighting\"") && !text.contains("\"scale\": [1")
+    let problems: Vec<str> = []
+    let t = scene.Scene.load(k, text, mut problems)?
+    assert problems.is_empty() && !t.is_changed() && t.save(k, "0.3.0") == text
+    assert t.len() == s.len() && t.copy_of(roof) == s.copy_of(roof)
+    // A new object does not take a number that was used.
+    assert t.add(scene.Object {}) > roof
+}
+
+test "mistakes in a scene file are named, and the rest is kept" {
+    let k = kinds()?
+    let text = r#"{"engine": "9", "lightning": 1, "objects": [
+      {"id": 4, "name": "Ball", "position": [1, 2], "colour": "red", "components": [
+        {"component": "Rigidbody", "mas": 3, "mass": "heavy"}, {"component": "SphereColider", "radius": 2}, {"component": "Light", "enabled": false}]},
+      {"id": 4, "name": "Other"}]}"#
+    let problems: Vec<str> = []
+    let s = scene.Scene.load(k, text, mut problems)?
+    let all = std.text.join(problems, "\n")
+    assert problems.len() == 7 && all.contains("did you mean \"lighting\"?") && all.contains("objects[0] \"Ball\": \"position\" must be a list of 3 numbers")
+    assert all.contains("objects[0] \"Ball\" > components[0] Rigidbody: \"mas\" is no field of Rigidbody (did you mean \"mass\"?)") && all.contains("\"mass\" must be a number of 0.0001 or more")
+    assert all.contains("did you mean \"SphereCollider\"?") && all.contains("belongs to \"Ball\" too")
+    // Nothing that it did not understand is lost.
+    let again = s.save(k, "0.3.0")
+    assert again.contains("\"colour\": \"red\"") && again.contains("{\"component\": \"SphereColider\", \"radius\": 2}") && again.contains("\"mas\": 3") && again.contains("\"enabled\": false")
+    for bad in ["", "{", "[]", "{\"objects\": 3}", "{\"objects\": []} more"] { let none: Vec<str> = []; assert (try scene.Scene.load(k, bad, mut none)) is .Err(_) }
+    let none: Vec<str> = []
+    assert (try scene.Scene.load(k, "{\n\"objects\": [,]}", mut none)) is .Err(e) && e.why.starts_with("Line 2, column 13:")
+}
+
+test "copies point to each other and not to the originals" {
+    let k = kinds()?
+    k.add("# Door | Scripts | c-script | Opens. |\nkey | object | 0 |\nothers | list object | [] |")?
+    let s = family()?
+    let (house, roof, camera) = (s.find("House"), s.find("Roof"), s.find("Main Camera"))
+    let door = k.make("Door")
+    k.set(mut door, "key", .Object(roof))
+    k.set(mut door, "others", .List([.Object(camera), .Object(house)]))
+    s.change(house, { mut o => o.parts.push(door.clone()) })
+    let problems: Vec<str> = []
+    let new = s.load_some(k, s.save_some(k, [house]), 0, mut problems)?
+    assert problems.is_empty() && new.len() == 1 && new[0] != house && s.roots.len() == 4
+    let copy = s.copy_of(new[0])
+    let to = k.object(copy.parts[0], "key")
+    assert to != roof && s.parent(to) == new[0] && s.name(to) == "Roof"
+    assert copy.parts[0].values[1] == .List([.Object(camera), .Object(new[0])])
+}
+
+test "undo and redo bring back objects, their order and what was chosen" {
+    let k = kinds()?
+    let s = scene.Scene.start(k)
+    let h = scene.History.default()
+    let empty = s.save(k, "1")
+    assert !h.commit(mut s, "Nothing", [])
+    let a = s.add(scene.Object { name: "A" })
+    let b = s.add(scene.Object { name: "B" }, a)
+    assert h.commit(mut s, "Create", [b])
+    let made = s.save(k, "1")
+    // A drag that changes an object many times is one step.
+    for i in 0..10 { s.change(a, { mut o => o.place.position.x = i.to_f64() }) }
+    assert h.commit(mut s, "Move A", [a])
+    let moved = s.save(k, "1")
+    s.remove(a)
+    s.change_light({ mut l => k.set(mut l, "fog", .On(true)) })
+    assert h.commit(mut s, "Delete A", []) && !s.has(b) && h.steps.len() == 3
+    let gone = s.save(k, "1")
+    assert h.undo(mut s) == [a] && s.save(k, "1") == moved && s.has(b)
+    assert h.undo(mut s) == [b] && s.save(k, "1") == made
+    assert h.undo(mut s).is_empty() && s.save(k, "1") == empty && !h.can_undo()
+    assert h.go_to(mut s, 3).is_empty() && s.save(k, "1") == gone && !h.can_redo()
+    // A new step after going back replaces the ones that were undone.
+    let _ = h.undo(mut s)
+    s.change(a, { mut o => o.name = "New" })
+    assert h.commit(mut s, "Rename", [a]) && !h.can_redo() && h.steps.len() == 3
+    // Changing something and changing it back is no step.
+    s.change(a, { mut o => o.name = "X" })
+    s.change(a, { mut o => o.name = "New" })
+    assert !h.commit(mut s, "Nothing", [a]) && h.steps.len() == 3
+    // Choosing something else alone is one.
+    assert !h.commit(mut s, "Select", [b]) && h.steps.len() == 4 && h.undo(mut s) == [a]
+}
+
+test "components of scripts follow when the script changes, goes away and comes back" {
+    let k = kinds()?
+    let first = "# Mover | Scripts | c-script | Moves. | script\nspeed | number | 1 |\nname | text | |\n"
+    assert k.set_scripts(first)?
+    assert !k.set_scripts(first)?
+    let s = scene.Scene {}
+    let p = k.make("Mover")
+    k.set(mut p, "speed", .Number(4.0))
+    k.set(mut p, "name", .Text("Bus"))
+    let id = s.add(scene.Object { name: "Bus", parts: [p] })
+    assert !s.renew(k)
+    // A field more, one gone, and one with another type.
+    assert k.set_scripts("# Mover | Scripts | c-script | Moves. | script\nspeed | whole | 2 |\nheight | number | 3 |\n")?
+    assert s.renew(k)
+    let now = s.copy_of(id).parts[0]
+    assert k.number(now, "speed") == 4.0 && k.number(now, "height") == 3.0
+    assert k.write(now) == ", \"speed\": 4, \"name\": \"Bus\""
+    // The script is gone: everything that it said stays.
+    assert k.set_scripts("")?
+    assert s.renew(k)
+    let lost = s.copy_of(id).parts[0]
+    assert lost.kind == 0 && lost.name == "Mover" && lost.rest.len() == 2
+    assert k.set_scripts(first)?
+    assert s.renew(k)
+    let back = s.copy_of(id).parts[0]
+    assert k.number(back, "speed") == 4.0 && k.text(back, "name") == "Bus" && back.rest.is_empty()
+    assert (try k.set_scripts("# Light | Scripts | c-script | Shines. | script\n")) is .Err(_)
+}

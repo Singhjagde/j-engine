@@ -1,0 +1,254 @@
+/// Scripts as a project would have them, with the calls that the engine otherwise writes by itself.
+namespace play
+
+struct Teller { name: str = "", said: Vec<str> = [] }
+struct Walker { speed: f64 = 2.0, steps: i64 = 0, goal: GameObject = NONE }
+struct Gun { bullet: Prefab = Prefab {}, shots: u64 = 0, health: f64 = 100.0 }
+
+@derive(std.Default) struct All { tellers: Vec<Teller> = [], walkers: Vec<Walker> = [], guns: Vec<Gun> = [], told: Vec<str> = [] }
+
+priv const SCRIPTS: str = "# Teller | Scripts | c-script | Tells what it hears. |\nname | text | |\n# Walker | Scripts | c-script | Walks. |\nspeed | number | 2 |\nsteps | whole | 0 |\ngoal | object | |\n# Gun | Scripts | c-script | Shoots. |\nbullet | asset prefab | |\nhealth | number | 100 |\n"
+
+fn All.call(mut s: All, mut g: Game, c: Call) {
+    if c.type == 0 {
+        match c.what {
+            .Make => { while s.tellers.len() <= c.slot { s.tellers.push(Teller {}) }; s.tellers[c.slot] = Teller { name: as_text(g.field_of(c, "name")) } }
+            .Take => s.tellers[c.slot].name = as_text(g.field_of(c, "name"))
+            .Show => g.show_field(c, "name", .Text(s.tellers[c.slot].name.clone()))
+            .Invoke => s.told.push("${s.tellers[c.slot].name} ${g.name_called()} ${scene.number_text(as_number(g.value_called()))}")
+            _ => {
+                let other = if c.other == NONE { "" } else { " ${g.name(c.other)}" }
+                for x in call_list() { if x.2 == c.what { s.told.push("${s.tellers[c.slot].name} ${x.0}$other") } }
+                if c.what == .Start { g.invoke("ring", 0.05); g.invoke_repeating("tick", 0.02, 0.04) }
+            }
+        }
+    } else if c.type == 1 {
+        match c.what {
+            .Make => { while s.walkers.len() <= c.slot { s.walkers.push(Walker {}) }; s.walkers[c.slot] = Walker { speed: as_number(g.field_of(c, "speed")), goal: as_object(g.field_of(c, "goal")) } }
+            .Take => s.walkers[c.slot].speed = as_number(g.field_of(c, "speed"))
+            .Show => g.show_field(c, "steps", .Number(s.walkers[c.slot].steps.to_f64()))
+            .Update => { let me = s.walkers[c.slot].speed; s.walkers[c.slot].steps += 1; g.translate(vec3(0.0, 0.0, me * g.delta_time())) }
+            _ => {}
+        }
+    } else {
+        match c.what {
+            .Make => { while s.guns.len() <= c.slot { s.guns.push(Gun {}) }; s.guns[c.slot] = Gun { bullet: Prefab { path: as_text(g.field_of(c, "bullet")) } } }
+            .Update => {
+                if g.get_key_down("space") {
+                    let b = g.instantiate(s.guns[c.slot].bullet, g.position().add(vec3(0.0, 0.0, 1.0)))
+                    g.set_linear_velocity(g.forward().scale(20.0), b)
+                    g.destroy(b, 0.5)
+                    s.guns[c.slot].shots += 1
+                }
+            }
+            .Invoke => if g.name_called() == "damage" { s.guns[c.slot].health -= as_number(g.value_called()) }
+            _ => {}
+        }
+    }
+}
+
+fn types() -> Vec<Type> { [Type { name: "Teller", calls: 0xffff_ffff, names: ["ring", "tick", "hello"] }, Type { name: "Walker", calls: What.Update.bit() }, Type { name: "Gun", calls: What.Update.bit(), names: ["damage"] }] }
+
+fn script_kinds() -> scene.Kinds { let k = kinds(); let _ = try k.add(SCRIPTS); k }
+fn script_game(k: scene.Kinds, move s: scene.Scene) -> Game {
+    let g = Game.new(k, Rules {})
+    for n in render.shape_names() { g.meshes.insert(n.clone(), render.named_shape(n) ?? render.cube()) }
+    g.know(types())
+    g.begin(s)
+    g
+}
+fn All.go(mut s: All, mut g: Game, n: u64) { for _ in 0..n { g.frame(0.02) { mut g, c => s.call(mut g, c) } } }
+fn All.take(mut s: All) -> str { std.text.join(std.mem.take(mut s.told), ", ") }
+
+/// An object with a Teller that has a name.
+fn teller(k: scene.Kinds, name: str) -> scene.Object { let p = k.make("Teller"); k.set(mut p, "name", .Text(name.clone())); scene.Object { name: name.clone(), parts: [p] } }
+
+test "scripts hear the calls in the order of Unity" {
+    let k = script_kinds()
+    let s = scene.Scene {}
+    let one = s.add(teller(k, "A"))
+    let two = s.add(teller(k, "B"))
+    let off = teller(k, "C")
+    off.on = false
+    let three = s.add(off)
+    let all = All {}
+    let g = script_game(k, s)
+    all.go(mut g, 1)
+    assert all.take() == "A awake, A on_enable, B awake, B on_enable, A start, B start, A fixed_update, B fixed_update, A update, B update, A tick 0, B tick 0, A late_update, B late_update"
+    // Turning on an object that was off wakes its scripts, and a timer rings once or again and again.
+    g.set_active(true, GameObject { id: three })
+    g.set_active(false, GameObject { id: two })
+    all.go(mut g, 1)
+    assert all.take() == "B on_disable, C awake, C on_enable, C start, A fixed_update, C fixed_update, A update, C update, C tick 0, A late_update, C late_update"
+    all.go(mut g, 1)
+    assert all.take() == "A fixed_update, C fixed_update, A update, C update, A ring 0, B ring 0, A tick 0, B tick 0, A late_update, C late_update"
+    g.set_enabled("Teller", false, GameObject { id: three })
+    g.destroy(GameObject { id: one })
+    all.go(mut g, 1)
+    assert all.take() == "C on_disable, A fixed_update, A update, C ring 0, C tick 0, A late_update, A on_disable, A on_destroy"
+    assert !g.scene.has(one)
+    // Timers ring even for those that are off.
+    all.go(mut g, 3)
+    assert all.take() == "B tick 0, C tick 0, B tick 0"
+    assert g.notes.is_empty()
+}
+
+test "physics tells scripts who they meet" {
+    let k = script_kinds()
+    let s = scene.Scene {}
+    let floor = thing(k, "Floor", "Plane", "MeshCollider", at(0.0, 0.0, 0.0), 0.0)
+    let _ = s.add(floor)
+    let ball = thing(k, "Ball", "Sphere", "SphereCollider", at(0.0, 2.0, 0.0), 1.0)
+    let p = k.make("Teller")
+    k.set(mut p, "name", .Text("T"))
+    ball.parts.push(p)
+    let _ = s.add(ball)
+    let gate = thing(k, "Gate", "Cube", "BoxCollider", at(0.0, 1.3, 0.0), 0.0)
+    k.set(mut gate.parts[2], "is_trigger", .On(true))
+    gate.place.scale = at(1.0, 0.2, 1.0)
+    let _ = s.add(gate)
+    let all = All {}
+    let g = script_game(k, s)
+    all.go(mut g, 40)
+    let heard: Vec<str> = []
+    for x in all.told { if x.contains("on_trigger_enter") || x.contains("on_trigger_exit") || x.contains("collision_enter") { heard.push(x.clone()) } }
+    assert std.text.join(heard, ", ") == "T on_trigger_enter Gate, T on_trigger_exit Gate, T on_collision_enter Floor"
+}
+
+test "a gun shoots prefabs that fly, hit and go away" {
+    let k = script_kinds()
+    let bullets = scene.Scene {}
+    let shell = bullets.add(thing(k, "Bullet", "Sphere", "SphereCollider", at(5.0, 5.0, 5.0), 0.1))
+    bullets.change(shell, { mut o => o.place.scale = at(0.2, 0.2, 0.2) })
+    let s = scene.Scene {}
+    let gun = scene.Object { name: "Gun", parts: [k.make("Gun")] }
+    k.set(mut gun.parts[0], "bullet", .Asset("Assets/Bullet.prefab"))
+    gun.place.position = at(0.0, 1.0, 0.0)
+    let gun = s.add(gun)
+    let target = s.add(thing(k, "Target", "Cube", "BoxCollider", at(0.0, 1.0, 6.0), 1.0))
+    let all = All {}
+    let g = Game.new(k, Rules { pull: math.DVec3.ZERO })
+    for n in render.shape_names() { g.meshes.insert(n.clone(), render.named_shape(n) ?? render.cube()) }
+    g.prefabs.insert("Assets/Bullet.prefab", bullets.save_some(k, bullets.roots))
+    g.know(types())
+    g.begin(s)
+    all.go(mut g, 2)
+    g.input.press(key_code("space"), true)
+    all.go(mut g, 1)
+    assert all.guns[0].shots == 1
+    let id = g.scene.find("Bullet")
+    assert id != 0 && near(g.scene.place(id).scale.x, 0.2, 1.0e-9)
+    all.go(mut g, 5)
+    assert all.guns[0].shots == 1
+    assert near(g.scene.position(id).z, 1.0 + 5.0 * 0.02 * 20.0, 0.1)
+    all.go(mut g, 12)
+    // The target got a push.
+    assert g.scene.position(target).z > 6.01
+    all.go(mut g, 15)
+    assert !g.scene.has(id)
+    assert g.scene.len() == 2
+    g.send_message("damage", .Number(30.0), GameObject { id: gun })
+    all.go(mut g, 1)
+    assert all.guns[0].health == 70.0
+    assert g.notes.is_empty()
+    g.send_message("nothing", .Number(30.0), GameObject { id: gun })
+    assert g.notes.len() == 1 && g.notes[0].text.contains("Nobody on \"Gun\" has a function \"nothing\"")
+}
+
+test "the Inspector changes fields, and sees what scripts do with them" {
+    let k = script_kinds()
+    let s = scene.Scene {}
+    let o = scene.Object { name: "Walker", parts: [k.make("Walker")] }
+    let id = s.add(o)
+    let all = All {}
+    let g = script_game(k, s)
+    all.go(mut g, 50)
+    assert near(g.scene.position(id).z, 2.0, 1.0e-6)
+    g.show_scripts(id) { mut g, c => all.call(mut g, c) }
+    assert g.scene.copy_of(id).parts[0].values[1] == scene.Value.Number(50.0)
+    g.scene.change(id, { mut o => o.parts[0].values[0] = .Number(-1.0) })
+    all.go(mut g, 50)
+    assert near(g.scene.position(id).z, 1.0, 1.0e-6)
+    // Steps were not reset by that.
+    assert all.walkers[0].steps == 100
+}
+
+test "a thousand objects that come and go leave nothing behind" {
+    let k = script_kinds()
+    let all = All {}
+    let g = script_game(k, scene.Scene {})
+    for n in 0u64..40u64 {
+        for i in 0u64..25u64 { let o = g.create("X", vec3(i.to_f64(), n.to_f64(), 0.0)); g.add_component("Walker", o); g.destroy(o, 0.05) }
+        all.go(mut g, 1)
+    }
+    all.go(mut g, 10)
+    assert g.scene.len() == 0
+    assert g.runs.len() < 130
+    assert all.walkers.len() < 130
+    assert g.on_object.len() == 0
+}
+
+test "somebody walks, and everything that is asked is answered" {
+    let k = script_kinds()
+    let s = scene.Scene {}
+    let _ = s.add(thing(k, "Floor", "Plane", "MeshCollider", at(0.0, 0.0, 0.0), 0.0))
+    let _ = s.add(thing(k, "Wall", "Cube", "BoxCollider", at(0.0, 0.5, 3.0), 0.0))
+    let camera = k.make("Camera")
+    let eye = scene.Object { name: "Main Camera", tag: "MainCamera", parts: [camera] }
+    eye.place.position = at(0.0, 1.0, -10.0)
+    let _ = s.add(eye)
+    let who = s.add(scene.Object { name: "Somebody", parts: [k.make("CharacterController")], place: scene.Place.at(0.0, 1.2, 0.0) })
+    let g = script_game(k, s)
+    let me = GameObject { id: who }
+    for _ in 0..150 { g.step = 0.02; let _ = g.simple_move(vec3(0.0, 0.0, 2.0), me); g.go(0.02) }
+    assert g.is_grounded(me)
+    assert near(g.position(me).z, 2.0, 0.05)
+    assert near(g.position(me).y, 1.0, 0.05)
+    let hit = g.raycast(vec3(0.0, 5.0, 3.0), vec3(0.0, -1.0, 0.0)) ?? (RaycastHit { object: NONE, point: math.DVec3.ZERO, normal: math.DVec3.ZERO, distance: 0.0 })
+    assert g.name(hit.object) == "Wall" && near(hit.point.y, 1.0, 1.0e-9) && near(hit.distance, 4.0, 1.0e-9)
+    assert g.raycast(vec3(0.0, 5.0, 3.0), vec3(0.0, 1.0, 0.0)).is_none()
+    assert [g.name(o) for o in g.overlap_sphere(vec3(0.0, 0.5, 2.0), 0.6)].contains("Wall")
+    // The middle of the picture looks straight ahead.
+    let p = g.world_to_screen_point(vec3(0.0, 1.0, 5.0))
+    assert near(p.x, 640.0, 0.1) && near(p.y, 360.0, 0.1) && near(p.z, 15.0, 0.001)
+    if g.screen_point_to_ray(vec3(640.0, 360.0, 0.0)) is .Some(r) { assert near(r.direction.z, 1.0, 1.0e-6) && near(r.origin.z, -10.0, 1.0e-6) } else { assert false }
+    let top = g.screen_point_to_ray(vec3(640.0, 720.0, 0.0)) ?? (Ray { origin: math.DVec3.ZERO, direction: math.DVec3.ZERO })
+    assert top.direction.y > 0.1
+}
+
+test "places, turns and families" {
+    let k = script_kinds()
+    let g = script_game(k, scene.Scene {})
+    let a = g.create("A", vec3(1.0, 2.0, 3.0))
+    let b = g.create("B", vec3(4.0, 2.0, 3.0))
+    g.set_parent(a, b)
+    assert near(g.local_position(b).x, 3.0, 1.0e-9) && g.parent(b) == a && g.child(0, a) == b
+    g.rotate(vec3(0.0, 90.0, 0.0), a)
+    assert near(g.position(b).z, 0.0, 1.0e-9) && near(g.position(b).x, 1.0, 1.0e-9)
+    assert near(g.forward(a).x, 1.0, 1.0e-9)
+    g.look_at(vec3(1.0, 2.0, 10.0), a)
+    assert near(g.forward(a).z, 1.0, 1.0e-9) && near(g.position(b).x, 4.0, 1.0e-9)
+    g.set_position(vec3(0.1 + 0.2, 1.0e-7, 0.0), b)
+    assert near(g.position(b).y, 1.0e-7, 1.0e-15)
+    let c = g.instantiate_copy(a, vec3(0.0, 0.0, 0.0))
+    assert g.child_count(c) == 1 && g.child(0, c) != b && g.name(g.child(0, c)) == "B"
+    g.set_parent(a, a)
+    assert g.notes.len() == 1
+    assert g.find("A/B") == b && g.find("Nobody") == NONE && !g.exists(NONE)
+    let _ = g.position(NONE)
+    assert g.notes.len() == 2
+    g.set_tag("Enemy", c)
+    assert g.find_with_tag("Enemy") == c
+    g.set_position(vec3(0.0 / (0.0 * g.time), 0.0, 0.0), a)
+    assert g.notes.len() == 3 && near(g.position(a).x, 1.0, 1.0e-9)
+    let light = g.create("Lamp")
+    g.add_component("Light", light)
+    g.set_number("Light", "intensity", 3.0, light)
+    g.set("Light", "type", .Text("Spot"), light)
+    assert g.get_number("Light", "intensity", light) == 3.0 && g.get("Light", "type", light) == scene.Value.Pick(1)
+    g.set("Light", "intensity", .Text("much"), light)
+    assert g.notes.len() == 4
+    g.random_seed(7)
+    let first = [g.random_int(0, 100) for _ in 0..20]
+    assert first.any({ x => x != first[0] }) && first.all({ x => x >= 0 && x < 100 })
+}

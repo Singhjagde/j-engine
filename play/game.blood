@@ -1,0 +1,228 @@
+/// A running game and its frames.
+namespace play
+
+/// What the project's settings say about time and physics.
+pub struct Rules {
+    /// Seconds between two steps of physics, and how many seconds one picture can bring at most.
+    every: f64 = 0.02
+    most: f64 = 0.333_333_3
+    /// How fast time goes: 0.5 is slow motion.
+    pace: f64 = 1.0
+    pull: math.DVec3 = math.DVec3 { x: 0.0, y: -9.81, z: 0.0 }
+    /// What meets more slowly than this does not bounce.
+    bounce_from: f64 = 2.0
+    calm_below: f64 = 0.005
+    rounds: u64 = 6
+    /// For colliders without a material: the path of one, or nothing.
+    surface: str = ""
+    /// For each layer, the layers that it bumps into.
+    meets: Vec<u32> = []
+}
+
+@derive(Copy, Eq, Show) pub enum Tone { Message, Warning, Error }
+/// Something for the Console. `object` is where it came from, or 0.
+pub struct Note { tone: Tone, text: str, object: u64 = 0 }
+
+/// Two objects that came together, still touch, or parted in the last step. `one` and `two` have the
+/// bodies, and the parts are the objects with the colliders. The place and the direction are those of
+/// the deepest point, and `speed` tells how fast they met.
+@derive(Copy, Eq) pub struct Meeting {
+    what: physics.Happens, one: u64, two: u64, trigger: bool, one_part: u64 = 0, two_part: u64 = 0
+    at: math.DVec3 = math.DVec3.ZERO, normal: math.DVec3 = math.DVec3.Y, speed: f64 = 0.0
+}
+
+pub struct Game {
+    scene: scene.Scene = scene.Scene {}
+    kinds: scene.Kinds
+    rules: Rules = Rules {}
+    world: physics.World = physics.World {}
+    input: Input = Input {}
+    /// What files hold, by their path: meshes for colliders, physics materials, and prefabs as text.
+    meshes: Map<str, render.Shape> = Map.new()
+    surfaces: Map<str, physics.Rough> = Map.new()
+    prefabs: Map<str, str> = Map.new()
+
+    /// Seconds since the game started, as the game counts them and as a clock does.
+    time: f64 = 0.0
+    real: f64 = 0.0
+    /// Seconds since the last frame, or the length of a step inside `fixed_update`.
+    step: f64 = 0.0
+    frames: u64 = 0
+    steps: u64 = 0
+    /// Time that no step of physics has used yet.
+    rest: f64 = 0.0
+
+    bodies: Map<u64, Held> = Map.new()
+    seen: Map<u64, Seen> = Map.new()
+    ids: Ids
+    /// Some bodies lie inside others in the Hierarchy.
+    nested: bool = false
+    meetings: Vec<Meeting> = []
+    /// Objects whose joint broke in the last step.
+    broken: Vec<u64> = []
+    /// What changed in this frame, for whoever draws it.
+    touched: Vec<u64> = []
+    moved: Vec<u64> = []
+    /// What others changed since the last step of physics, and since somebody looked for scripts.
+    due: Vec<u64> = []
+    due_moved: Vec<u64> = []
+    fresh: Vec<u64> = []
+    notes: Vec<Note> = []
+
+    types: Vec<Type> = []
+    runs: Vec<Run> = []
+    on_object: Map<u64, Vec<u64>> = Map.new()
+    leaving: Vec<u64> = []
+    gone_scripts: u64 = 0
+    /// The fields of a script that somebody else just changed.
+    news: Vec<u64> = []
+    changed_scripts: bool = false
+    /// The object and the script that are called right now.
+    me: GameObject = NONE
+    running: u64 = 0
+    met: Meeting = Meeting { what: .Ends, one: 0, two: 0, trigger: false }
+    letters: Vec<Letter> = []
+    letter_name: str = ""
+    letter_value: Option<scene.Value> = .None
+    timers: Vec<Timer> = []
+    doomed: Vec<Doomed> = []
+    /// The object under the mouse, and the one that it was pressed on.
+    under: u64 = 0
+    held: u64 = 0
+    /// How those with a Character Controller stand.
+    stands: Map<u64, Stand> = Map.new()
+    /// Prefabs as scenes of their own, read once.
+    models: Map<str, scene.Scene> = Map.new()
+    /// Numbers and texts that stay when the game ends.
+    prefs: Map<str, str> = Map.new()
+    prefs_changed: bool = false
+    dice: u64 = 0x9e37_79b9_7f4a_7c15
+    /// The picture of the game in points.
+    wide: f64 = 1280.0
+    high: f64 = 720.0
+    /// What a script asked for: another scene, or the end.
+    wanted_scene: str = ""
+    ends: bool = false
+    /// The first objects of the scene as the editor knows them.
+    sent_roots: Vec<u64> = []
+    /// When each complaint was made last.
+    said: Map<str, f64> = Map.new()
+    /// The names of tags and layers, as far as they matter to scripts.
+    layers: Vec<str> = []
+}
+
+pub fn Game.new(k: scene.Kinds, rules: Rules) -> Game { Game { kinds: k.clone(), rules: rules.clone(), ids: Ids.of(k) } }
+
+fn Game.say(mut g: Game, tone: Tone, text: str, object: u64 = 0) { g.notes.push(Note { tone, text: text.clone(), object }) }
+
+/// Brings a scene to life. Fill `meshes`, `surfaces` and `prefabs` first, and `know` the scripts.
+pub fn Game.begin(mut g: Game, move s: scene.Scene) {
+    g.scene = s
+    g.scene.live = true
+    g.scene.forget()
+    let _ = g.scene.take_news()
+    g.world = physics.World.new()
+    g.bodies.clear()
+    g.seen.clear()
+    g.meetings.clear()
+    g.broken.clear()
+    g.notes.clear()
+    g.touched.clear()
+    g.moved.clear()
+    g.due.clear()
+    g.due_moved.clear()
+    g.runs.clear()
+    g.on_object.clear()
+    g.leaving.clear()
+    g.gone_scripts = 0
+    g.letters.clear()
+    g.timers.clear()
+    g.doomed.clear()
+    g.stands.clear()
+    g.under = 0
+    g.held = 0
+    g.wanted_scene = ""
+    g.ends = false
+    g.said.clear()
+    for t in mut g.types { t.slots = 0; t.free.clear() }
+    g.input.pressed.clear()
+    g.input.released.clear()
+    let r = g.rules
+    g.world.pull = r.pull
+    g.world.bounce_from = r.bounce_from
+    g.world.calm_below = r.calm_below
+    // A round of ours does about as much as one and a half of the usual ones.
+    g.world.parts = std.num.max((r.rounds * 2 + 1) / 3, 1)
+    for i in 0..std.num.min(r.meets.len(), 32) { g.world.meets[i] = r.meets[i] }
+    g.time = 0.0
+    g.real = 0.0
+    g.rest = 0.0
+    g.frames = 0
+    g.steps = 0
+    let all = [x.0 for x in g.scene.order({ _ => true })]
+    g.take_in(all)
+    g.fresh = all
+}
+
+/// Lets `time` seconds pass: the steps of physics that fit, then everything that happens once a frame.
+/// `f` calls the scripts.
+pub fn Game.frame(mut g: Game, time: f64, f: (mut Game, Call) -> ()) {
+    let every = std.f64.clamp(g.rules.every, 0.0001, 1.0)
+    let step = std.f64.min(time, g.rules.most) * std.f64.max(g.rules.pace, 0.0)
+    g.real += time
+    g.rest += step
+    g.restore()
+    g.start_scripts(f)
+    // A computer that is too slow for the game would otherwise fall behind more and more.
+    let most = 20u64
+    while g.rest >= every && most > 0 { g.rest -= every; most -= 1; g.fixed(every, f) }
+    if most == 0 { g.rest = 0.0 }
+    g.step = step
+    g.time += step
+    g.frames += 1
+    g.input.go_on(time)
+    g.start_scripts(f)
+    g.point(f)
+    g.ask_all(f, .Update)
+    g.ring_timers(f)
+    // What scripts look at after everybody moved is already between two steps of physics.
+    g.hear()
+    g.smooth(g.rest / every)
+    g.hand_over()
+    g.ask_all(f, .LateUpdate)
+    g.clear_away(f)
+    g.hear()
+    g.input.finish()
+}
+
+/// One step of physics.
+pub fn Game.fixed(mut g: Game, every: f64, f: (mut Game, Call) -> ()) {
+    g.step = every
+    g.start_scripts(f)
+    g.ask_all(f, .FixedUpdate)
+    g.sync(every)
+    g.push_bodies()
+    g.world.step(every)
+    g.steps += 1
+    g.write_back()
+    g.break_joints()
+    g.note_meetings()
+    g.tell_meetings(f)
+}
+
+/// Keeps what changed in the scene for whoever draws it.
+fn Game.hand_over(mut g: Game) {
+    let (touched, moved) = g.scene.take_news()
+    for id in touched { g.touched.push(id); if !g.types.is_empty() { g.fresh.push(id) } }
+    for id in moved { g.moved.push(id) }
+}
+
+/// Notes what scripts and the Inspector changed, for the next step and for whoever draws the scene.
+fn Game.hear(mut g: Game) {
+    let (touched, moved) = g.scene.take_news()
+    for id in touched { g.touched.push(id); g.due.push(id); if !g.types.is_empty() { g.fresh.push(id) } }
+    for id in moved { g.moved.push(id); g.due_moved.push(id) }
+}
+
+/// What changed since the last time: objects that are new, gone or different, and those that moved.
+pub fn Game.take_news(mut g: Game) -> (Vec<u64>, Vec<u64>) { (std.mem.take(mut g.touched), std.mem.take(mut g.moved)) }

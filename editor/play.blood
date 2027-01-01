@@ -1,0 +1,48 @@
+/// Play mode: the scene that is open runs as a game, and everybody else in the window still sees it.
+namespace editor
+
+/// What the project's settings say to a running game.
+fn App.rules(a: App) -> play.Rules {
+    let b = a.work.project
+    play.Rules {
+        every: b.number("Time", "fixed_timestep"), most: b.number("Time", "maximum_allowed_timestep"), pace: b.number("Time", "time_scale"), pull: b.vector("Physics", "gravity").vec3()
+        bounce_from: b.number("Physics", "bounce_threshold"), calm_below: b.number("Physics", "sleep_threshold"), rounds: b.number("Physics", "default_solver_iterations").to_u64(), surface: b.text("Physics", "default_material")
+    }
+}
+
+/// How rough and bouncy a physics material is.
+priv fn mix_of(name: str) -> physics.Mix { match name { "Minimum" => .Smallest, "Multiply" => .Product, "Maximum" => .Largest, _ => .Average } }
+fn rough_of(k: scene.Kinds, p: scene.Part) -> physics.Rough {
+    physics.Rough { sliding: k.number(p, "dynamic_friction"), resting: k.number(p, "static_friction"), bounce: k.number(p, "bounciness"), rub_by: mix_of(k.picked(p, "friction_combine")), bounce_by: mix_of(k.picked(p, "bounce_combine")) }
+}
+
+fn App.begin_play(mut a: App) needs { Desk } {
+    a.run = play.Game.new(a.kinds, a.rules())
+    for name in a.stage.shapes.keys_view() { a.run.meshes.insert(name.clone(), a.draw.shape(a.stage.shape(name)).to_owned()) }
+    for path in [x.clone() for x in a.work.files.all if asset_kind(x) == "physics"] {
+        let problems: Vec<str> = []
+        match try { let text = read_text(join(a.work.path, path))?; a.kinds.load_part("PhysicsMaterial", text, mut problems) catch { e => fail Trouble { why: e.why } } } { .Ok(p) => a.run.surfaces.insert(path.clone(), rough_of(a.kinds, p)), .Err(e) => a.log.add(.Warning, "$path: ${e.why}") }
+    }
+    let s = std.mem.replace(mut a.doc.scene, scene.Scene {})
+    a.run.begin(s)
+    a.take_back()
+}
+fn App.end_play(mut a: App) { a.run = play.Game.new(a.kinds, play.Rules {}) }
+
+/// The scene belongs to the game only while it works, so that all others find it in the document.
+priv fn App.take_back(mut a: App) { a.doc.scene = std.mem.replace(mut a.run.scene, scene.Scene {}) }
+
+/// Lets the game go on for the time that passed.
+fn App.play_on(mut a: App, time: f64) {
+    if !a.playing() { return }
+    let step = time
+    if a.game.paused {
+        if !a.game.step { return }
+        a.game.step = false
+        step = a.run.rules.every / std.f64.max(a.run.rules.pace, 0.000_001)
+    } else { a.ui.wake_in(0.0) }
+    a.run.scene = std.mem.replace(mut a.doc.scene, scene.Scene {})
+    a.run.frame(step) { _, _ => () }
+    a.take_back()
+    for n in std.mem.take(mut a.run.notes) { a.log.add(match n.tone { .Message => .Message, .Warning => .Warning, .Error => .Error }, n.text) }
+}

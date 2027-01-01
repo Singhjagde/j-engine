@@ -19,6 +19,39 @@ priv fn ran(program: str, words: Vec<str>) -> bool needs { std.sys.Process } {
     o.status == (.Code { code: 0 })
 }
 
+/// Everything that waits in a pipe, after waiting up to `wait` for the first of it. Returns whether the
+/// program closed the pipe.
+priv fn drain(mut c: std.sys.IoChild, errors: bool, wait: u64, mut out: std.bytes.Bytes) -> bool {
+    let time = wait
+    // A program that never stops talking must not keep the editor here.
+    while out.len() < 1 << 24 {
+        let got = if errors { try c.read_stderr_within(mut out, time) } else { try c.read_stdout_within(mut out, time) }
+        match got { .Ok(n) => if n == 0 { return true }, .Err(_) => return false }
+        time = 0
+    }
+    false
+}
+
+/// A program in one of the folders that the system looks through.
+priv fn on_path(names: Vec<str>) -> str needs { std.sys.Fs, std.sys.Env } {
+    let all = std.sys.Env.var_non_empty("PATH") ?? ""
+    for folder in all.split(if std.os.target() is .Windows { ";" } else { ":" }) {
+        let f = editor.clean_path(folder)
+        if f.is_empty() { continue }
+        for n in names { let p = editor.join(f, n); if std.sys.Fs.exists(p) ?? false { return p } }
+    }
+    ""
+}
+/// The first of some places where there is a file. `%NAME%` stands for a variable of the system.
+priv fn first_of(places: Vec<str>) -> str needs { std.sys.Fs, std.sys.Env } {
+    for p in places {
+        let path = p.clone()
+        for name in ["LOCALAPPDATA", "ProgramFiles", "HOME"] { if path.contains("%$name%") { path = path.replace("%$name%", editor.clean_path(std.sys.Env.var_non_empty(name) ?? "?")) } }
+        if std.sys.Fs.exists(path) ?? false { return path }
+    }
+    ""
+}
+
 pub layer Files(): editor.Desk needs { std.sys.Fs, std.sys.Env, std.sys.Process, std.sys.Clock, Windows, Memory } {
     fn read(path: str) -> Vec<u8> fails { editor.Trouble } {
         std.sys.Fs.read(path) catch { e => fail trouble(e, path, "read") }
@@ -103,4 +136,54 @@ pub layer Files(): editor.Desk needs { std.sys.Fs, std.sys.Env, std.sys.Process,
         let t = std.sys.Clock.wall()
         (t.ns / 1_000_000_000, std.sys.Clock.zone_offset(t) ?? 0)
     }
+    fn edit(path: str, line: u64, program: str) fails { editor.Trouble } {
+        let windows = std.os.target() is .Windows
+        let code = if !program.is_empty() { program.clone() } else if windows { first_of(["%LOCALAPPDATA%/Programs/Microsoft VS Code/Code.exe", "%ProgramFiles%/Microsoft VS Code/Code.exe"]) } else { let p = on_path(["code"]); if p.is_empty() { first_of(["/Applications/Visual Studio Code.app/Contents/Resources/app/bin/code"]) } else { p } }
+        let c = std.sys.command(if code.is_empty() { if windows { "notepad.exe" } else if std.os.target() is .MacOs { "open" } else { "xdg-open" } } else { code.clone() })
+        // Visual Studio Code and its relatives can go to a line.
+        let name = std.text.lower(editor.base_name(code))
+        let own = if windows { path.replace("/", "\\") } else { path.clone() }
+        c.args = if name.starts_with("code") || name.starts_with("cursor") || name.starts_with("codium") || name.starts_with("windsurf") { ["--goto", "$own:$line"] } else { [own] }
+        let child = std.sys.spawn_io(c, std.sys.SpawnOptions { stdin: .Null, stdout: .Null, stderr: .Null, own_group: false, reset_sigpipe: false, detached: true }) catch { e => fail trouble(e, c.program, "started") }
+        match child.detach() { .Ok(_) => {}, .Err(e) => { let std.sys.IoDetachError { child, error: _ } = e; child.abort() } }
+    }
+    fn find_program(name: str) -> str {
+        let windows = std.os.target() is .Windows
+        if name == "blood" {
+            if std.sys.Env.var_non_empty("BLOOD_EXE") is .Some(p) { return editor.clean_path(p) }
+            let own = first_of(if windows { ["%LOCALAPPDATA%/Programs/Blood/bin/blood.exe"] } else { ["%HOME%/.local/bin/blood", "%HOME%/.blood/bin/blood"] })
+            if !own.is_empty() { return own }
+        }
+        on_path(if windows { ["$name.exe"] } else { [name.clone()] })
+    }
+    fn start(program: str, args: Vec<str>, folder: str) -> u64 fails { editor.Trouble } {
+        let c = std.sys.command(program)
+        c.args = args.clone()
+        c.cwd = folder.clone()
+        // A game may run for days.
+        c.timeout_ns = 1_000_000_000 * 86_400 * 365
+        let o = std.sys.SpawnOptions.piped()
+        o.own_group = true
+        let child = std.sys.spawn_io(c, o) catch { e => fail trouble(e, program, "started") }
+        // The number of a program is the place where it is kept between frames.
+        match std.hot.try_box_new<std.sys.IoChild>(child) { .Ok(id) => id, .Err(c) => { c.abort(); fail editor.Trouble { why: "Too many programs run at the same time." } } }
+    }
+    fn send(id: u64, bytes: [u8]) fails { editor.Trouble } {
+        let sent = std.hot.try_with_box_mut<std.sys.IoChild, bool>(id) { mut c => (try c.write_all(bytes)) is .Ok(_) }
+        if sent != .Some(true) { fail editor.Trouble { why: "The program has ended." } }
+    }
+    fn hear(id: u64, wait: f64) -> editor.Said {
+        let time = (std.f64.clamp(wait, 0.0, 10.0) * 1.0e9).to_u64()
+        std.hot.try_with_box_mut<std.sys.IoChild, editor.Said>(id) { mut c =>
+            // Whether it has ended is asked first, so that its last words are not missed.
+            let ended: Option<std.sys.Exit> = (try c.try_wait()).ok() ?? .None
+            let (out, err) = (std.bytes.Bytes.new(), std.bytes.Bytes.new())
+            let closed = drain(mut c, false, time, mut out)
+            let _ = drain(mut c, true, 0, mut err)
+            // One that has nothing more to say is about to end.
+            if closed && ended.is_none() { ended = (try c.wait_within(time)).ok() ?? .None; let _ = drain(mut c, true, 0, mut err) }
+            editor.Said { out: [b for b in out.view_of()], err: std.text.from_utf8_lossy(err.view_of()), ended: match ended { .None => .None, .Some(.Code { code }) => .Some(code.to_u32()), .Some(_) => .Some(1000) } }
+        } ?? editor.Said { ended: .Some(1000) }
+    }
+    fn stop(id: u64) { if std.hot.try_box_take<std.sys.IoChild>(id) is .Some(c) { c.abort() } }
 }

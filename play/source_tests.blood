@@ -1,0 +1,76 @@
+/// Reading scripts, and the code that the engine writes for them.
+namespace play
+
+priv const PLAYER: str = r##"/// The hero of the game.
+namespace game
+
+/// Everything about the hero.
+pub struct Player {
+    /// Meters per second.
+    // range 0 20
+    speed: f64 = 5.5
+    lives: u64 = 3, hidden_count: i64 = 0
+    // group Looks
+    /// The color, { even with brackets: f64 = 1 }.
+    color: play.Color = play.Color { r: 1.0, g: 0.5, b: 0.0 }
+    title: str = "Hero | of: \"time\" // not a comment"  // but this is one
+    start_at: math.DVec3 = math.DVec3 { x: 1.0, y: -2.5, z: 0.0 }
+    bullet: play.Prefab = play.Prefab {}
+    goal: play.GameObject = play.NONE
+    mood: Mood = .Angry
+    points: Vec<f64> = [1.0, 2.5]
+    // hidden
+    secret: f64 = 1.0
+    path: Map<str, f64> = Map.new()
+}
+
+pub enum Mood { Calm, Angry, Sad }
+
+pub fn Player.start(mut me: Player, mut g: play.Game) { g.log("} pub fn Player.update(${"{"}") }
+fn Player.update(mut me: Player, mut g: play.Game, mut all: Scripts) { me.speed += 1.0 }
+pub fn Player.on_collision_enter(mut me: Player, what: play.Collision, mut g: play.Game) {}
+pub fn Player.on_trigger_enter(mut me: Player, mut g: play.Game, other: play.GameObject) {}
+pub fn Player.hurt(mut me: Player, mut g: play.Game, by: f64) {}
+pub fn Player.is_dead(me: Player) -> bool { me.lives == 0 }
+pub fn Player.on_colision_exit(me: Player) {}
+"##
+
+test "a script is read as a component with fields and functions" {
+    let .Some(s) = Script.read("Player", PLAYER) else { assert false; return }
+    assert s.about == "Everything about the hero."
+    assert std.text.join([f.key.clone() for f in s.fields], " ") == "speed lives hidden_count color title start_at bullet goal mood points path"
+    assert s.fields[0].slide && s.fields[0].high == 20.0 && s.fields[0].tip == "Meters per second."
+    assert std.text.join([a.name.clone() for a in s.abilities], " ") == "start update on_collision_enter on_trigger_enter hurt is_dead on_colision_exit"
+    assert std.text.join(["${p.line}: ${p.text}" for p in s.problems], "; ") == "32: The engine never calls Player.on_colision_exit by itself (did you mean \"on_collision_exit\"?)."
+    let k = scene.Kinds.standard() ?? (scene.Kinds { list: [], at: Map.new() })
+    assert (try k.set_scripts(s.table())) is .Ok(true)
+    let p = k.make("Player")
+    assert k.number(p, "speed") == 5.5 && k.number(p, "lives") == 3.0 && k.text(p, "title") == "Hero / of: \"time\" // not a comment"
+    assert scene.color_text(k.vector(p, "color")) == "#ff8000" && k.vector(p, "start_at").y == -2.5 && k.picked(p, "mood") == "Angry"
+    assert k.write(p, true).contains("\"points\": [1, 2.5]")
+}
+
+test "what is wrong with a script is said before the compiler sees it" {
+    let text = "namespace player\npub struct A {\n    x: f64\n    y: play.GameObject\n}\npriv fn A.update(mut me: A, mut g: play.Game) {}\npub fn A.start(mut me: A, n: f64) -> bool { true }\n"
+    let .Some(s) = Script.read("A", text) else { assert false; return }
+    assert std.text.join(["${p.line} ${p.text}" for p in s.problems], "\n") == "1 A script starts with `namespace game`.\n3 The field x needs a start value: x: f64 = 0.0\n4 The field y needs a start value: y: play.GameObject = play.NONE\n6 A.update is `priv`, so the engine cannot call it. Write `pub fn`.\n7 A.start wants a f64, which the engine does not give it. It gives play.Game, Scripts, and after a collision play.Collision or play.GameObject.\n7 A.start is called by the engine, so it cannot return or fail with anything."
+    assert Script.read("B", text).is_none()
+    assert Script.read("New", new_script("New")).is_some()
+}
+
+test "the joining code calls every function with what it wants" {
+    let .Some(s) = Script.read("Player", PLAYER) else { assert false; return }
+    let list: Vec<Script> = [s]
+    let out = glue(list)
+    for line in [
+        ".Start => s.all_player[c.slot].start(mut g)"
+        ".Update => { let me = std.mem.replace(mut s.all_player[c.slot], Player {}); me.update(mut g, mut s); s.all_player[c.slot] = me }"
+        ".OnCollisionEnter => { let hit = g.collision(); s.all_player[c.slot].on_collision_enter(hit, mut g) }"
+        ".OnTriggerEnter => s.all_player[c.slot].on_trigger_enter(mut g, c.other)"
+        "\"hurt\" => { let v1 = play.as_number(g.value_called()); s.all_player[c.slot].hurt(mut g, v1) }"
+        "names: [\"hurt\", \"on_colision_exit\"]"
+        "pub fn Scripts.player(mut s: Scripts"
+        "if g.takes(c, \"lives\") { x.lives = play.as_number(g.field_of(c, \"lives\")).to_u64() }"
+    ] { assert out.contains(line) }
+    assert culprit(list, "s.all_player[c.slot].hurt(mut g, v1)") == .Some(("Player", 30))
+}

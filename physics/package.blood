@@ -1,0 +1,7 @@
+/// Physics: bodies that fall, roll, stack and bump into each other. It knows nothing of scenes or
+/// files, asks for no time and no luck, and so gives the same numbers on every computer.
+Package {
+    name: "physics"
+    deps: [Dep { name: "math", source: .Blood, caps: [] }]
+    caps: []
+}

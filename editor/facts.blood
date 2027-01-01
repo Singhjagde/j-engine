@@ -1,0 +1,87 @@
+/// The Inspector for files: what they are, and the settings of those that hold some.
+namespace editor
+
+/// Shows one file or folder of the project.
+fn App.show_asset(mut a: App, path: str) needs { Desk } {
+    let t = a.ui.theme
+    let z = a.text_part()
+    let full = join(a.work.path, path)
+    if !Desk.exists(full) { a.ui.notice("file", "The file is gone", "$path was deleted, moved or renamed."); return }
+    let folder = !a.work.files.all.contains(path)
+    let kind = if folder { "folder" } else { asset_kind(path) }
+    let area = a.ui.area("file", gui.Style { pad: gui.Edges { b: 12.0 } })
+
+    // The head: a picture of the file, its name and what it is.
+    a.ui.group(w: gui.GROW, gap: 8.0, y: .Middle, pad: gui.sides(8.0, 7.0), fill: t.heading)
+    if kind == "material" { a.still_picture(path, 32.0 * z) } else {
+        let picture = if kind == "texture" { a.picture(full, "") } else { "" }
+        a.ui.icon(if !picture.is_empty() { picture } else if folder { "folder" } else { asset_icon(kind) }, if folder { folder_color(t) } else { gui.WHITE }, 32.0 * z)
+    }
+    a.ui.group(dir: .Column, w: gui.GROW, gap: 3.0)
+    a.ui.text("${stem(base_name(path))} (${if folder { "Folder" } else { asset_title(kind) }})", font: .Strong, color: .Some(t.text_strong), w: gui.GROW)
+    a.ui.group(w: gui.GROW, gap: 5.0, y: .Middle)
+    if kind == "material" && a.stage.assets.contains_str(path) { a.ui.text("Shader"); a.shader_choice(path) } else { a.ui.fill() }
+    if kind != "material" && kind != "physics" { if a.ui.button("Open", off: !folder && kind != "scene" && a.web, tip: if !folder && kind != "scene" && a.web { IN_BROWSER } else { "" }) { a.open_file(path) } }
+    a.ui.close()
+    a.ui.close()
+    a.ui.close()
+    a.ui.group(w: gui.GROW, h: .Px(1.0), fill: t.heading_line)
+    a.ui.close()
+
+    if kind == "material" || kind == "physics" {
+        a.want_asset(path)
+        if a.stage.assets.contains_str(path) { a.asset_fields(path) } else { a.ui.group(w: gui.GROW, pad: gui.edges(8.0)); a.ui.help_box("This file cannot be read. The Console says what is wrong with it.", .Error); a.ui.close() }
+    }
+    if kind == "texture" { a.show_texture(full) }
+    if kind == "text" || kind == "scene" || kind == "script" || kind == "shader" || kind == "other" && !folder { a.show_start_of(full) }
+    a.ui.group(dir: .Column, w: gui.GROW, pad: gui.Edges { l: 18.0, t: 6.0, r: 6.0 }, gap: 2.0)
+    let (size, changed) = Desk.info(full)
+    a.fact("Path", path)
+    if !folder { a.fact("Size", size_text(size)) }
+    if kind == "texture" { if a.stage.sizes.get_cloned_str(path) is .Some(s) { a.fact("Pixels", "${s.0} x ${s.1}") } }
+    if changed > 0 { a.fact("Changed", when_text(changed, a.now, a.ahead)) }
+    a.ui.close()
+    a.ui.end_area(area)
+}
+
+/// A name and what it stands for, in the columns of the Inspector.
+fn App.fact(mut a: App, name: str, value: str) {
+    let t = a.ui.theme
+    a.ui.group(w: gui.GROW, gap: 6.0)
+    a.ui.group(w: .Px(std.f32.min(a.ui.label_width, 110.0 * a.text_part())))
+    a.ui.text(name, color: .Some(t.text_dim), w: gui.GROW)
+    a.ui.close()
+    a.ui.text(value, w: gui.GROW, wrap: true)
+    a.ui.close()
+}
+
+/// The picture, as large as it fits.
+priv fn App.show_texture(mut a: App, full: str) needs { Desk } {
+    let t = a.ui.theme
+    let name = a.picture(full, "")
+    if name.is_empty() { a.ui.group(w: gui.GROW, pad: gui.edges(8.0)); a.ui.help_box("This picture cannot be read. J Engine knows PNG, JPEG, GIF, BMP and SVG files.", .Warning); a.ui.close(); return }
+    let place = a.ui.key("preview")
+    let r = a.ui.rect(place)
+    let side = std.f32.clamp(r.w - 16.0, 32.0, 240.0)
+    a.ui.group(w: gui.GROW, pad: gui.edges(8.0))
+    a.ui.open(place, w: gui.GROW, h: .Px(side + 12.0), radius: gui.corners(t.radius), clip: true)
+    a.ui.draw_checker(gui.Rect { w: r.w, h: side + 12.0 }, t.radius)
+    a.ui.draw_icon(name, (r.w - side) * 0.5, 6.0, side, gui.WHITE)
+    a.ui.close()
+    a.ui.close()
+}
+
+/// The first lines of a text file.
+priv fn App.show_start_of(mut a: App, full: str) needs { Desk } {
+    let t = a.ui.theme
+    if Desk.info(full).0 > 200_000 { return }
+    let .Ok(text) = try read_text(full) else { return }
+    if text.contains("\u{0}") { return }
+    let lines = text.lines()
+    a.ui.group(w: gui.GROW, pad: gui.edges(8.0))
+    a.ui.group(dir: .Column, w: gui.GROW, pad: gui.edges(7.0), fill: t.inner, radius: gui.corners(t.radius), clip: true)
+    for i in 0..std.num.min(lines.len(), 60) { a.ui.text(if lines[i].is_empty() { " " } else { lines[i].clone() }, font: .Code, w: gui.GROW) }
+    if lines.len() > 60 { a.ui.text("… ${lines.len() - 60} more lines", color: .Some(t.text_dim)) }
+    a.ui.close()
+    a.ui.close()
+}

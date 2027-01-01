@@ -1,0 +1,252 @@
+/// Which windows are open and where: a tree of rows, columns and groups of tabs, and windows that
+/// float over it.
+namespace editor
+
+/// A window inside the editor.
+@derive(Copy, Eq, Show, std.Json)
+pub enum Win { Hierarchy, Scene, Game, Inspector, Project, Console, ProjectSettings, Preferences, Shortcuts, History, Lighting, Statistics }
+
+pub fn all_wins() -> Vec<Win> { [.Hierarchy, .Scene, .Game, .Inspector, .Project, .Console, .ProjectSettings, .Preferences, .Shortcuts, .History, .Lighting, .Statistics] }
+
+pub fn Win.title(w: Win) -> str {
+    match w {
+        .Hierarchy => "Hierarchy", .Scene => "Scene", .Game => "Game", .Inspector => "Inspector", .Project => "Project", .Console => "Console"
+        .ProjectSettings => "Project Settings", .Preferences => "Preferences", .Shortcuts => "Shortcuts", .History => "Undo History", .Lighting => "Lighting", .Statistics => "Statistics"
+    }
+}
+pub fn Win.icon(w: Win) -> str {
+    match w {
+        .Hierarchy => "hierarchy", .Scene => "scene-view", .Game => "game", .Inspector => "inspector", .Project => "folder", .Console => "console"
+        .ProjectSettings | .Preferences => "settings", .Shortcuts => "keyboard", .History => "history", .Lighting => "lighting", .Statistics => "profiler"
+    }
+}
+/// Windows that first open by themselves in front of the others, and how large.
+priv fn Win.float_size(w: Win) -> Option<(f32, f32)> {
+    match w { .ProjectSettings | .Preferences => .Some((820.0, 560.0)), .Shortcuts => .Some((860.0, 560.0)), .History => .Some((300.0, 420.0)), .Lighting => .Some((420.0, 560.0)), .Statistics => .Some((420.0, 340.0)), _ => .None }
+}
+
+/// A tab. There can be several scene views, which `n` tells apart.
+@derive(Copy, Eq, Show, std.Json) pub struct Tab { win: Win, n: u64 = 0 }
+
+@derive(Copy, Eq, Show, std.Json) pub enum Way { Tabs, Row, Column }
+
+/// A group of tabs, or parts beside or below each other. `parts` are places in the list of nodes.
+@derive(Eq, Show, std.Json)
+pub struct Node { way: Way = .Tabs, share: f64 = 1.0, parts: Vec<u64> = [], tabs: Vec<Tab> = [], front: u64 = 0 }
+
+/// A group of tabs in front of the others, in points from the top left corner of the area of windows.
+@derive(Copy, Eq, Show, std.Json) pub struct Floating { node: u64, x: f32, y: f32, w: f32, h: f32 }
+
+@derive(Eq, Show, std.Json)
+pub struct Layout {
+    nodes: Vec<Node> = []
+    root: u64 = 0
+    floats: Vec<Floating> = []
+    /// The one window that fills everything for now.
+    big: Option<Tab> = .None
+}
+
+@derive(Copy, Eq, Show) pub enum Side { Left, Right, Above, Below, Inside }
+
+priv fn Layout.put(mut l: Layout, move n: Node) -> u64 { l.nodes.push(move n); l.nodes.len() - 1 }
+priv fn Layout.group(mut l: Layout, share: f64, wins: Vec<Win>) -> u64 { l.put(Node { share, tabs: [Tab { win: w } for w in wins] }) }
+priv fn Layout.split(mut l: Layout, way: Way, share: f64, parts: Vec<u64>) -> u64 { l.put(Node { way, share, parts: parts.clone() }) }
+
+/// The arrangements that come with the editor.
+pub fn layout_names() -> Vec<str> { ["2 by 3", "4 Split", "Default", "Tall", "Wide"] }
+
+pub fn Layout.named(name: str) -> Layout {
+    let l = Layout {}
+    l.root = match name {
+        "2 by 3" => {
+            let (scene, game) = (l.group(1.0, [.Scene]), l.group(1.0, [.Game]))
+            let left = l.split(.Column, 0.5, [scene, game])
+            let (tree, files, look) = (l.group(0.15, [.Hierarchy]), l.group(0.15, [.Project, .Console]), l.group(0.2, [.Inspector]))
+            l.split(.Row, 1.0, [left, tree, files, look])
+        }
+        "4 Split" => {
+            let four: Vec<u64> = []
+            for n in 0..4 { four.push(l.put(Node { tabs: [Tab { win: .Scene, n }] })) }
+            let (up, down) = (l.split(.Row, 1.0, [four[0], four[1]]), l.split(.Row, 1.0, [four[2], four[3]]))
+            let views = l.split(.Column, 0.6, [up, down])
+            let (tree, files) = (l.group(1.0, [.Hierarchy]), l.group(1.0, [.Project, .Console]))
+            let middle = l.split(.Column, 0.18, [tree, files])
+            let look = l.group(0.22, [.Inspector])
+            l.split(.Row, 1.0, [views, middle, look])
+        }
+        "Tall" => {
+            let (views, tree, files, look) = (l.group(0.56, [.Scene, .Game]), l.group(1.0, [.Hierarchy]), l.group(1.0, [.Project, .Console]), l.group(0.24, [.Inspector]))
+            let middle = l.split(.Column, 0.2, [tree, files])
+            l.split(.Row, 1.0, [views, middle, look])
+        }
+        "Wide" => {
+            let (views, tree, files, look) = (l.group(0.64, [.Scene, .Game]), l.group(1.0, [.Hierarchy]), l.group(2.0, [.Project, .Console]), l.group(0.24, [.Inspector]))
+            let below = l.split(.Row, 0.36, [tree, files])
+            let left = l.split(.Column, 0.76, [views, below])
+            l.split(.Row, 1.0, [left, look])
+        }
+        // For small windows, such as a phone's: what is worked on above, the rest below.
+        "Small" => {
+            let (views, rest) = (l.group(0.5, [.Scene, .Game]), l.group(0.5, [.Hierarchy, .Inspector, .Project, .Console]))
+            l.split(.Column, 1.0, [views, rest])
+        }
+        _ => {
+            let (tree, views, files, look) = (l.group(0.24, [.Hierarchy]), l.group(0.76, [.Scene, .Game]), l.group(0.34, [.Project, .Console]), l.group(0.25, [.Inspector]))
+            let above = l.split(.Row, 0.66, [tree, views])
+            let left = l.split(.Column, 0.75, [above, files])
+            l.split(.Row, 1.0, [left, look])
+        }
+    }
+    l
+}
+
+/// The group that holds a tab, and the tab's place in it.
+pub fn Layout.find(l: Layout, tab: Tab) -> Option<(u64, u64)> {
+    for i in l.used() { if l.nodes[i].tabs.find_index({ t => t == tab }) is .Some(at) { return .Some((i, at)) } }
+    .None
+}
+/// The first group with any window of this kind.
+pub fn Layout.find_win(l: Layout, w: Win) -> Option<(u64, u64)> {
+    for i in l.used() { if l.nodes[i].tabs.find_index({ t => t.win == w }) is .Some(at) { return .Some((i, at)) } }
+    .None
+}
+/// Every node that belongs to the tree or to a floating window.
+pub fn Layout.used(l: Layout) -> Vec<u64> {
+    let out: Vec<u64> = [l.root]
+    for f in l.floats { out.push(f.node) }
+    let at: u64 = 0
+    while at < out.len() { for p in l.nodes[out[at]].parts { out.push(p) }; at += 1 }
+    out
+}
+
+/// Whether a window can be seen now.
+pub fn Layout.shows(l: Layout, tab: Tab) -> bool {
+    if l.big is .Some(b) { if b == tab { return true } }
+    if l.find(tab) is .Some(at) { l.nodes[at.0].front == at.1 } else { false }
+}
+
+/// Brings a window to the front, opening it when it is closed. `room` is the size of the area of windows.
+pub fn Layout.open(mut l: Layout, w: Win, room: (f32, f32)) {
+    if l.big is .Some(b) { if b.win != w { l.big = .None } }
+    if l.find_win(w) is .Some(at) {
+        l.nodes[at.0].front = at.1
+        if l.floats.find_index({ f => f.node == at.0 }) is .Some(i) { let f = l.floats[i]; let _ = l.floats.try_remove(i); l.floats.push(f) }
+        return
+    }
+    if w.float_size() is .Some(size) {
+        let (width, height) = (std.f32.min(size.0, room.0 - 8.0), std.f32.min(size.1, room.1 - 8.0))
+        let step = (l.floats.len() % 6).to_f32() * 22.0
+        let node = l.put(Node { tabs: [Tab { win: w }] })
+        l.floats.push(Floating { node, x: std.f32.round(std.f32.max((room.0 - width) * 0.5, 0.0) + step), y: std.f32.round(std.f32.max((room.1 - height) * 0.4, 0.0) + step), w: width, h: height })
+        return
+    }
+    // Beside a window that people use together with it.
+    let friends: Vec<Win> = match w { .Scene => [.Game], .Game => [.Scene], .Project => [.Console], .Console => [.Project], .Hierarchy => [.Inspector, .Project], .Inspector => [.Hierarchy, .Project], _ => [] }
+    for f in friends { if l.find_win(f) is .Some(at) { l.nodes[at.0].tabs.push(Tab { win: w }); l.nodes[at.0].front = l.nodes[at.0].tabs.len() - 1; return } }
+    let first = l.used().find_index({ i => l.nodes[i].way == .Tabs }) ?? 0
+    let to = l.used()[first]
+    l.nodes[to].tabs.push(Tab { win: w })
+    l.nodes[to].front = l.nodes[to].tabs.len() - 1
+}
+
+/// Takes a tab out.
+pub fn Layout.close(mut l: Layout, tab: Tab) {
+    if l.big == .Some(tab) { l.big = .None }
+    let .Some((i, at)) = l.find(tab) else { return }
+    let _ = l.nodes[i].tabs.try_remove(at)
+    if l.nodes[i].front >= at && l.nodes[i].front > 0 { l.nodes[i].front -= 1 }
+    l.tidy()
+}
+
+/// Moves a tab beside or into a group. `at` is its place among the tabs there.
+pub fn Layout.dock(mut l: Layout, tab: Tab, to: u64, side: Side, at: u64 = 1000) {
+    if to >= l.nodes.len() { return }
+    if l.find(tab) is .Some(old) {
+        if old.0 == to && l.nodes[to].tabs.len() == 1 { return }
+        let _ = l.nodes[old.0].tabs.try_remove(old.1)
+        if l.nodes[old.0].front >= old.1 && l.nodes[old.0].front > 0 { l.nodes[old.0].front -= 1 }
+    }
+    if side == .Inside {
+        let place = std.num.min(at, l.nodes[to].tabs.len())
+        let _ = try l.nodes[to].tabs.insert(place, tab)
+        l.nodes[to].front = place
+        l.tidy()
+        return
+    }
+    let way: Way = if side == .Left || side == .Right { .Row } else { .Column }
+    let share = l.nodes[to].share
+    // What was there moves into a new node, so that whoever points to this one keeps its place.
+    let old = l.nodes[to].clone()
+    old.share = 0.7
+    let rest = l.put(move old)
+    let new = l.put(Node { share: 0.3, tabs: [tab] })
+    l.nodes[to] = Node { way, share, parts: if side == .Left || side == .Above { [new, rest] } else { [rest, new] } }
+    l.tidy()
+}
+
+/// Lets a tab float at a place.
+pub fn Layout.undock(mut l: Layout, tab: Tab, x: f32, y: f32, w: f32, h: f32) {
+    if l.find(tab) is .Some(at) { if l.floats.find_index({ f => f.node == at.0 }) is .Some(i) { if l.nodes[at.0].tabs.len() == 1 { l.floats[i].x = x; l.floats[i].y = y; return } } }
+    l.close(tab)
+    let node = l.put(Node { tabs: [tab] })
+    l.floats.push(Floating { node, x, y, w, h })
+}
+
+/// Removes what is empty, joins what belongs together and numbers the nodes anew.
+priv fn Layout.tidy(mut l: Layout) {
+    let old = l.nodes.clone()
+    l.nodes = []
+    l.root = l.take_node(old, l.root) ?? l.put(Node {})
+    let floats = std.mem.take(mut l.floats)
+    for f in floats { if l.take_node(old, f.node) is .Some(node) { l.floats.push(Floating { node, ..f }) } }
+}
+
+priv fn Layout.take_node(mut l: Layout, old: Vec<Node>, i: u64) -> Option<u64> {
+    let n = old[i].clone()
+    if n.way == .Tabs {
+        if n.tabs.is_empty() { return .None }
+        n.front = std.num.min(n.front, n.tabs.len() - 1)
+        return .Some(l.put(move n))
+    }
+    let parts: Vec<u64> = []
+    for p in n.parts {
+        let .Some(new) = l.take_node(old, p) else { continue }
+        if l.nodes[new].way != n.way { parts.push(new); continue }
+        // A row inside a row is one row.
+        let sum = 0.0f64
+        for q in l.nodes[new].parts { sum += l.nodes[q].share }
+        for q in l.nodes[new].parts.clone() { l.nodes[q].share = l.nodes[q].share / std.f64.max(sum, 0.0001) * l.nodes[new].share; parts.push(q) }
+    }
+    if parts.is_empty() { return .None }
+    if parts.len() == 1 { l.nodes[parts[0]].share = n.share; return .Some(parts[0]) }
+    n.parts = parts
+    .Some(l.put(move n))
+}
+
+pub fn Layout.save(l: Layout) -> str { std.json.format_pretty(std.json.encode(l)) ?? "{}" }
+
+/// Reads a layout that `save` wrote.
+pub fn Layout.load(text: str) -> Layout fails { Trouble } {
+    let l = read_json<Layout>(text)?
+    l.check()?
+    l
+}
+
+/// Files can be changed by hand, and a wrong number would stop the editor.
+pub fn Layout.check(l: Layout) fails { Trouble } {
+    let seen: Map<u64, bool> = Map.new()
+    let look: Vec<u64> = [l.root]
+    for f in l.floats { look.push(f.node) }
+    let tabs: Vec<Tab> = []
+    while look.len() > 0 {
+        let i = look.pop() ?? 0
+        if i >= l.nodes.len() || seen.contains(i) { fail Trouble { why: "the windows do not fit together" } }
+        seen.insert(i, true)
+        let n = l.nodes[i]
+        if !(n.share > 0.0 && n.share < 1000000.0) { fail Trouble { why: "a window has no size" } }
+        if n.way == .Tabs { if n.front >= std.num.max(n.tabs.len(), 1) { fail Trouble { why: "no tab is in front" } } } else if n.parts.len() < 2 { fail Trouble { why: "a row of windows is empty" } }
+        for t in n.tabs { if tabs.contains(t) || t.n > 3 || t.n > 0 && t.win != .Scene { fail Trouble { why: "a window is there twice" } }; tabs.push(t) }
+        for p in n.parts { look.push(p) }
+    }
+    for f in l.floats { if !(f.w >= 40.0 && f.h >= 40.0 && f.w < 20000.0 && f.h < 20000.0 && f.x > -20000.0 && f.x < 20000.0 && f.y > -20000.0 && f.y < 20000.0) { fail Trouble { why: "a floating window has no size" } } }
+}

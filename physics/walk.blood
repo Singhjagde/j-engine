@@ -1,0 +1,124 @@
+/// Walking: moves somebody along walls, over steps and up slopes, without pushes and without falling over.
+namespace physics
+
+/// A person: a rod that stands upright. `at` is its middle and `half` half the way between the middles
+/// of its round ends.
+@derive(Copy, Eq) pub struct Walker {
+    at: math.DVec3
+    half: f64 = 0.5
+    radius: f64 = 0.5
+    /// A small space that is kept to everything.
+    skin: f64 = 0.02
+    /// The cosine of the steepest slope, and the highest step.
+    steep: f64 = 0.707
+    step: f64 = 0.3
+}
+
+/// Where somebody got, and what is in the way.
+pub struct Walked { at: math.DVec3, ground: bool = false, side: bool = false, head: bool = false, normal: math.DVec3 = math.DVec3.Y, shapes: Vec<u64> = [] }
+
+/// Takes a walker along `way`. What it does to others is up to the caller: `shapes` tells what it met.
+pub fn World.walk(w: World, who: Walker, way: math.DVec3, sees: Sees) -> Walked {
+    let see = Sees { triggers: false, ..sees }
+    let out = Walked { at: who.at }
+    let flat = v(way.x, 0.0, way.z)
+    let part = std.f64.max(who.radius * 0.4, 0.001)
+    // Up first, then sideways, then down.
+    if way.y > 0.0 { w.push_along(mut out, who, v(0.0, way.y, 0.0), part, see) }
+    let from = out.at
+    if flat.length_sq() > 0.0 {
+        w.push_along(mut out, who, flat, part, see)
+        let got = v(out.at.x - from.x, 0.0, out.at.z - from.z)
+        let blocked = got.dot(flat) < flat.length_sq() * 0.99
+        if blocked && who.step > 0.0 && way.y <= 0.0 {
+            // Something low may be a step: over it, and down on it.
+            let over = Walked { at: from }
+            w.push_along(mut over, who, v(0.0, who.step, 0.0), part, see)
+            let up = over.at.y - from.y
+            w.push_along(mut over, who, flat, part, see)
+            let high = over.at
+            over.ground = false
+            // Slowly down, or the rim of the step would look steeper than it is.
+            w.push_along(mut over, who, v(0.0, -up - 0.001, 0.0), 0.02, see)
+            let more = v(over.at.x - from.x, 0.0, over.at.z - from.z)
+            if over.ground && more.dot(flat) > got.dot(flat) + 1.0e-6 && high.y - over.at.y < up { let shapes = out.shapes.clone(); out = over; for s in shapes { if !out.shapes.contains(s) { out.shapes.push(s) } } }
+        }
+    }
+    if way.y < 0.0 { w.push_along(mut out, who, v(0.0, way.y, 0.0), part, see) }
+    out
+}
+
+/// How deep a walker is in something at a place, and which way is out.
+@derive(Copy) priv struct Deep { far: f64 = 0.0, normal: math.DVec3 = math.DVec3 { x: 0.0, y: 1.0, z: 0.0 }, shape: u64 = 0 }
+
+/// Less than this does not count as inside.
+priv const TINY: f64 = 1.0e-6
+
+/// Finds what a walker at `at` is in the deepest.
+priv fn World.deepest(w: World, near: Vec<u64>, who: Walker, at: math.DVec3, mut found: Touching, mut pad: Pad) -> Deep {
+    let (a, b) = (v(at.x, at.y - who.half, at.z), v(at.x, at.y + who.half, at.z))
+    let around = Bounds.nothing().with(a).with(b).grown(who.radius + who.skin)
+    let out = Deep {}
+    for i in near {
+        found.clear()
+        match w.shapes[i].form {
+            .Rod => rod_rod(w.shapes[i].now_a, w.shapes[i].now_b, w.shapes[i].radius, a, b, who.radius, who.skin, mut found)
+            .Hull => hull_rod(w.shapes[i].now, a, b, who.radius, who.skin, mut found)
+            .Mesh => { let (place, turn) = w.place(w.shapes[i].body); mesh_rod(w.shapes[i].mesh, turn.to_mat3(), place, a, b, who.radius, around, who.skin, mut found, mut pad) }
+        }
+        for g in found.groups { for k in g.first..g.first + g.count { let d = who.skin - found.spots[k].gap; if d > out.far { out = Deep { far: d, normal: g.normal, shape: i } } } }
+    }
+    out
+}
+
+/// Moves in parts that are no longer than `longest`, and after each of them out of everything that it got
+/// into.
+priv fn World.push_along(w: World, mut out: Walked, who: Walker, way: math.DVec3, longest: f64, sees: Sees) {
+    let far = way.length()
+    if far <= 0.0 { return }
+    let parts = std.num.clamp(std.f64.ceil(far / longest).to_u64(), 1, 512)
+    let part = way.scale(1.0 / parts.to_f64())
+    let down = way.x == 0.0 && way.z == 0.0 && way.y < 0.0
+    let (found, pad) = (Touching {}, Pad.new())
+    let reach = v(who.radius, who.half + who.radius, who.radius)
+    for _ in 0..parts {
+        let start = out.at
+        let around = Bounds { low: start.sub(reach), high: start.add(reach) }.grown(who.skin + longest * 2.0)
+        let near = [i for i in 0..w.shapes.len() if w.is_seen(i, sees) && w.shapes[i].around.meets(around)]
+        out.at = start.add(part)
+        if near.is_empty() { continue }
+        if down && w.deepest(near, who, out.at, mut found, mut pad).far > TINY && w.deepest(near, who, start, mut found, mut pad).far <= TINY {
+            // Where it first touches decides whether it can stand there. Farther in, a rim looks steeper.
+            let (low, high) = (0.0f64, 1.0f64)
+            for _ in 0..14 { let t = (low + high) * 0.5; if w.deepest(near, who, start.add(part.scale(t)), mut found, mut pad).far > TINY { high = t } else { low = t } }
+            let d = w.deepest(near, who, start.add(part.scale(high)), mut found, mut pad)
+            if d.normal.y >= who.steep {
+                out.at = start.add(part.scale(low))
+                out.ground = true
+                out.normal = d.normal
+                if !out.shapes.contains(d.shape) { out.shapes.push(d.shape) }
+                return
+            }
+        }
+        for _ in 0..6 {
+            // Out of the deepest first; the others may be solved with it.
+            let d = w.deepest(near, who, out.at, mut found, mut pad)
+            if d.far <= TINY { break }
+            if !out.shapes.contains(d.shape) { out.shapes.push(d.shape) }
+            if d.normal.y >= who.steep {
+                out.ground = true
+                out.normal = d.normal
+                // A slope that can be walked up lifts straight up, so that standing on it does not slide.
+                out.at.y += d.far / d.normal.y
+            } else if d.normal.y <= -0.5 { out.head = true; out.at = out.at.add(d.normal.scale(d.far)) } else {
+                // Everything steeper is a wall. Falling along it is fine, climbing is not.
+                out.side = true
+                let side = v(d.normal.x, 0.0, d.normal.z)
+                let long = side.length()
+                out.at = out.at.add(if part.y < 0.0 || long < 0.05 { d.normal.scale(d.far) } else { side.scale(d.far / (long * long)) })
+            }
+        }
+        // Stuck between two things: better not move at all.
+        if out.at.distance(start) > part.length() * 3.0 + who.radius { out.at = start; return }
+    }
+}

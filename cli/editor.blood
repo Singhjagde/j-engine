@@ -2,7 +2,7 @@
 namespace bengine
 
 /// The folders that the editor is made of.
-priv const EDITOR_PARTS: [str; 8] = ["apps", "assets", "editor", "gfx", "gui", "host/glfw", "host/page", "pack"]
+priv const EDITOR_PARTS: [str; 13] = ["apps", "assets", "editor", "gfx", "gui", "host/glfw", "host/page", "pack", "physics", "play", "render", "scene", "show"]
 
 /// How to build and open the editor.
 struct EditorAsk { project: str = "", web: bool = false, port: u32 = 0, open: bool = false, only_build: bool = false, dev: bool = false }

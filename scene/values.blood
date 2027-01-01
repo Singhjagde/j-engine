@@ -1,0 +1,194 @@
+/// The values that components, materials and settings are made of, and how files write them.
+namespace scene
+
+/// Up to four numbers: a place, a size, or a color with red, green, blue and alpha from 0 to 1.
+@derive(Copy, Eq, Show)
+pub struct Four { x: f64 = 0.0, y: f64 = 0.0, z: f64 = 0.0, w: f64 = 0.0 }
+
+pub fn Four.at(v: Four, i: u64) -> f64 { match i { 0 => v.x, 1 => v.y, 2 => v.z, _ => v.w } }
+pub fn Four.with(v: Four, i: u64, n: f64) -> Four { match i { 0 => Four { x: n, ..v }, 1 => Four { y: n, ..v }, 2 => Four { z: n, ..v }, _ => Four { w: n, ..v } } }
+pub fn Four.vec3(v: Four) -> math.DVec3 { math.DVec3 { x: v.x, y: v.y, z: v.z } }
+pub fn four(v: math.DVec3) -> Four { Four { x: v.x, y: v.y, z: v.z } }
+
+@derive(Eq, Show)
+pub enum Value {
+    On(bool)
+    Number(f64)
+    Text(str)
+    Vector(Four)
+    Color(Four)
+    /// The place in a list of names.
+    Pick(u64)
+    /// Layers or axes, one bit for each.
+    Bits(u32)
+    /// Another object of the scene by its number; 0 is none.
+    Object(u64)
+    /// A file of the project, or the name of something that comes with the engine; empty is none.
+    Asset(str)
+    List(Vec<Value>)
+}
+
+/// What a field may hold.
+@derive(Eq, Show)
+pub enum Type {
+    On
+    /// `slide` shows a bar to drag, `whole` takes no fractions.
+    Number { low: f64, high: f64, whole: bool, slide: bool }
+    Text
+    /// Text with several lines.
+    Lines
+    Vector(u64)
+    Color
+    Pick(Vec<str>)
+    /// One tick each for X, Y and Z.
+    Axes
+    Layers
+    /// An object; with a name, one that has this component.
+    Object(str)
+    /// A file of this kind: mesh, material, texture, sound ...
+    Asset(str)
+    /// A list of things of one type. The inner list always holds that one type.
+    List(Vec<Type>)
+}
+
+/// What a new field of this type holds.
+pub fn Type.start(t: Type) -> Value {
+    match t {
+        .On => .On(false)
+        .Number { low, high, .. } => .Number(std.f64.clamp(0.0, low, high))
+        .Text | .Lines => .Text("")
+        .Vector(_) => .Vector(Four {})
+        .Color => .Color(Four { x: 1.0, y: 1.0, z: 1.0, w: 1.0 })
+        .Pick(_) => .Pick(0)
+        .Axes => .Bits(0)
+        .Layers => .Bits(0xffffffff)
+        .Object(_) => .Object(0)
+        .Asset(_) => .Asset("")
+        .List(_) => .List([])
+    }
+}
+
+/// Writes a number without needless zeros.
+pub fn number_text(x: f64) -> str {
+    let r = std.f64.round(x * 1000000.0) / 1000000.0
+    if r == 0.0 || r != r { return "0" }
+    if r == std.f64.round(r) && std.f64.abs(r) < 1000000000000.0 { return "${r.to_i64()}" }
+    let sign = if r < 0.0 { "-" } else { "" }
+    let a = std.f64.abs(r)
+    let whole = std.f64.floor(a)
+    let part = std.f64.round((a - whole) * 1000000.0).to_u64()
+    let digits = "${part + 1000000}"
+    let end = digits.len()
+    while end > 2 && digits.byte(end - 1) == '0' { end -= 1 }
+    "$sign${whole.to_u64()}.${digits[1..end]}"
+}
+
+/// Two hexadecimal digits for each part: `#rrggbb`, or `#rrggbbaa` when something shines through.
+pub fn color_text(c: Four) -> str {
+    let out = "#"
+    let many: u64 = if c.w >= 1.0 { 3 } else { 4 }
+    for i in 0..many {
+        let n = std.f64.round(std.f64.clamp(c.at(i), 0.0, 1.0) * 255.0).to_u32()
+        for d in [n >> 4, n & 15] { std.text.push_scalar(mut out, if d < 10 { '0' + d } else { 'a' + d - 10 }) }
+    }
+    out
+}
+
+/// Reads `#rgb`, `#rrggbb` and `#rrggbbaa`, with or without the sign in front.
+pub fn color_from(text: str) -> Option<Four> {
+    let digits: Vec<u32> = []
+    for c in text.trim().chars() {
+        if c == '#' && digits.is_empty() { continue }
+        digits.push(if c >= '0' && c <= '9' { c - '0' } else if c >= 'a' && c <= 'f' { c - 'a' + 10 } else if c >= 'A' && c <= 'F' { c - 'A' + 10 } else { return .None })
+    }
+    if digits.len() == 3 { digits = [digits[0], digits[0], digits[1], digits[1], digits[2], digits[2]] }
+    if digits.len() == 6 { digits.push(15); digits.push(15) }
+    if digits.len() != 8 { return .None }
+    let out = Four {}
+    for i in 0..4 { out = out.with(i, (digits[i * 2] * 16 + digits[i * 2 + 1]).to_f64() / 255.0) }
+    .Some(out)
+}
+
+priv const AXES: [str; 4] = ["X", "Y", "Z", "W"]
+
+/// The value as JSON, in the words that people would use.
+pub fn Value.write(v: Value, t: Type) -> str {
+    match v {
+        .On(x) => if x { "true" } else { "false" }
+        .Number(x) => number_text(x)
+        .Text(x) => std.json.encode(x)
+        .Asset(x) => std.json.encode(x)
+        .Vector(x) => { let many = if t is .Vector(n) { n } else { 4 }; "[${std.text.join([number_text(x.at(i)) for i in 0..many], ", ")}]" }
+        .Color(x) => "\"${color_text(x)}\""
+        .Pick(n) => if t is .Pick(names) { std.json.encode(names.get_cloned(n) ?? "") } else { "\"\"" }
+        .Object(id) => "$id"
+        .Bits(bits) => {
+            if t is .Axes { let on: Vec<str> = []; for i in 0..3 { if (bits >> i.to_u32()) & 1 == 1 { on.push("\"${AXES[i]}\"") } }; "[${std.text.join(on, ", ")}]" } else if bits == 0xffffffff { "\"Everything\"" } else if bits == 0 { "\"Nothing\"" } else {
+                "[${std.text.join(["$i" for i in 0..32 if (bits >> i.to_u32()) & 1 == 1], ", ")}]"
+            }
+        }
+        .List(items) => if t is .List(inner) { "[${std.text.join([x.write(inner[0]) for x in items], ", ")}]" } else { "[]" }
+    }
+}
+
+/// Reads such a value. `None` when it does not fit the type; `type.says()` tells what would.
+pub fn Type.read(t: Type, c: std.json.Cursor) -> Option<Value> {
+    match t {
+        .On => (try c.as_bool()).ok().map({ move x => Value.On(x) })
+        .Number { low, high, whole, .. } => (try c.as_f64()).ok().map({ move x => Value.Number(std.f64.clamp(if whole { std.f64.round(x) } else { x }, low, high)) })
+        .Text | .Lines => (try c.as_str()).ok().map({ move x => Value.Text(x) })
+        .Asset(_) => if (c.kind() ?? .Null) == .Null { .Some(.Asset("")) } else { (try c.as_str()).ok().map({ move x => Value.Asset(x) }) }
+        .Vector(many) => {
+            let out = Four {}
+            let list = c
+            let n: u64 = 0
+            while (list.next_elem() ?? .None) is .Some(e) { if n >= many { return .None }; let .Ok(x) = try e.as_f64() else { return .None }; out = out.with(n, x); n += 1 }
+            if n == many { .Some(.Vector(out)) } else { .None }
+        }
+        .Color => color_from(c.as_str() ?? "?").map({ move x => Value.Color(x) })
+        .Pick(names) => { let name = c.as_str() ?? ""; names.find_index({ n => n == name }).map({ move x => Value.Pick(x) }) }
+        .Object(_) => (try c.as_u64()).ok().map({ move x => Value.Object(x) })
+        .Axes | .Layers => {
+            if (try c.as_str()) is .Ok(word) { return match word { "Everything" => .Some(.Bits(0xffffffff)), "Nothing" => .Some(.Bits(0)), _ => .None } }
+            let bits: u32 = 0
+            let list = c
+            if (c.kind() ?? .Null) != .Array { return .None }
+            while (list.next_elem() ?? .None) is .Some(e) {
+                let n = if t is .Axes { let word = e.as_str() ?? ""; AXES.find_index({ a => a == word }) ?? 99 } else { e.as_u64() ?? 99 }
+                if n >= 32 { return .None }
+                bits |= 1u32 << n.to_u32()
+            }
+            .Some(.Bits(bits))
+        }
+        .List(inner) => {
+            if (c.kind() ?? .Null) != .Array { return .None }
+            let out: Vec<Value> = []
+            let list = c
+            while (list.next_elem() ?? .None) is .Some(e) { let .Some(x) = inner[0].read(e) else { return .None }; out.push(x) }
+            .Some(.List(out))
+        }
+    }
+}
+
+/// What a value of this type looks like, for messages: `a number from 0 to 1`.
+pub fn Type.says(t: Type) -> str {
+    match t {
+        .On => "true or false"
+        .Number { low, high, whole, .. } => {
+            let kind = if whole { "a whole number" } else { "a number" }
+            if low > -FAR && high < FAR { "$kind from ${number_text(low)} to ${number_text(high)}" } else if low > -FAR { "$kind of ${number_text(low)} or more" } else { kind }
+        }
+        .Text | .Lines => "text in quotes"
+        .Vector(n) => "a list of $n numbers such as [${std.text.join(["0" for _ in 0..n], ", ")}]"
+        .Color => "a color such as \"#ff8800\""
+        .Pick(names) => "one of ${std.text.join(["\"$n\"" for n in names if n != "-"], ", ")}"
+        .Axes => "a list with any of \"X\", \"Y\" and \"Z\""
+        .Layers => "\"Everything\", \"Nothing\" or a list of layer numbers"
+        .Object(_) => "the number of an object, or 0 for none"
+        .Asset(kind) => "the path of a $kind, or \"\" for none"
+        .List(inner) => "a list; each item is ${inner[0].says()}"
+    }
+}
+
+/// Numbers without a limit stop here.
+pub const FAR: f64 = 1000000000000.0

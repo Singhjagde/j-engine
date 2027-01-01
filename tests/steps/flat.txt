@@ -1,13 +1,18 @@
-# The 2D view with its rulers, and docks that were moved.
-click "Create"
-type My First Game
+# The 2D view, and a window that was moved below it with the mouse.
+click "New project"
+click "Create project"
+wait 0.3
+click "GameObject"
+move "3D Object"
+click "Cube"
 key Enter
-wait 0.2
+key F
+wait 0.6
 click "2D"
-wait 0.2
-drag "Node" to "FileSystem"
-wait 0.2
-click "Output"
-move 700 300
+wait 0.3
+drag 1016 69 to 350 480
+wait 0.3
+click "Directional Light"
+move 620 300
 scroll 3
 wait 1.6

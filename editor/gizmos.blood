@@ -1,0 +1,134 @@
+/// Lines in the Scene view that show what has no surface of its own: cameras, lights and colliders.
+namespace editor
+
+priv fn v3(x: f32, y: f32, z: f32) -> math.Vec3 { math.Vec3 { x, y, z } }
+priv fn white(a: f32) -> gfx.Color { gfx.Color { r: 1.0, g: 1.0, b: 1.0, a } }
+
+/// A circle, or a part of it, from angle `from` to `to` in turns.
+fn add_circle(mut out: Vec<render.Line>, at: math.Vec3, a: math.Vec3, b: math.Vec3, color: gfx.Color, from: f32 = 0.0, to: f32 = 1.0) {
+    let steps = std.num.max((48.0 * (to - from)).to_u32(), 2)
+    let point: [math.Vec3; 2] = [at, at]
+    for i in 0..steps + 1 {
+        let t = (from + (to - from) * i.to_f32() / steps.to_f32()) * 6.283_185_5
+        point[1] = at.add(a.scale(std.f32.cos(t))).add(b.scale(std.f32.sin(t)))
+        if i > 0 { out.push(render.Line { a: point[0], b: point[1], color, width: 1.4 }) }
+        point[0] = point[1]
+    }
+}
+priv fn edge(mut out: Vec<render.Line>, a: math.Vec3, b: math.Vec3, color: gfx.Color) { out.push(render.Line { a, b, color, width: 1.4 }) }
+
+/// The edges of a box whose corners go through a matrix.
+priv fn add_box(mut out: Vec<render.Line>, m: math.Mat4, low: math.Vec3, high: math.Vec3, color: gfx.Color) {
+    let c = [m.transform_point3(p) for p in show.box_corners(low, high)]
+    for (a, b) in [(0u64, 1u64), (2, 3), (4, 5), (6, 7), (0, 2), (1, 3), (4, 6), (5, 7), (0, 4), (1, 5), (2, 6), (3, 7)] { edge(mut out, c[a], c[b], color) }
+}
+
+/// What a camera sees, as the edges of the space in front of it.
+fn add_camera(mut out: Vec<render.Line>, e: render.Eye, wide: f32, color: gfx.Color) {
+    let c: Vec<math.Vec3> = []
+    for d in [e.near, e.far] { for (x, y) in [(0.0f32, 0.0f32), (1.0, 0.0), (1.0, 1.0), (0.0, 1.0)] { let (from, way) = e.ray(x, y, wide); c.push(from.add(way.scale(d))) } }
+    for i in 0..4 { edge(mut out, c[i], c[(i + 1) % 4], color); edge(mut out, c[4 + i], c[4 + (i + 1) % 4], color); edge(mut out, c[i], c[4 + i], color) }
+}
+
+/// How far and where a light shines.
+fn add_lamp(mut out: Vec<render.Line>, l: render.Lamp, grain: f32, color: gfx.Color) {
+    let right = (if std.f32.abs(l.ahead.y) > 0.99 { math.Vec3.X } else { math.Vec3.Y }).cross(l.ahead).normalize_or_zero()
+    let up = l.ahead.cross(right)
+    match l.kind {
+        .Sun => {
+            // A disc with rays, always as large on the screen.
+            let size = grain * 22.0
+            add_circle(mut out, l.position, right.scale(size), up.scale(size), color)
+            for i in 0..8 { let t = i.to_f32() / 8.0 * 6.283_185_5; let p = l.position.add(right.scale(std.f32.cos(t) * size)).add(up.scale(std.f32.sin(t) * size)); edge(mut out, p, p.add(l.ahead.scale(size * 3.5)), color) }
+        }
+        .Point => for (a, b) in [(math.Vec3.X, math.Vec3.Y), (math.Vec3.Y, math.Vec3.Z), (math.Vec3.X, math.Vec3.Z)] { add_circle(mut out, l.position, a.scale(l.range), b.scale(l.range), color) }
+        .Spot => {
+            for angle in [l.inner, l.outer] {
+                let t = std.f32.min(angle, 178.0) * 0.008_726_646
+                let (r, d) = (l.range * std.f32.sin(t), l.range * std.f32.cos(t))
+                let end = l.position.add(l.ahead.scale(d))
+                add_circle(mut out, end, right.scale(r), up.scale(r), if angle == l.outer { color } else { gui.fade(color, 0.45) })
+                if angle == l.outer { for (x, y) in [(1.0f32, 0.0f32), (-1.0, 0.0), (0.0, 1.0), (0.0, -1.0)] { edge(mut out, l.position, end.add(right.scale(x * r)).add(up.scale(y * r)), color) } }
+            }
+        }
+    }
+}
+
+/// A rod with round ends: `half` is from its middle to where the round parts begin.
+priv fn add_capsule(mut out: Vec<render.Line>, at: math.Vec3, along: math.Vec3, a: math.Vec3, b: math.Vec3, half: f32, r: f32, color: gfx.Color) {
+    let (up, down) = (at.add(along.scale(half)), at.sub(along.scale(half)))
+    for p in [up, down] { add_circle(mut out, p, a.scale(r), b.scale(r), color) }
+    for side in [a, b] {
+        add_circle(mut out, up, side.scale(r), along.scale(r), color, 0.0, 0.5)
+        add_circle(mut out, down, side.scale(-r), along.scale(-r), color, 0.0, 0.5)
+        for s in [1.0f32, -1.0] { edge(mut out, up.add(side.scale(r * s)), down.add(side.scale(r * s)), color) }
+    }
+}
+
+/// The shape of a collider, as physics sees it. Nothing when the component is no collider.
+fn add_collider(mut out: Vec<render.Line>, k: scene.Kinds, p: scene.Part, here: math.Mat4, mesh: Option<(math.Vec3, math.Vec3)>, color: gfx.Color) {
+    let name = k.of(p).name.clone()
+    if !name.ends_with("Collider") && name != "CharacterController" { return }
+    let (x, y, z) = (here.x_axis.truncate(), here.y_axis.truncate(), here.z_axis.truncate())
+    let size = v3(x.length(), y.length(), z.length())
+    let axes: [math.Vec3; 3] = [x.normalize_or_zero(), y.normalize_or_zero(), z.normalize_or_zero()]
+    if name == "MeshCollider" {
+        if mesh is .Some(b) { add_box(mut out, here, b.0, b.1, gui.fade(color, 0.6)) }
+        return
+    }
+    let center = k.vector(p, "center").vec3().to_f32()
+    let at = here.transform_point3(center)
+    if name == "BoxCollider" {
+        let half = k.vector(p, "size").vec3().to_f32().scale(0.5)
+        add_box(mut out, here, center.sub(half), center.add(half), color)
+        return
+    }
+    let radius = k.number(p, "radius").to_f32()
+    if name == "SphereCollider" {
+        let r = radius * std.f32.max(size.x, std.f32.max(size.y, size.z))
+        for (a, b) in [(0u64, 1u64), (1, 2), (0, 2)] { add_circle(mut out, at, axes[a].scale(r), axes[b].scale(r), color) }
+        return
+    }
+    let way: u64 = if name == "CapsuleCollider" { match k.picked(p, "direction") { "X-Axis" => 0, "Z-Axis" => 2, _ => 1 } } else { 1 }
+    let sizes: [f32; 3] = [size.x, size.y, size.z]
+    let r = radius * std.f32.max(sizes[(way + 1) % 3], sizes[(way + 2) % 3])
+    let half = std.f32.max(k.number(p, "height").to_f32() * sizes[way] * 0.5 - r, 0.0)
+    add_capsule(mut out, at, axes[way], axes[(way + 1) % 3], axes[(way + 2) % 3], half, r, color)
+}
+
+/// The signs that stand for cameras and lights in the Scene view: whose they are, where, and which.
+struct Sign { id: u64, at: math.Vec3, icon: str, color: gfx.Color }
+
+/// Every sign of the scene, and the lines of the chosen objects.
+fn App.gizmos(a: App, eye: render.Eye, grain_of: Frame, mut help: render.Helpers) -> Vec<Sign> {
+    let signs: Vec<Sign> = []
+    let k = a.kinds
+    let (camera, light) = (k.find("Camera") ?? 0, k.find("Light") ?? 0)
+    let _ = eye
+    let green = a.prefs.color("Colors", "collider")
+    let yellow = gfx.Color { r: 1.0, g: 0.93, b: 0.45, a: 0.9 }
+    for (id, _) in a.doc.scene.order({ _ => true }) {
+        let o = a.doc.scene.copy_of(id)
+        let chosen = a.doc.chosen.contains(id)
+        let has_sign = o.part(camera).is_some() || o.part(light).is_some()
+        if !chosen && !has_sign || !a.doc.scene.is_on(id) || a.is_hidden(id) { continue }
+        let here = a.doc.scene.matrix(id)
+        let at = here.w_axis.truncate().to_f32()
+        for p in o.parts {
+            if p.kind == camera {
+                signs.push(Sign { id, at, icon: "c-camera", color: gui.WHITE })
+                if chosen && p.on { add_camera(mut help.lines, show.eye_of(k, p, here), a.game_wide(), white(0.75)) }
+            } else if p.kind == light {
+                let l = show.lamp_of(k, p, here)
+                let tint = gui.mix(l.color, gui.WHITE, 0.25)
+                signs.push(Sign { id, at, icon: match l.kind { .Sun => "c-sun", .Spot => "c-spot", .Point => "c-light" }, color: if p.on { gfx.Color { a: 1.0, ..tint } } else { gfx.Color { r: 0.5, g: 0.5, b: 0.5, a: 1.0 } } })
+                if chosen && p.on { add_lamp(mut help.lines, l, grain_of.grain(at), yellow) }
+            } else if chosen && p.on {
+                let filter = k.find("MeshFilter") ?? 0
+                let mesh: Option<(math.Vec3, math.Vec3)> = if o.part(filter) is .Some(f) { a.stage.mesh_box(a.draw, k.text(o.parts[f], "mesh")) } else { .None }
+                add_collider(mut help.lines, k, p, here.to_f32(), mesh, green)
+            }
+        }
+    }
+    signs
+}

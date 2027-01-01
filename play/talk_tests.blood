@@ -1,0 +1,126 @@
+/// The editor and a game in another program, here with both sides in one test.
+namespace play
+
+priv struct Pair { near: Game, far: Game, all: All, scene: scene.Scene }
+
+priv fn pair(k: scene.Kinds, move s: scene.Scene, rules: Rules = Rules {}) -> Pair {
+    let near = Game.new(k, rules)
+    for n in render.shape_names() { near.meshes.insert(n.clone(), render.named_shape(n) ?? render.cube()) }
+    near.layers = ["Default", "Water"]
+    let p = Pair { near, far: Game.new(k, Rules {}), all: All {}, scene: s }
+    p.far.know(types())
+    p.scene.live = true
+    p.scene.forget()
+    let _ = p.scene.take_news()
+    let first = start_piece(k, p.scene, p.near)
+    let _ = p.send(k, first.bytes)
+    // What the editor makes meanwhile gets numbers that the game never uses.
+    p.scene.next = 1 << 40
+    p
+}
+priv fn Pair.send(mut p: Pair, k: scene.Kinds, move bytes: Vec<u8>) -> Heard {
+    let pipe = Pieces {}
+    let out = Out { bytes }.piece()
+    // A pipe may cut everything into any portions.
+    let half = out.len() / 2
+    pipe.take(out.slice(0, half))
+    assert pipe.next().is_none()
+    pipe.take(out.slice(half, out.len()))
+    let .Some(piece) = pipe.next() else { assert false; return Heard {} }
+    let back = p.serve(piece)
+    pipe.take(back)
+    let .Some(answer) = pipe.next() else { assert false; return Heard {} }
+    read_answer(k, mut p.scene, answer, [], [])
+}
+priv fn Pair.serve(mut p: Pair, move piece: Vec<u8>) -> Vec<u8> { let all = std.mem.take(mut p.all); let back = p.far.serve(piece) { mut g, c => all.call(mut g, c) }; p.all = all; back }
+priv fn Pair.go(mut p: Pair, k: scene.Kinds, n: u64, chosen: u64 = 0) -> Heard {
+    let last = Heard {}
+    for _ in 0..n {
+        let (touched, moved) = p.scene.take_news()
+        let out = frame_piece(k, p.scene, p.near, 0.02, chosen, touched, moved)
+        last = p.send(k, out.bytes)
+        let _ = p.scene.take_news()
+        p.near.input.finish()
+    }
+    last
+}
+
+test "the editor sees what a game in another program does" {
+    let k = script_kinds()
+    let s = scene.Scene {}
+    let _ = s.add(thing(k, "Floor", "Plane", "MeshCollider", at(0.0, 0.0, 0.0), 0.0))
+    let ball = s.add(thing(k, "Ball", "Sphere", "SphereCollider", at(0.0, 2.0, 0.0), 1.0))
+    let walker = s.add(scene.Object { name: "Walker", parts: [k.make("Walker")] })
+    let bullets = scene.Scene {}
+    let _ = bullets.add(thing(k, "Bullet", "Cube", "BoxCollider", at(0.0, 0.0, 0.0), 0.1))
+    let gun = scene.Object { name: "Gun", parts: [k.make("Gun")], place: scene.Place.at(5.0, 1.0, 0.0) }
+    k.set(mut gun.parts[0], "bullet", .Asset("Assets/Bullet.prefab"))
+    let _ = s.add(gun)
+    // The same scene in this program moves in the same way.
+    let here = script_game(k, s.clone())
+    let all = All {}
+    let p = pair(k, s)
+    let heard = p.go(k, 100)
+    all.go(mut here, 100)
+    assert p.scene.place(ball).position == here.scene.place(ball).position
+    assert near(p.scene.place(ball).position.y, 0.5, 0.02)
+    assert near(p.scene.position(walker).z, 4.0, 1.0e-6) && near(heard.time, 2.0, 1.0e-9) && heard.notes.is_empty()
+    // The Inspector shows what the script counts, and changes its speed.
+    let _ = p.go(k, 1, walker)
+    assert p.scene.copy_of(walker).parts[0].values[1] == scene.Value.Number(101.0)
+    p.scene.change(walker, { mut o => o.parts[0].values[0] = .Number(0.0) })
+    let _ = p.go(k, 10, walker)
+    assert near(p.scene.position(walker).z, 4.04, 1.0e-6)
+    assert p.scene.copy_of(walker).parts[0].values[1] == scene.Value.Number(111.0)
+    // Somebody lifts the ball, adds a box and throws the floor away.
+    p.scene.set_position(ball, at(0.0, 5.0, 0.0))
+    let box = p.scene.add(thing(k, "Box", "Cube", "BoxCollider", at(3.0, 3.0, 0.0), 1.0))
+    p.scene.remove(1)
+    let _ = p.go(k, 10)
+    assert p.scene.place(ball).position.y > 4.0 && p.scene.place(ball).position.y < 5.0
+    assert p.scene.place(box).position.y < 2.9 && p.far.scene.roots == p.scene.roots && !p.far.scene.has(1)
+    // The prefab is missing, which the Console hears about.
+    p.near.input.press(key_code("space"), true)
+    let heard = p.go(k, 1)
+    assert heard.notes.len() == 2 && heard.notes[0].text.contains("Assets/Bullet.prefab is missing") && heard.notes[1].text.contains("is not set")
+    let text = bullets.save_some(k, bullets.roots)
+    p.near.input.press(key_code("space"), false)
+    let _ = p.go(k, 1)
+    p.far.models.clear()
+    p.far.prefabs.insert("Assets/Bullet.prefab", text)
+    p.near.input.press(key_code("space"), true)
+    let _ = p.go(k, 2)
+    let id = p.scene.find("Bullet")
+    assert id != 0 && p.scene.position(id).z > 1.2 && p.scene.roots.contains(id)
+    let _ = p.go(k, 40)
+    assert !p.scene.has(id) && p.scene.roots == p.far.scene.roots
+}
+
+test "what one side changes while the other answers is not lost" {
+    let k = script_kinds()
+    let s = scene.Scene {}
+    let walker = s.add(scene.Object { name: "Walker", parts: [k.make("Walker")] })
+    let p = pair(k, s)
+    let _ = p.scene.take_news()
+    let out = frame_piece(k, p.scene, p.near, 0.02, 0, [], [])
+    let answer = p.serve(out.bytes)
+    // Before the answer is there, somebody moves the object and gives it a name.
+    p.scene.set_position(walker, at(9.0, 0.0, 0.0))
+    p.scene.change(walker, { mut o => o.name = "New" })
+    let (touched, moved) = p.scene.take_news()
+    let _ = read_answer(k, mut p.scene, answer.slice(4, answer.len()), touched, moved)
+    assert p.scene.position(walker).x == 9.0 && p.scene.name(walker) == "New"
+    let out = frame_piece(k, p.scene, p.near, 0.02, 0, touched, moved)
+    let answer = p.serve(out.bytes)
+    let _ = read_answer(k, mut p.scene, answer.slice(4, answer.len()), [], [])
+    assert near(p.scene.position(walker).x, 9.0, 1.0e-9) && near(p.scene.position(walker).z, 0.04, 1.0e-9)
+}
+
+test "broken pieces harm nobody" {
+    let k = script_kinds()
+    let p = pair(k, scene.Scene {})
+    let good = frame_piece(k, p.scene, p.near, 0.02, 0, [], []).bytes
+    for n in 0..good.len() { let _ = p.far.serve(good.slice(0, n)) { _, _ => () } }
+    let _ = p.far.serve([1, 255, 255, 255, 255, 255, 255, 255, 255]) { _, _ => () }
+    let _ = p.far.serve([]) { _, _ => () }
+}

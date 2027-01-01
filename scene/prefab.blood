@@ -1,0 +1,413 @@
+/// Prefabs: objects in a file of their own, of which scenes hold any number of copies. A copy remembers
+/// for each of its objects which one of the file it is. Where it has the same value as the file, it
+/// follows the file; everything else is its own and stays.
+namespace scene
+
+/// The prefabs of a project that were read, by their files. Each is a scene with one object at the top.
+pub struct Shelf { at: Map<str, Scene> = Map.new() }
+
+/// The object at the top of a prefab, or 0.
+pub fn Scene.root(s: Scene) -> u64 { s.roots.get_cloned(0) ?? 0 }
+
+/// The objects of the copy at `top`: their numbers in the prefab, and those here. `root` is the number of
+/// the prefab's top.
+pub fn Scene.copy_ids(s: Scene, top: u64, root: u64) -> Map<u64, u64> {
+    let out: Map<u64, u64> = Map.new()
+    out.insert(root, top)
+    let .Some(link) = s.link(top) else { return out }
+    let look: Vec<u64> = [top]
+    let i: u64 = 0
+    while i < look.len() {
+        for id in s.kids(look[i]) { if s.link(id) is .Some(l) { if l.id != 0 && l.file == link.file && !out.contains(l.id) { out.insert(l.id, id); look.push(id) } } }
+        i += 1
+    }
+    out
+}
+
+/// What the prefab itself says about where one of its objects comes from: another prefab, maybe.
+priv fn Shelf.inner(sh: Shelf, file: str, id: u64) -> Option<Link> { if sh.at.get_view(file) is .Some(p) { p.link(id) } else { .None } }
+
+pub fn Scene.link(s: Scene, id: u64) -> Option<Link> { if s.objects.get_view(id) is .Some(o) { o.link.clone() } else { .None } }
+
+/// The object at the top of the copy that `id` belongs to, or 0 when it belongs to none.
+pub fn Scene.top_of(s: Scene, id: u64) -> u64 {
+    let .Some(first) = s.link(id) else { return 0 }
+    let at = id
+    while at != 0 {
+        let .Some(l) = s.link(at) else { return 0 }
+        if l.file != first.file { return 0 }
+        if l.id == 0 { return at }
+        at = s.parent(at)
+    }
+    0
+}
+
+/// Every copy of one prefab.
+pub fn Scene.copies(s: Scene, file: str) -> Vec<u64> { [x.0 for x in s.order({ _ => true }) if s.link(x.0) is .Some(l) && l.id == 0 && l.file == file] }
+
+/// The objects of a prefab that a copy left out, without those inside them.
+fn Scene.missing(prefab: Scene, ids: Map<u64, u64>) -> Vec<u64> { [id for id in prefab.family(prefab.root()) if !ids.contains(id) && ids.contains(prefab.parent(id))] }
+
+/// An object of a prefab as one of its copies would have it: fields that point to objects of the prefab
+/// point to those of the copy.
+fn Object.seen(o: Object, ids: Map<u64, u64>) -> Object {
+    let out = o.clone()
+    for p in mut out.parts { for v in mut p.values { let _ = v.lose({ id => !ids.contains(id) }); let _ = v.follow(ids) } }
+    out
+}
+
+/// An object of a prefab for a scene that is read. Its fields point to objects by their number in the
+/// prefab plus `apart`.
+fn Scene.part_of(prefab: Scene, file: str, id: u64, apart: u64) -> Object {
+    let ids: Map<u64, u64> = Map.new()
+    for x in prefab.family(prefab.root()) { ids.insert(x, x + apart) }
+    let o = prefab.copy_of(id).seen(ids)
+    o.link = .Some(Link { file: file.clone(), id: if id == prefab.root() { 0 } else { id } })
+    o
+}
+
+fn Part.is_like(p: Part, q: Part) -> bool { p.kind == q.kind && p.name == q.name }
+fn Part.is_twice_in(p: Part, list: Vec<Part>) -> bool { let n: u64 = 0; for x in list { if x.is_like(p) { n += 1 } }; n > 1 }
+
+/// Which components of a copy stand for which of the prefab: the first light for the first, and so on.
+/// Those of the prefab come first, then what the copy has on top.
+fn pairs(was: Vec<Part>, now: Vec<Part>) -> Vec<(Option<u64>, Option<u64>)> {
+    let out: Vec<(Option<u64>, Option<u64>)> = []
+    let taken = [false for _ in now]
+    for i in 0..was.len() {
+        let hit: Option<u64> = .None
+        for j in 0..now.len() { if hit.is_none() && !taken[j] && was[i].is_like(now[j]) { hit = .Some(j); taken[j] = true } }
+        out.push((.Some(i), hit))
+    }
+    for j in 0..now.len() { if !taken[j] { out.push((.None, .Some(j))) } }
+    out
+}
+
+/// What a copy has of its own.
+@derive(Copy, Eq, Show) pub enum Own { Values, Part(u64), Value(u64, u64), NewPart(u64), LostPart(u64), NewObject, LostObject(u64) }
+/// `Value` is one field of a component: `overrides` never lists it, but it can be applied and taken back.
+/// `id` is the object in the scene; for one that is missing, the object that it was inside of.
+@derive(Eq, Show) pub struct Override { id: u64, own: Own, name: str }
+
+/// Whether the object itself differs: its name, its place and the like. The top of a copy has its own
+/// name and place, which are no difference.
+priv fn differs(o: Object, from: Object, top: bool) -> bool {
+    o.on != from.on || o.still != from.still || o.tag != from.tag || o.layer != from.layer || o.place.scale != from.place.scale || !top && (o.name != from.name || o.place.position != from.place.position || o.place.euler != from.place.euler)
+}
+priv fn copy_values(mut o: Object, from: Object, top: bool) {
+    o.on = from.on
+    o.still = from.still
+    o.tag = from.tag.clone()
+    o.layer = from.layer
+    if top { o.place.scale = from.place.scale } else { o.place = from.place; o.name = from.name.clone() }
+}
+
+/// Everything that the copy at `top` has of its own.
+pub fn Scene.overrides(s: Scene, top: u64, prefab: Scene) -> Vec<Override> {
+    let out: Vec<Override> = []
+    let ids = s.copy_ids(top, prefab.root())
+    let own: Map<u64, u64> = Map.new()
+    for (from, id) in ids.entries() { own.insert(id, from) }
+    let look: Vec<u64> = [top]
+    while look.len() > 0 {
+        let id = look.pop() ?? 0
+        let o = s.copy_of(id)
+        let .Some(from) = own.get_cloned(id) else { out.push(Override { id, own: .NewObject, name: o.name.clone() }); continue }
+        let was = prefab.copy_of(from).seen(ids)
+        if differs(o, was, id == top) { out.push(Override { id, own: .Values, name: o.name.clone() }) }
+        for (a, b) in pairs(was.parts, o.parts) {
+            if a is .Some(i) { if b is .Some(j) { if was.parts[i] != o.parts[j] { out.push(Override { id, own: .Part(j), name: o.name.clone() }) } } else { out.push(Override { id, own: .LostPart(i), name: o.name.clone() }) } } else if b is .Some(j) { out.push(Override { id, own: .NewPart(j), name: o.name.clone() }) }
+        }
+        for k in prefab.kids(from) { if !ids.contains(k) { out.push(Override { id, own: .LostObject(k), name: prefab.name(k) }) } }
+        let kids = o.kids.clone()
+        kids.reverse()
+        for k in kids { look.push(k) }
+    }
+    out
+}
+
+/// The object of the prefab that `id` stands for, as the copy would have it without changes of its own.
+pub fn Scene.source(s: Scene, id: u64, shelf: Shelf) -> Option<Object> {
+    let .Some(l) = s.link(id) else { return .None }
+    let .Some(p) = shelf.at.get_view(l.file) else { return .None }
+    let top = s.top_of(id)
+    if top == 0 { return .None }
+    let from = if l.id == 0 { p.root() } else { l.id }
+    if !p.has(from) { return .None }
+    .Some(p.copy_of(from).seen(s.copy_ids(top, p.root())))
+}
+/// The component of the prefab that one of this object stands for.
+pub fn Object.source_part(o: Object, from: Object, at: u64) -> Option<Part> {
+    for (a, b) in pairs(from.parts, o.parts) { if b == .Some(at) { if a is .Some(i) { return .Some(from.parts[i].clone()) } } }
+    .None
+}
+
+/// Takes one thing back, so that the copy follows the prefab again.
+pub fn Scene.revert(mut s: Scene, top: u64, prefab: Scene, x: Override) {
+    let ids = s.copy_ids(top, prefab.root())
+    let from: u64 = 0
+    for (a, b) in ids.entries() { if b == x.id { from = a } }
+    if from == 0 && x.own != .NewObject { return }
+    let was = prefab.copy_of(from).seen(ids)
+    match x.own {
+        .Values => s.change(x.id) { mut o => copy_values(mut o, was, x.id == top) }
+        .Part(at) => { if s.copy_of(x.id).source_part(was, at) is .Some(p) { s.change(x.id) { mut o => o.parts[at] = p.clone() } } }
+        .Value(at, i) => { if s.copy_of(x.id).source_part(was, at) is .Some(p) { s.change(x.id) { mut o => o.parts[at].values[i] = p.values[i].clone() } } }
+        .NewPart(at) => s.change(x.id) { mut o => let _ = o.parts.try_remove(at) }
+        .LostPart(at) => s.change(x.id) { mut o => let _ = try o.parts.insert(std.num.min(at, o.parts.len()), was.parts[at].clone()) }
+        .NewObject => s.remove(x.id)
+        .LostObject(k) => { let file = if s.link(top) is .Some(l) { l.file } else { "" }; s.bring(top, prefab, file, k, x.id) }
+    }
+}
+
+/// Puts objects of a prefab into a copy that does not have them.
+priv fn Scene.bring(mut s: Scene, top: u64, prefab: Scene, file: str, id: u64, parent: u64) {
+    let ids = s.copy_ids(top, prefab.root())
+    let new: Vec<u64> = []
+    for k in prefab.family(id) {
+        if ids.contains(k) { continue }
+        let o = prefab.copy_of(k)
+        let up = if k == id { parent } else { ids.get_cloned(o.parent) ?? parent }
+        o.link = .Some(Link { file: file.clone(), id: k })
+        ids.insert(k, s.add(move o, up))
+        new.push(k)
+    }
+    for k in new { let parts = prefab.copy_of(k).seen(ids).parts; s.change(ids.get_cloned(k) ?? 0) { mut o => o.parts = parts.clone() } }
+}
+
+/// Writes one thing that a copy has of its own into the prefab. The other copies do not know it yet:
+/// `Shelf.put` tells whom to `follow`.
+pub fn Scene.apply(mut s: Scene, top: u64, mut prefab: Scene, x: Override) {
+    let ids = s.copy_ids(top, prefab.root())
+    let back: Map<u64, u64> = Map.new()
+    for (a, b) in ids.entries() { back.insert(b, a) }
+    let here = s.copy_of(x.id).seen(back)
+    let to = back.get_cloned(x.id) ?? 0
+    match x.own {
+        .Values => prefab.change(to) { mut o => copy_values(mut o, here, x.id == top) }
+        .Part(at) | .Value(at, _) => {
+            let was = prefab.copy_of(to)
+            for (a, b) in pairs(was.parts, here.parts) { if b == .Some(at) { if a is .Some(i) { prefab.change(to) { mut o => if x.own is .Value(_, v) { o.parts[i].values[v] = here.parts[at].values[v].clone() } else { o.parts[i] = here.parts[at].clone() } } } } }
+        }
+        .NewPart(at) => prefab.change(to) { mut o => o.parts.push(here.parts[at].clone()) }
+        .LostPart(at) => prefab.change(to) { mut o => let _ = o.parts.try_remove(at) }
+        .LostObject(k) => prefab.remove(k)
+        .NewObject => {
+            let file = if s.link(top) is .Some(l) { l.file } else { "" }
+            let new: Vec<(u64, u64)> = []
+            for id in s.family(x.id) {
+                let o = s.copy_of(id)
+                let up = back.get_cloned(o.parent) ?? 0
+                if up == 0 { continue }
+                let n = prefab.add(move o, up)
+                back.insert(id, n)
+                new.push((id, n))
+            }
+            for (id, n) in new {
+                let parts = s.copy_of(id).seen(back).parts
+                prefab.change(n) { mut o => o.parts = parts.clone() }
+                s.change(id) { mut o => o.link = .Some(Link { file: file.clone(), id: n }) }
+            }
+        }
+    }
+}
+
+/// Makes a prefab out of an object, which becomes its first copy. An object that is a copy of another
+/// prefab already gives a variant: it still follows that one.
+pub fn Scene.make_prefab(mut s: Scene, k: Kinds, id: u64, file: str, shelf: Shelf) -> Scene {
+    s.loosen(id, shelf)
+    let out = Scene { light: k.make("Lighting") }
+    let ids: Map<u64, u64> = Map.new()
+    for old in s.family(id) {
+        let o = s.copy_of(old)
+        let up = if old == id { 0 } else { ids.get_cloned(o.parent) ?? 0 }
+        ids.insert(old, out.add(move o, up))
+    }
+    for (old, new) in ids.entries() {
+        // The prefab knows nothing of the rest of the scene.
+        let parts = s.copy_of(old).seen(ids).parts
+        out.change(new) { mut o => o.parts = parts.clone() }
+        let link = Link { file: file.clone(), id: if old == id { 0 } else { new } }
+        s.change(old) { mut o => o.link = .Some(link.clone()) }
+    }
+    out.change(out.root()) { mut o => o.place.position = math.DVec3.ZERO }
+    out.forget()
+    let _ = out.take_news()
+    out
+}
+
+/// Puts a new copy of a prefab into the scene and returns its top.
+pub fn Scene.add_prefab(mut s: Scene, prefab: Scene, file: str, parent: u64 = 0) -> u64 {
+    let root = prefab.root()
+    if root == 0 { return 0 }
+    let ids: Map<u64, u64> = Map.new()
+    for old in prefab.family(root) {
+        let o = prefab.copy_of(old)
+        let up = if old == root { parent } else { ids.get_cloned(o.parent) ?? parent }
+        o.link = .Some(Link { file: file.clone(), id: if old == root { 0 } else { old } })
+        ids.insert(old, s.add(move o, up))
+    }
+    for (old, new) in ids.entries() { let parts = prefab.copy_of(old).seen(ids).parts; s.change(new) { mut o => o.parts = parts.clone() } }
+    ids.get_cloned(root) ?? 0
+}
+
+/// Cuts a copy loose from its prefab. Copies of other prefabs inside it stay what they are, unless `all`
+/// is set.
+pub fn Scene.unpack(mut s: Scene, top: u64, shelf: Shelf, all: bool) {
+    let .Some(link) = s.link(top) else { return }
+    if all { for id in s.family(top) { s.change(id) { mut o => o.link = .None } }; return }
+    let .Some(p) = shelf.at.get_view(link.file) else { s.change(top) { mut o => o.link = .None }; s.loosen_kids(top, link.file, shelf); return }
+    for (from, id) in s.copy_ids(top, p.root()).entries() { let inner = p.link(from); s.change(id) { mut o => o.link = inner.clone() } }
+}
+
+/// An object that leaves its copy of a prefab, by being copied or moved, is a part of it no longer.
+pub fn Scene.loosen(mut s: Scene, id: u64, shelf: Shelf) {
+    if s.link(id) is .Some(l) { if l.id != 0 { let new: Option<Link> = if shelf.inner(l.file, l.id) is .Some(x) && x.id == 0 { .Some(x) } else { .None }; s.change(id) { mut o => o.link = new.clone() }; s.loosen_kids(id, l.file, shelf) } }
+}
+priv fn Scene.loosen_kids(mut s: Scene, id: u64, file: str, shelf: Shelf) {
+    for k in s.kids(id) {
+        let .Some(l) = s.link(k) else { continue }
+        if l.id == 0 || l.file != file { continue }
+        // Inside it there may be copies of other prefabs, which are whole as long as their top is there.
+        let inner = shelf.inner(file, l.id)
+        let new: Option<Link> = if inner is .Some(x) { if x.id == 0 || s.link(id) is .Some(up) && up.file == x.file { .Some(x) } else { .None } } else { .None }
+        s.change(k) { mut o => o.link = new.clone() }
+        s.loosen_kids(k, file, shelf)
+    }
+}
+
+/// Takes what changed in a prefab over into every copy of it. What a copy has of its own stays.
+/// Returns whether there is a copy.
+pub fn Scene.follow(mut s: Scene, file: str, old: Scene, new: Scene) -> bool {
+    let list = s.copies(file)
+    for top in list {
+        if !s.has(top) { continue }
+        let ids = s.copy_ids(top, old.root())
+        let now: Map<u64, u64> = Map.new()
+        for (from, id) in ids.entries() { now.insert(if from == old.root() { new.root() } else { from }, id) }
+        let fresh: Map<u64, bool> = Map.new()
+        for from in new.family(new.root()) {
+            if now.contains(from) { continue }
+            // What the copy left out stays away, and everything inside it too.
+            if old.has(from) { continue }
+            let .Some(up) = now.get_cloned(new.parent(from)) else { continue }
+            let o = new.copy_of(from)
+            o.link = .Some(Link { file: file.clone(), id: from })
+            now.insert(from, s.add(move o, up))
+            fresh.insert(from, true)
+        }
+        for (from, id) in ids.entries() {
+            if from == old.root() || new.has(from) { continue }
+            now.shift_remove(from)
+            // Something that moved out of it in the prefab is saved first.
+            for x in s.family(id) { if x != id { if s.link(x) is .Some(l) { if l.file == file && l.id != 0 && new.has(l.id) { if now.get_cloned(new.parent(l.id)) is .Some(up) { let _ = s.move_to([x], up, 1_000_000, false) } } } } }
+            s.remove(id)
+        }
+        for (from, id) in now.entries() {
+            if !s.has(id) { continue }
+            let next = new.copy_of(from).seen(now)
+            if fresh.contains(from) { s.change(id) { mut o => o.parts = next.parts.clone() }; continue }
+            let was = old.copy_of(if from == new.root() { old.root() } else { from }).seen(ids)
+            let o = s.copy_of(id)
+            let out = merged(o, was, next, id == top)
+            if out != o { s.change(id) { mut x => x = out.clone() } }
+            if id != top && old.parent(from) != new.parent(from) { if now.get_cloned(new.parent(from)) is .Some(up) { if s.parent(id) != up { let _ = s.move_to([id], up, 1_000_000, false) } } }
+        }
+    }
+    !list.is_empty()
+}
+
+/// `o` with everything that it had in common with `was` taken from `next`.
+priv fn merged(o: Object, was: Object, next: Object, top: bool) -> Object {
+    let out = o.clone()
+    if o.on == was.on { out.on = next.on }
+    if o.still == was.still { out.still = next.still }
+    if o.tag == was.tag { out.tag = next.tag.clone() }
+    if o.layer == was.layer { out.layer = next.layer }
+    if o.place.scale == was.place.scale { out.place.scale = next.place.scale }
+    if !top {
+        if o.name == was.name { out.name = next.name.clone() }
+        if o.place.position == was.place.position { out.place.position = next.place.position }
+        if o.place.euler == was.place.euler { out.place.turn = next.place.turn; out.place.euler = next.place.euler }
+    }
+    let had = pairs(was.parts, o.parts)
+    out.parts = []
+    for (a, b) in pairs(was.parts, next.parts) {
+        if a is .Some(i) {
+            // The copy has lost it, or the prefab did.
+            let .Some(j) = had[i].1 else { continue }
+            let .Some(n) = b else { continue }
+            out.parts.push(merged_part(o.parts[j], was.parts[i], next.parts[n]))
+        } else if b is .Some(n) { out.parts.push(next.parts[n].clone()) }
+    }
+    for (a, b) in had { if a.is_none() { if b is .Some(j) { out.parts.push(o.parts[j].clone()) } } }
+    out
+}
+priv fn merged_part(p: Part, was: Part, next: Part) -> Part {
+    let out = p.clone()
+    if p.on == was.on { out.on = next.on }
+    if p.values.len() == was.values.len() && p.values.len() == next.values.len() { for i in 0..p.values.len() { if p.values[i] == was.values[i] { out.values[i] = next.values[i].clone() } } }
+    if p.rest == was.rest { out.rest = next.rest.clone() }
+    out
+}
+
+/// Lets the steps that can be undone follow a prefab as well, so that undoing one does not bring back
+/// what the prefab said earlier. When objects came or went, the steps no longer fit and are forgotten:
+/// then this returns false. `s` is the scene after it followed.
+pub fn History.follow(mut h: History, s: Scene, file: str, old: Scene, new: Scene) -> bool {
+    let same = old.len() == new.len() && !old.family(old.root()).any({ id => !new.has(id) || new.kids(id) != old.kids(id) })
+    if !same { h.steps.clear(); h.at = 0; return false }
+    for step in mut h.steps {
+        for c in mut step.changes {
+            let ids = if s.top_of(c.id) is 0 { Map.new() } else { s.copy_ids(s.top_of(c.id), new.root()) }
+            c.before = followed(c.before, ids, file, old, new)
+            c.after = followed(c.after, ids, file, old, new)
+        }
+    }
+    true
+}
+priv fn followed(o: Option<Object>, ids: Map<u64, u64>, file: str, old: Scene, new: Scene) -> Option<Object> {
+    let .Some(x) = o else { return .None }
+    let .Some(l) = x.link else { return o.clone() }
+    if l.file != file { return o.clone() }
+    let from = if l.id == 0 { old.root() } else { l.id }
+    .Some(merged(x, old.copy_of(from).seen(ids), new.copy_of(from).seen(ids), l.id == 0))
+}
+
+/// Takes a new form of a prefab. Other prefabs on the shelf that hold copies of it follow at once.
+/// Returns everything that changed with what it was before: a scene follows them in this order.
+pub fn Shelf.put(mut sh: Shelf, file: str, move new: Scene) -> Vec<(str, Scene, Scene)> {
+    let out: Vec<(str, Scene, Scene)> = []
+    let old = sh.at.get_cloned_str(file) ?? new.clone()
+    sh.at.insert(file.clone(), new.clone())
+    out.push((file.clone(), old, new))
+    let i: u64 = 0
+    // Prefabs cannot hold themselves, so this ends; the number is for files that somebody broke.
+    while i < out.len() && i < 200 {
+        for name in sh.at.keys_view().to_vec() {
+            if name == out[i].0 { continue }
+            let before = sh.at.get_cloned_str(name) ?? Scene {}
+            let after = before.clone()
+            if !after.follow(out[i].0, out[i].1, out[i].2) { continue }
+            after.forget()
+            let _ = after.take_news()
+            sh.at.insert(name.clone(), after.clone())
+            out.push((name.clone(), before, after))
+        }
+        i += 1
+    }
+    out
+}
+
+/// Whether a prefab holds copies of another one, directly or through others. Such a prefab cannot go into
+/// that one.
+pub fn Shelf.holds(sh: Shelf, file: str, other: str) -> bool {
+    if file == other { return true }
+    let look: Vec<str> = [file.clone()]
+    let i: u64 = 0
+    while i < look.len() {
+        if sh.at.get_view(look[i]) is .Some(p) { for o in p.objects.values_view() { if o.link is .Some(l) { if l.file == other { return true }; if !look.contains(l.file) { look.push(l.file.clone()) } } } }
+        i += 1
+    }
+    false
+}

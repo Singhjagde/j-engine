@@ -1,0 +1,198 @@
+/// The Game view: what the cameras of the scene see. And play mode, in which the scene comes to life
+/// until somebody stops it; then everything is as before.
+namespace editor
+
+/// The scene as it was when somebody pressed Play.
+struct Before { scene: scene.Scene, chosen: Vec<u64> }
+
+@derive(std.Default)
+struct GameView {
+    shown: bool = false
+    playing: bool = false
+    paused: bool = false
+    /// One single step is wanted while the game is paused.
+    step: bool = false
+    before: Option<Before> = .None
+    /// The shape of the picture; see `aspects`.
+    aspect: u64 = 0
+    zoom: f64 = 1.0
+    stats: bool = false
+    gizmos: bool = false
+    /// 0 puts the Game view in front on Play, 1 also makes it fill the window, 2 leaves everything.
+    way: u64 = 0
+    /// The Game view was made large by Play, so Stop makes it small again.
+    grew: bool = false
+    /// The tab that was in front of the Game view before Play. It comes back when the game ends.
+    covered: Option<Tab> = .None
+    screens: Vec<render.Screen> = []
+    shots: Vec<show.Shot> = []
+    drawn: Vec<(u64, show.Shot)> = []
+    /// What drawing them took, for the statistics.
+    counts: render.Counts = render.Counts {}
+}
+
+/// The shapes that the picture of the game can have: a name, and the width and height. 0 fills the
+/// view, and large numbers are pixels.
+priv fn aspects() -> Vec<(str, u32, u32)> {
+    [("Free Aspect", 0u32, 0u32), ("16:9 Aspect", 16, 9), ("16:10 Aspect", 16, 10), ("4:3 Aspect", 4, 3), ("9:16 Portrait", 9, 16), ("Full HD (1920x1080)", 1920, 1080), ("WXGA (1366x768)", 1366, 768), ("QHD (2560x1440)", 2560, 1440), ("4K UHD (3840x2160)", 3840, 2160), ("Phone Portrait (1080x2340)", 1080, 2340)]
+}
+
+fn App.playing(a: App) -> bool { a.game.playing }
+
+/// How wide the picture of the game is for its height.
+fn App.game_wide(a: App) -> f32 {
+    let (_, w, h) = aspects()[std.num.min(a.game.aspect, aspects().len() - 1)].clone()
+    if h > 0 { return w.to_f32() / h.to_f32() }
+    let r = a.ui.rect(a.game_id)
+    if r.w > 10.0 && r.h > 10.0 { r.w / r.h } else { 16.0 / 9.0 }
+}
+
+fn App.start_playing(mut a: App) needs { Desk } {
+    if a.playing() { return }
+    a.leave_prefabs()
+    a.doc.commit()
+    a.save_assets()
+    if a.log.clear_on_play { a.log.clear() }
+    a.game.before = .Some(Before { scene: a.doc.scene.clone(), chosen: a.doc.chosen.clone() })
+    a.game.playing = true
+    a.begin_play()
+    if a.game.way < 2 {
+        a.game.covered = if a.layout.find_win(.Game) is .Some(at) { let n = a.layout.nodes[at.0]; if n.front != at.1 && n.front < n.tabs.len() { .Some(n.tabs[n.front]) } else { .None } } else { .None }
+        a.open_win(.Game)
+        if a.game.way == 1 && a.layout.big.is_none() { a.layout.big = a.focused; a.game.grew = true }
+    }
+    a.ui.again = true
+}
+
+/// Ends the game. Everything that it changed in the scene is taken back.
+fn App.stop_playing(mut a: App) {
+    if !a.playing() { return }
+    a.game.playing = false
+    a.game.paused = false
+    a.game.step = false
+    a.end_play()
+    if std.mem.replace(mut a.game.before, .None) is .Some(b) {
+        let version = a.doc.scene.version
+        a.doc.scene = b.scene
+        // Others must see that this is not the scene they know.
+        a.doc.scene.version = version + 1
+        a.doc.chosen = [id for id in b.chosen if a.doc.scene.has(id)]
+    }
+    a.stage.dirty = true
+    if a.game.grew { a.layout.big = .None; a.game.grew = false }
+    if std.mem.replace(mut a.game.covered, .None) is .Some(tab) {
+        // Only where the Game view still covers it: people may have moved things while they played.
+        if a.layout.find(tab) is .Some(at) { let n = a.layout.nodes[at.0]; if n.front < n.tabs.len() && n.tabs[n.front].win == .Game { a.layout.nodes[at.0].front = at.1; a.focus_win(tab) } }
+    }
+    a.ui.again = true
+}
+
+fn App.show_game(mut a: App, mut g: gfx.Gpu) {
+    let t = a.ui.theme
+    let z = a.text_part()
+    a.game_bar()
+    let id = a.ui.key("game")
+    a.game_id = id
+    let r = a.ui.rect(id)
+    a.ui.open(id, dir: .Stack, w: gui.GROW, h: gui.GROW, solid: true, clip: true, fill: if t.dark { gui.hex(0x1f1f1f) } else { gui.hex(0x9b9b9b) })
+    a.ui.name(id, "Game view")
+    if r.w > 4.0 && r.h > 4.0 {
+        let (_, fw, fh) = aspects()[std.num.min(a.game.aspect, aspects().len() - 1)].clone()
+        let wide = if fh > 0 { fw.to_f32() / fh.to_f32() } else { r.w / r.h }
+        let zoom = a.game.zoom.to_f32()
+        let h = std.f32.min(r.h, r.w / wide) * zoom
+        let w = h * wide
+        // Pixels: of the chosen size, or as many as there are on the screen.
+        let (pw, ph) = if fh >= 100 { (fw, fh) } else { (std.num.max(std.f32.round(w * a.ui.scale / zoom).to_u32(), 1), std.num.max(std.f32.round(h * a.ui.scale / zoom).to_u32(), 1)) }
+        let (x, y) = (std.f32.round((r.w - w) * 0.5), std.f32.round((r.h - h) * 0.5))
+        let shots = show.cameras(a.doc.scene, a.kinds)
+        for i in 0..shots.len() {
+            let s = shots[i]
+            if i >= a.game.screens.len() { a.game.screens.push(render.Screen {}) }
+            let (sw, sh) = (std.num.max(std.f32.round(pw.to_f32() * s.w).to_u32(), 1), std.num.max(std.f32.round(ph.to_f32() * s.h).to_u32(), 1))
+            if a.game.screens[i].needs(sw, sh) { let old = a.game.screens[i].picture; a.ui.paint.forget(mut g, old); a.game.screens[i].fit(mut a.draw, mut g, sw, sh); a.game.drawn = [] }
+            let picture = a.game.screens[i].picture
+            if picture.id != 0 { a.ui.draw_picture(gui.Rect { x: x + w * s.x, y: y + h * (1.0 - s.y - s.h), w: w * s.w, h: h * s.h }, picture) }
+        }
+        a.game.shots = shots
+        a.game.shown = true
+        if a.game.shots.is_empty() {
+            a.ui.draw_text("Display 1", r.w * 0.5, r.h * 0.5 - 14.0 * z, 0.5, a.ui.text_size * 1.6, gui.hex(0xd0d0d0), .Strong)
+            a.ui.draw_text("No cameras rendering", r.w * 0.5, r.h * 0.5 + 10.0 * z, 0.5, a.ui.text_size * 1.6, gui.hex(0xd0d0d0), .Strong)
+        }
+        if a.game.stats { a.game_stats(pw, ph) }
+    }
+    a.ui.close()
+}
+
+priv fn App.game_bar(mut a: App) {
+    let z = a.text_part()
+    let id = a.ui.key("game bar")
+    let room = a.ui.rect(id).w / z
+    a.ui.bar(id, 2.0, 2.0)
+    if room >= 520.0 {
+        let _ = a.ui.button("Game", face: .Bar, arrow: true, off: true, tip: "The simulator for phones comes in stage 8 (${stage_name(8)}).")
+        let _ = a.ui.button("Display 1", face: .Bar, arrow: true, off: true, tip: "Games show on one screen so far.")
+    }
+    let shapes = a.ui.key("shapes")
+    let all = aspects()
+    let name = all[std.num.min(a.game.aspect, all.len() - 1)].0.clone()
+    if a.ui.button(name, face: .Bar, arrow: true, tip: "The shape and size of the picture") { let b = a.ui.button_id(name); a.below(shapes, b) }
+    if a.ui.menu(shapes, [gui.Item { text: all[i].0.clone(), act: .Some(i), on: .Some(i == a.game.aspect) } for i in 0..all.len()]) is .Some(i) { a.game.aspect = i; a.game.zoom = 1.0 }
+    if room >= 430.0 {
+        a.ui.group(h: gui.GROW, y: .Middle, gap: 5.0, pad: gui.sides(6.0, 0.0))
+        a.ui.text("Scale")
+        let _ = a.ui.slider("scale", mut a.game.zoom, 1.0, 5.0, 0.1, w: .Px(70.0 * z))
+        a.ui.text("${gui.number_text(std.f64.round(a.game.zoom * 10.0) / 10.0)}x")
+        a.ui.close()
+    }
+    a.ui.fill()
+    let ways = a.ui.key("ways")
+    let names = ["Play Focused", "Play Maximized", "Play Unfocused"]
+    if room >= 330.0 { let now = names[std.num.min(a.game.way, 2)].clone(); if a.ui.button(now, face: .Bar, arrow: true, tip: "What the Game view does when somebody presses Play") { let b = a.ui.button_id(now); a.below(ways, b) } }
+    if a.ui.menu(ways, [gui.Item { text: names[i].clone(), act: .Some(i), on: .Some(i == a.game.way) } for i in 0..3]) is .Some(i) { a.game.way = i }
+    if room >= 480.0 { let _ = a.ui.button("Mute Audio", face: .Bar, tight: true, icon: "audio-on", off: true, tip: later(6)) }
+    if a.ui.button("Stats", face: .Bar, on: a.game.stats, tip: "How much there is to draw, and how fast") { a.game.stats = !a.game.stats }
+    if a.ui.button("Gizmos", face: .Bar, on: a.game.gizmos, tip: "Show colliders, lights and cameras in the game too") { a.game.gizmos = !a.game.gizmos; a.game.drawn = [] }
+    a.ui.end_bar()
+}
+
+priv fn App.game_stats(mut a: App, wide: u32, high: u32) {
+    let t = a.ui.theme
+    let c = a.game.counts
+    a.ui.group(w: gui.GROW, h: gui.GROW, x: .End, pad: gui.edges(8.0))
+    a.ui.open(a.ui.key("stats"), dir: .Column, solid: true, w: .Px(230.0 * a.text_part()), pad: gui.edges(9.0), gap: 2.0, radius: gui.corners(3.0), fill: gui.fade(if t.dark { gui.hex(0x282828) } else { gui.hex(0xe0e0e0) }, 0.92))
+    a.ui.text("Statistics", font: .Strong, w: gui.GROW, align: .Middle)
+    a.ui.text("Graphics:", font: .Strong)
+    for (name, words) in [
+        ("Frames", "${gui.number_text(std.f64.round(a.pace.rate() * 10.0) / 10.0)} FPS (${gui.number_text(std.f64.round(a.pace.time * 10000.0) / 10.0)} ms)"), ("Batches", "${c.calls}"), ("Tris", thousands(c.triangles)), ("Verts", thousands(c.points))
+        ("Screen", "${wide}x$high"), ("Shadow casters", "${c.shadow_calls}"), ("Time in the game", "${gui.number_text(std.f64.round(a.run.time * 10.0) / 10.0)} s")
+    ] {
+        a.ui.group(w: gui.GROW)
+        a.ui.text("$name:", w: gui.GROW)
+        a.ui.text(words)
+        a.ui.close()
+    }
+    a.ui.close()
+    a.ui.close()
+}
+priv fn thousands(n: u32) -> str { if n < 10000 { "$n" } else { "${gui.number_text(std.f64.round(n.to_f64() / 100.0) / 10.0)}k" } }
+
+/// Draws what the cameras see, when the view shows and something changed.
+fn App.draw_game(mut a: App, mut g: gfx.Gpu) {
+    if !a.game.shown { return }
+    let now = [(a.stage.stamp, s) for s in a.game.shots]
+    if now == a.game.drawn { return }
+    let sum = render.Counts {}
+    for i in 0..a.game.shots.len() {
+        if i >= a.game.screens.len() { break }
+        let eye = a.game.shots[i].eye
+        let help = render.Helpers {}
+        if a.game.gizmos { let s = a.game.screens[i]; let _ = a.gizmos(eye, Frame { eye, w: s.width.to_f32(), h: s.height.to_f32(), at: math.Vec3.ZERO, turn: math.Quat.IDENTITY }, mut help) }
+        a.draw.draw(mut g, mut a.game.screens[i], eye, a.stage.world, help)
+        let c = a.draw.drawn
+        sum = render.Counts { calls: sum.calls + c.calls, triangles: sum.triangles + c.triangles, points: sum.points + c.points, shadow_calls: sum.shadow_calls + c.shadow_calls, things: sum.things + c.things }
+    }
+    a.game.counts = sum
+    a.game.drawn = now
+}

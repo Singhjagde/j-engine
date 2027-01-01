@@ -233,7 +233,7 @@ needs { editor.Desk, glfw.Glfw, gfx.vulkan.Vk, std.Unsafe, std.sys.Fs, std.sys.C
     }
     let (sx, sy) = (1.0f32, 1.0f32)
     glfw.Glfw.scale(w, mut sx, mut sy)
-    if glfw.Glfw.closing(w) != 0 { d.app.quit = true; glfw.Glfw.set_closing(w, 0) }
+    if glfw.Glfw.closing(w) != 0 { d.app.ask_to_quit(); glfw.Glfw.set_closing(w, 0) }
     let sleep = d.frame(events, time, pw.to_u32(), ph.to_u32(), sx)
     d.answer()
     if d.app.quit || !d.stopped.is_empty() { return -1.0 }

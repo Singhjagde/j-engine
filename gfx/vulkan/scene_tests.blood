@@ -1,0 +1,123 @@
+/// Draws scenes on this computer's real card, without a window, and looks at the pixels. Set
+/// JENGINE_PICTURE to a path to get the picture.
+namespace gfx.vulkan_tests
+
+priv fn v(x: f32, y: f32, z: f32) -> math.Vec3 { math.Vec3 { x, y, z } }
+priv fn around_y(degrees: f32) -> math.Quat { math.Quat.from_rotation_y(degrees * 0.017_453_293) }
+priv fn place(at: math.Vec3, size: f32, degrees: f32) -> math.Mat4 { math.Mat4.from_scale_rotation_translation(v(size, size, size), around_y(degrees), at) }
+
+priv const WIDE: u32 = 960
+priv const HIGH: u32 = 540
+
+priv struct Studio { r: render.Renderer, g: gfx.Gpu, s: render.Screen, paint: gui.Paint, shader: Vec<u8>, w: render.World, cube: u64, ball: u64, floor: u64 }
+
+priv fn studio(screen: gfx.Format) -> Studio needs { std.sys.Fs } fails { std.sys.IoError, pack.Damaged, render.Missing, gui.MissingAsset } {
+    let files: Vec<pack.File> = []
+    for name in ["shaders/scene.spv", "shaders/shadow.spv", "shaders/post.spv", "shaders/helper.spv", "fonts/Inter-Regular.ttf", "fonts/Inter-SemiBold.ttf", "fonts/JetBrainsMono-Regular.ttf"] { files.push(pack.File { name: name.clone(), bytes: std.sys.Fs.read("assets/$name")? }) }
+    let p = pack.read(pack.write(files))?
+    let g = gfx.Gpu.new(screen)
+    let r = render.Renderer.open(p, "spv")?
+    let s = render.Screen {}
+    s.fit(mut r, mut g, WIDE, HIGH)
+    let shapes: Vec<u64> = []
+    for n in ["Cube", "Sphere", "Plane"] { shapes.push(r.add_shape(mut g, render.named_shape(n) ?? render.cube())) }
+    Studio { r, g, s, paint: gui.Paint.open(p)?, shader: std.sys.Fs.read("assets/shaders/ui.spv")?, w: render.World {}, cube: shapes[0], ball: shapes[1], floor: shapes[2] }
+}
+
+/// Draws the world and returns the pixels of the picture.
+priv fn Studio.show(mut t: Studio, mut card: gfx.vulkan.Card, eye: render.Eye, help: render.Helpers, name: str) -> Vec<u8> needs { gfx.vulkan.Vk, std.Unsafe, std.sys.Env, std.sys.Fs, std.sys.Stdio } {
+    t.r.draw(mut t.g, mut t.s, eye, t.w, help)
+    t.paint.clear()
+    t.paint.clip = gui.Rect { w: 10000.0, h: 10000.0 }
+    t.paint.picture(gui.Rect { w: WIDE.to_f32(), h: HIGH.to_f32() }, t.s.picture, gui.Corners {})
+    t.paint.show(mut t.g, t.shader, WIDE, HIGH, gfx.Color {})
+    let pixels = try { card.draw(t.g, WIDE, HIGH)?; card.picture()? } catch { e => { std.sys.Stdio.eprintln(e.text()); [] } }
+    t.g.clear()
+    if std.sys.Env.var("JENGINE_PICTURE") is .Some(folder) {
+        try { std.sys.Fs.write("$folder/$name.png", image.png_encode(image.Image { w: WIDE, h: HIGH, pixels: pixels.clone() })?)? } catch { _ => std.sys.Stdio.eprintln("cannot write the picture") }
+    }
+    pixels
+}
+priv fn dot(pixels: Vec<u8>, x: u32, y: u32) -> [i32; 3] { let i = ((y * WIDE + x) * 4).to_u64(); [pixels[i].to_i32(), pixels[i + 1].to_i32(), pixels[i + 2].to_i32()] }
+/// The pixel where a place of the scene is.
+priv fn seen(pixels: Vec<u8>, eye: render.Eye, p: math.Vec3) -> [i32; 3] {
+    let (x, y, _) = eye.place(p, WIDE.to_f32() / HIGH.to_f32()) ?? (0.0, 0.0, 0.0)
+    dot(pixels, (x * WIDE.to_f32()).to_u32(), (y * HIGH.to_f32()).to_u32())
+}
+priv fn bright(c: [i32; 3]) -> i32 { (c[0] + c[1] + c[2]) / 3 }
+
+/// The sun of a new scene, which comes from behind the camera's right shoulder.
+priv fn sun() -> render.Lamp {
+    let turn = around_y(-30.0).mul(math.Quat.from_rotation_x(50.0 * 0.017_453_293))
+    render.Lamp { kind: .Sun, ahead: turn.mul_vec3(math.Vec3.Z), color: gfx.Color { r: 1.0, g: 0.957, b: 0.839, a: 1.0 }, shadows: true }
+}
+
+test "a new scene with a few things on a floor" {
+    provide { glfw.Glfw, gfx.vulkan.Vk, std.Unsafe, std.sys.Host } {
+        let .Some(card) = open_card() else { return }
+        let t = studio(card.screen_format())?
+        let red = t.r.add_surface(mut t.g, render.Surface { color: gfx.Color { r: 0.8, g: 0.15, b: 0.1, a: 1.0 } })
+        let gold = t.r.add_surface(mut t.g, render.Surface { color: gfx.Color { r: 1.0, g: 0.78, b: 0.34, a: 1.0 }, metal: 1.0, smooth: 0.8 })
+        t.w.lamps.push(sun())
+        t.w.things.push(render.Thing { shape: t.floor, matrix: place(v(0.0, 0.0, 0.0), 1.0, 0.0) })
+        t.w.things.push(render.Thing { shape: t.cube, matrix: place(v(0.0, 0.5, 0.0), 1.0, 30.0) })
+        t.w.things.push(render.Thing { shape: t.ball, surface: red, matrix: place(v(-1.8, 0.75, 0.5), 1.5, 0.0) })
+        t.w.things.push(render.Thing { shape: t.ball, surface: gold, matrix: place(v(1.8, 0.75, 0.0), 1.5, 0.0) })
+        let eye = render.Eye { position: v(0.0, 2.2, -6.0), turn: math.Quat.from_rotation_x(0.26) }
+        for _ in 0..2 { let _ = t.show(mut card, eye, render.Helpers {}, "studio") }
+        let p = t.show(mut card, eye, render.Helpers {}, "studio")
+        // Blue sky above, and the ball is red where the sun meets it.
+        let sky = dot(p, 480, 20)
+        assert sky[2] > sky[0] + 20 && bright(sky) > 100
+        let ball = seen(p, eye, v(-1.8, 1.0, 0.0))
+        assert ball[0] > ball[2] + 60
+        // Where the red ball's shadow falls on the floor it is darker and bluer than beside it.
+        let way = sun().ahead
+        let (lit, dark) = (seen(p, eye, v(3.5, 0.0, -1.5)), seen(p, eye, v(-1.8, 0.75, 0.5).add(way.scale(-0.75 / way.y)).add(v(-0.6, 0.0, 0.0))))
+        assert bright(lit) > bright(dark) + 50 && dark[2] > dark[0]
+        // The top of the cube gets more sun than its side.
+        assert bright(seen(p, eye, v(0.0, 1.0, 0.0))) > bright(seen(p, eye, v(-0.3, 0.5, -0.5))) + 15
+        card.close()
+    }
+}
+
+test "lamps, glass and what the editor draws on top" {
+    provide { glfw.Glfw, gfx.vulkan.Vk, std.Unsafe, std.sys.Host } {
+        let .Some(card) = open_card() else { return }
+        let t = studio(card.screen_format())?
+        let gray = t.r.add_surface(mut t.g, render.Surface { color: gfx.Color { r: 0.7, g: 0.7, b: 0.7, a: 1.0 } })
+        let glass = t.r.add_surface(mut t.g, render.Surface { color: gfx.Color { r: 0.3, g: 0.8, b: 1.0, a: 0.35 }, clear: true, smooth: 0.9 })
+        let lamp = t.r.add_surface(mut t.g, render.Surface { glow: gfx.Color { r: 1.0, g: 0.6, b: 0.2, a: 1.0 }, glow_strength: 6.0 })
+        t.w.air.sky_strength = 0.05
+        t.w.lamps.push(render.Lamp { kind: .Spot, position: v(-2.5, 4.0, -1.0), ahead: v(0.3, -1.0, 0.25).normalize_or_zero(), strength: 30.0, inner: 30.0, outer: 50.0, shadows: true, color: gfx.Color { r: 0.6, g: 0.8, b: 1.0, a: 1.0 } })
+        t.w.lamps.push(render.Lamp { kind: .Point, position: v(2.0, 1.2, -0.5), strength: 3.0, range: 8.0, shadows: true, color: gfx.Color { r: 1.0, g: 0.6, b: 0.2, a: 1.0 } })
+        t.w.things.push(render.Thing { shape: t.floor, surface: gray, matrix: place(v(0.0, 0.0, 0.0), 2.0, 0.0) })
+        t.w.things.push(render.Thing { shape: t.cube, surface: gray, matrix: place(v(-1.5, 0.5, 0.0), 1.0, 30.0), mark: 1, id: 7 })
+        t.w.things.push(render.Thing { shape: t.cube, surface: gray, matrix: place(v(3.4, 0.5, 0.3), 1.0, 10.0), mark: 2 })
+        t.w.things.push(render.Thing { shape: t.ball, surface: glass, matrix: place(v(0.3, 0.8, -1.2), 1.6, 0.0), throws: false })
+        t.w.things.push(render.Thing { shape: t.ball, surface: lamp, matrix: place(v(2.0, 1.2, -0.5), 0.2, 0.0), throws: false })
+        let eye = render.Eye { position: v(0.5, 2.6, -7.0), turn: math.Quat.from_rotation_x(0.28) }
+        let help = render.Helpers { marks: true, grid: .Some(render.Grid {}) }
+        for (a, b) in [(v(-2.0, 0.0, -0.5), v(-2.0, 1.0, -0.5)), (v(-3.0, 1.5, 0.0), v(4.0, 1.5, 2.0))] { help.lines.push(render.Line { a, b, color: gfx.Color { r: 0.57, g: 0.96, b: 0.55, a: 1.0 } }) }
+        let cone = t.r.add_shape(mut t.g, render.cylinder(0.12, 0.0, 0.0, 0.35, 24))
+        let circle = t.r.add_shape(mut t.g, render.ring(0.02, 64))
+        help.handles.push(render.Solid { shape: cone, matrix: place(v(-1.5, 1.4, 0.0), 1.0, 0.0), color: gfx.Color { r: 0.6, g: 0.95, b: 0.3, a: 1.0 } })
+        help.handles.push(render.Solid { shape: circle, matrix: place(v(-1.5, 0.5, 0.0), 1.0, 0.0), color: gfx.Color { r: 0.95, g: 0.95, b: 0.2, a: 1.0 } })
+        let _ = t.show(mut card, eye, help, "helpers")
+        let p = t.show(mut card, eye, help, "helpers")
+        // A ray through the middle of the chosen cube finds it, and one into the sky finds nothing.
+        let (x, y, _) = eye.place(v(-1.5, 0.5, 0.0), 960.0 / 540.0) ?? (0.0, 0.0, 0.0)
+        let (from, way) = eye.ray(x, y, 960.0 / 540.0)
+        assert t.r.pick(t.w, from, way) is .Some(hit) && t.w.things[hit.0].id == 7 && hit.1 > 5.0 && hit.1 < 9.0
+        let (high, up) = eye.ray(0.5, 0.01, 960.0 / 540.0)
+        assert t.r.pick(t.w, high, up).is_none()
+        // The lamp shines brighter than anything and the handle keeps its color.
+        assert bright(seen(p, eye, v(2.0, 1.2, -0.5))) > 200
+        let handle = seen(p, eye, v(-1.5, 1.45, 0.0))
+        assert handle[1] > 180 && handle[2] < 110
+        // Wires of everything, without surfaces.
+        let wires = t.show(mut card, render.Eye { flat: true, half: 3.0, sky: false, ..eye }, render.Helpers { only_wires: true }, "wires")
+        assert wires.len() == p.len() && wires != p
+        card.close()
+    }
+}

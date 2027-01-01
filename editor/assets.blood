@@ -1,0 +1,26 @@
+/// The kinds of files in a project, and materials.
+namespace editor
+
+/// The folder with everything that belongs to the game.
+pub const ASSETS: str = "Assets"
+
+/// What a file is, by its ending.
+pub fn asset_kind(name: str) -> str { scene.file_kind(name) }
+pub fn asset_icon(kind: str) -> str {
+    match kind {
+        "scene" => "c-scene", "prefab" => "prefab", "material" => "material", "physics" => "c-physic", "script" => "c-script", "shader" => "c-shader", "animation" => "c-animation", "texture" => "c-image"
+        "sound" => "c-wave", "mesh" => "model", "text" => "c-page-text", "font" => "c-font", "folder" => "c-folder", _ => "c-page"
+    }
+}
+pub fn asset_title(kind: str) -> str {
+    match kind {
+        "scene" => "Scene", "prefab" => "Prefab", "material" => "Material", "physics" => "Physics Material", "script" => "Blood Script", "shader" => "Shader", "animation" => "Animation Clip", "texture" => "Texture 2D"
+        "sound" => "Audio Clip", "mesh" => "Mesh", "text" => "Text Asset", "font" => "Font", "folder" => "Folder", _ => "File"
+    }
+}
+
+/// The name of a file without its ending.
+pub fn stem(name: str) -> str { let e = ending(name); if e.is_empty() { name.clone() } else { name[0..name.len() - e.len() - 1].clone() } }
+
+/// A material or the like: one part, as JSON.
+pub fn write_asset(k: scene.Kinds, p: scene.Part) -> str { k.save_part(p, VERSION) }

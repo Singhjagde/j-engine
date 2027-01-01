@@ -1,263 +1,352 @@
-/// Lists of settings that describe themselves: the dialogs, the files and the reset arrows all come
-/// from the same list. Only values that differ from their start are saved.
+/// The windows with settings: Project Settings, Preferences, Shortcuts and Lighting, and the lists of
+/// Undo History and Statistics.
 namespace editor
 
-@derive(Eq, Show)
-pub enum Value { On(bool), Number(f64), Text(str), Color(gfx.Color), Pick(u64) }
-
-pub enum Kind {
-    Tick
-    Number { low: f64, high: f64, step: f64, unit: str }
-    Text
-    /// Text that is long enough for several words.
-    Folder
-    Color
-    Pick(Vec<str>)
-}
-
-pub struct Setting {
-    /// Path-like name, such as `interface/theme/base_color`. The file uses it.
-    key: str
-    kind: Kind
-    start: Value
-    value: Value
-    tip: str
-}
-
-pub struct Settings {
-    items: Vec<Setting> = []
-    /// What a file holds that this version does not know, as JSON. It goes back into the file as it was.
-    unknown: Vec<(str, str)> = []
-    /// The group that the dialog shows, such as `interface/theme`.
+/// What these windows show.
+@derive(std.Default)
+struct Pages {
+    /// The page of the project's settings and of the preferences, and what is searched in them.
+    project: str = "Player"
+    own: str = "General"
+    find_project: str = ""
+    find_own: str = ""
+    /// The command that gets the next keys as its shortcut.
+    listening: Option<Act> = .None
     group: str = ""
+    find_keys: str = ""
+    /// The height of the lower part of the Console.
+    detail: f32 = 52.0
+    /// The width of the lists of pages.
+    wide: f32 = 170.0
+    /// A new tag that is being typed.
+    tag: str = ""
+    /// How long the list of steps was last time.
+    seen_steps: u64 = 0
 }
 
-priv fn add(mut s: Settings, key: str, tip: str, move kind: Kind, move start: Value) {
-    s.items.push(Setting { key: key.clone(), tip: tip.clone(), kind: move kind, value: start.clone(), start: move start })
+/// Opens the window with a page of the project's settings or of the preferences.
+fn App.open_page(mut a: App, project: bool, page: str) {
+    if project { a.pages.project = page.clone(); a.pages.find_project = "" } else { a.pages.own = page.clone(); a.pages.find_own = "" }
+    if a.work.path.is_empty() { a.hub.page = 2 } else { a.open_win(if project { .ProjectSettings } else { .Preferences }) }
 }
 
-/// What people can change about the editor. Everything here does something.
-pub fn editor_settings() -> Settings {
-    let s = Settings {}
-    let names = [l.0.clone() for l in gui.looks()]
-    names.push("Own colors")
-    add(mut s, "interface/theme/preset", "A set of colors. Pick \"Own colors\" to choose them yourself.", .Pick(names), .Pick(0))
-    add(mut s, "interface/theme/base_color", "The color that panels and fields are made from.", .Color, .Color(gui.hex(0x363d4a)))
-    add(mut s, "interface/theme/accent_color", "The color of what is chosen or active.", .Color, .Color(gui.hex(0x6fb7fa)))
-    add(mut s, "interface/theme/contrast", "How much darker fields and lists are than panels.", .Number { low: 0.0, high: 0.6, step: 0.01, unit: "" }, .Number(0.3))
-    add(mut s, "interface/theme/corner_radius", "How round the corners of buttons and fields are.", .Number { low: 0.0, high: 8.0, step: 1.0, unit: "px" }, .Number(3.0))
-    add(mut s, "interface/editor/display_scale", "The size of everything. Automatic follows your screen.", .Pick(["Automatic", "75 %", "100 %", "125 %", "150 %", "175 %", "200 %", "250 %", "300 %"]), .Pick(0))
-    add(mut s, "interface/editor/main_font_size", "The size of normal text.", .Number { low: 9.0, high: 30.0, step: 1.0, unit: "px" }, .Number(14.0))
-    add(mut s, "interface/editor/code_font_size", "The size of code and of the output.", .Number { low: 8.0, high: 40.0, step: 1.0, unit: "px" }, .Number(13.0))
-    add(mut s, "interface/editor/show_frame_rate", "Shows how long each picture takes in the 3D view.", .Tick, .On(false))
-    add(mut s, "editors/3d/field_of_view", "How wide the camera of the 3D view sees, from top to bottom.", .Number { low: 10.0, high: 120.0, step: 1.0, unit: "°" }, .Number(70.0))
-    add(mut s, "editors/3d/orbit_speed", "How fast the view turns around its middle.", .Number { low: 0.1, high: 5.0, step: 0.05, unit: "x" }, .Number(1.0))
-    add(mut s, "editors/3d/zoom_speed", "How far one turn of the wheel goes.", .Number { low: 0.1, high: 5.0, step: 0.05, unit: "x" }, .Number(1.0))
-    add(mut s, "editors/3d/fly_speed", "How fast you fly while the right mouse button is down.", .Number { low: 0.5, high: 100.0, step: 0.5, unit: "m/s" }, .Number(5.0))
-    add(mut s, "editors/3d/show_grid", "Shows the grid on the ground.", .Tick, .On(true))
-    add(mut s, "editors/3d/grid_opacity", "How strong the lines of the grid are.", .Number { low: 0.05, high: 1.0, step: 0.05, unit: "" }, .Number(0.35))
-    add(mut s, "editors/3d/sky_top_color", "The color of the sky above you.", .Color, .Color(gui.hex(0x3d5a80)))
-    add(mut s, "editors/3d/sky_horizon_color", "The color of the sky at the horizon.", .Color, .Color(gui.hex(0x9fb4c7)))
-    add(mut s, "editors/3d/ground_color", "The color of the ground below you.", .Color, .Color(gui.hex(0x2a2e35)))
-    add(mut s, "editors/2d/background_color", "The color behind a 2D scene.", .Color, .Color(gui.hex(0x2b2f38)))
-    add(mut s, "editors/2d/grid_color", "The color of the lines that help you place things.", .Color, .Color(gui.fade(gui.WHITE, 0.07)))
-    add(mut s, "editors/2d/viewport_border_color", "The frame that shows what the game window will show.", .Color, .Color(gui.fade(gui.hex(0x7a6bff), 0.8)))
-    add(mut s, "projects/default_folder", "New projects are made here.", .Folder, .Text(""))
-    add(mut s, "projects/reopen_last", "Opens the project you worked on last when the editor starts.", .Tick, .On(false))
-    s
-}
-
-/// What people can change about a project. The values are used when the game runs, which stage 2 brings;
-/// the name, the icon and the window size show in the editor already.
-pub fn project_settings() -> Settings {
-    let s = Settings {}
-    add(mut s, "application/config/name", "The name of the game, in its window and in the list of projects.", .Text, .Text("New game"))
-    add(mut s, "application/config/description", "What the game is about. The list of projects shows it.", .Text, .Text(""))
-    add(mut s, "application/config/version", "The version of the game.", .Text, .Text("0.1"))
-    add(mut s, "application/config/icon", "The picture for the game's window, relative to the project's folder.", .Text, .Text("icon.svg"))
-    add(mut s, "display/window/width", "The width of the game's picture. The 2D view shows it as a frame.", .Number { low: 16.0, high: 16384.0, step: 1.0, unit: "px" }, .Number(1152.0))
-    add(mut s, "display/window/height", "The height of the game's picture.", .Number { low: 16.0, high: 16384.0, step: 1.0, unit: "px" }, .Number(648.0))
-    add(mut s, "display/window/mode", "How the game's window starts.", .Pick(["Window", "Maximized", "Full screen"]), .Pick(0))
-    add(mut s, "display/window/resizable", "Whether players can change the window's size.", .Tick, .On(true))
-    add(mut s, "display/window/vsync", "Shows pictures in step with the screen, so that they do not tear.", .Tick, .On(true))
-    add(mut s, "rendering/background_color", "What shows where a game draws nothing. The 2D view fills the frame with it.", .Color, .Color(gui.hex(0x4d4d4d)))
-    add(mut s, "physics/common/ticks_per_second", "How often physics moves on in a second.", .Number { low: 10.0, high: 240.0, step: 1.0, unit: "" }, .Number(60.0))
-    add(mut s, "physics/3d/gravity", "How strongly things fall in 3D, in meters per second squared.", .Number { low: -100.0, high: 100.0, step: 0.001, unit: "m/s²" }, .Number(9.8))
-    add(mut s, "physics/2d/gravity", "How strongly things fall in 2D, in pixels per second squared.", .Number { low: -10000.0, high: 10000.0, step: 1.0, unit: "px/s²" }, .Number(980.0))
-    s
-}
-
-/// A key that does not exist is a mistake in the editor's code, so using the answer stops the program.
-priv fn Settings.at(s: Settings, key: str) -> u64 { s.items.find_index({ x => x.key == key }) ?? s.items.len() }
-
-pub fn Settings.on(s: Settings, key: str) -> bool { if s.items[s.at(key)].value is .On(x) { x } else { false } }
-pub fn Settings.number(s: Settings, key: str) -> f64 { if s.items[s.at(key)].value is .Number(x) { x } else { 0.0 } }
-pub fn Settings.color(s: Settings, key: str) -> gfx.Color { if s.items[s.at(key)].value is .Color(x) { x } else { gfx.Color {} } }
-pub fn Settings.picked(s: Settings, key: str) -> u64 { if s.items[s.at(key)].value is .Pick(x) { x } else { 0 } }
-pub fn Settings.text(s: Settings, key: str) -> str { if s.items[s.at(key)].value is .Text(x) { x.clone() } else { "" } }
-pub fn Settings.set(mut s: Settings, key: str, move value: Value) { let i = s.at(key); s.items[i].value = value }
-
-/// The value as JSON.
-priv fn Setting.write(s: Setting) -> str {
-    match s.value {
-        .On(x) => if x { "true" } else { "false" }
-        .Number(x) => gui.number_text(x)
-        .Text(x) => std.json.encode(x)
-        .Color(x) => "\"#${gui.color_text(x)}\""
-        // The name of a choice stays right when choices are added later.
-        .Pick(n) => if s.kind is .Pick(names) { std.json.encode(names.get_cloned(n) ?? "") } else { "null" }
+/// The pages of a book whose name or fields hold the words.
+priv fn Book.pages_with(b: Book, find: str) -> Vec<u64> {
+    let words = std.text.lower(find.trim())
+    let out: Vec<u64> = []
+    for i in 1..b.kinds.list.len() {
+        let k = b.kinds.list[i]
+        if words.is_empty() || std.text.lower(k.label).contains(words) || k.fields.any({ f => std.text.lower(f.label).contains(words) }) { out.push(i) }
     }
-}
-
-/// Everything that differs from its start, as a JSON file that people can read.
-pub fn Settings.save(s: Settings, first: Vec<(str, str)>) -> str {
-    let out = "{"
-    let some = false
-    for f in first { if some { out.push(",") }; out.push("\n  ${std.json.encode(f.0)}: ${f.1}"); some = true }
-    for x in s.items {
-        if x.value == x.start { continue }
-        if some { out.push(",") }
-        out.push("\n  ${std.json.encode(x.key)}: ${x.write()}")
-        some = true
-    }
-    for x in s.unknown { if some { out.push(",") }; out.push("\n  ${std.json.encode(x.0)}: ${x.1}"); some = true }
-    out.push("\n}\n")
+    out.sort_by_key({ i => b.kinds.list[i].label.clone() })
     out
 }
 
-/// Takes over what a settings file says. Unknown keys and wrong values are reported, so that one
-/// mistake does not lose the rest.
-pub fn Settings.load(mut s: Settings, text: str) -> Vec<str> fails { Trouble } {
-    let problems: Vec<str> = []
-    let bytes = std.bytes.of_str(text)
-    let c = std.json.Cursor.new(bytes)
-    let kind = c.kind() catch { e => fail json_trouble(e, bytes) }
-    if kind != .Object { fail Trouble { why: "it should hold a JSON object" } }
-    while (c.next_field() catch { e => fail json_trouble(e, bytes) }) is .Some(f) {
-        let key = f.key_str() ?? ""
-        let at = s.items.find_index({ x => x.key == key }) ?? 100000
-        if at == 100000 {
-            if key == "engine" { continue }
-            let raw = f.value.raw() catch { e => fail json_trouble(e, bytes) }
-            s.unknown.push((key.clone(), raw.to_str() ?? "null"))
-            problems.push("this version does not know the setting \"$key\", so it stays as it is")
-            continue
+/// A window with a list of pages at the left and the settings of one beside it.
+fn App.show_book(mut a: App, project: bool) needs { Desk } {
+    let t = a.ui.theme
+    let z = a.text_part()
+    let whole = a.ui.key("book")
+    let wide = a.ui.rect(whole).w
+    let find = if project { a.pages.find_project.clone() } else { a.pages.find_own.clone() }
+    a.ui.group(w: gui.GROW, pad: gui.sides(4.0, 2.0), fill: t.bar)
+    a.ui.fill()
+    if a.ui.field("search", mut find, hint: "Search", icon: "search", clear: true, w: .Px(std.f32.clamp(wide * 0.4, 110.0, 230.0 * z))).changed { a.ui.again = true }
+    a.ui.close()
+    a.ui.rule()
+    let found = if project { a.work.project.pages_with(find) } else { a.prefs.pages_with(find) }
+    if project { a.pages.find_project = find } else { a.pages.find_own = find }
+    let now = if project { a.pages.project.clone() } else { a.pages.own.clone() }
+    let names = [if project { a.work.project.kinds.list[i].name.clone() } else { a.prefs.kinds.list[i].name.clone() } for i in found]
+    // A page that the search hides makes room for the first one that it finds.
+    if !names.is_empty() && !names.contains(now) { now = names[0].clone() }
+
+    a.ui.open(whole, w: gui.GROW, h: gui.GROW)
+    let size = a.pages.wide
+    a.ui.group(dir: .Column, w: .Px(std.f32.min(size * z, wide * 0.4)), h: gui.GROW, pad: gui.Edges { t: 4.0 }, clip: true)
+    for n in names {
+        let e = a.ui.row(a.ui.key("page $n"), n, plain: true, left: 10.0, chosen: n == now, away: !a.has_focus(if project { .ProjectSettings } else { .Preferences }))
+        a.ui.close()
+        if e.picked { now = n.clone(); a.ui.again = true; let area = a.ui.key("settings"); a.ui.set_scroll(area, 0.0, 0.0) }
+    }
+    if names.is_empty() { a.ui.group(pad: gui.sides(10.0, 2.0)); a.ui.text("Nothing found", color: .Some(t.text_dim)); a.ui.close() }
+    a.ui.close()
+    if project { a.pages.project = now.clone() } else { a.pages.own = now.clone() }
+    if a.ui.splitter("pages", true, mut size, 90.0, std.f32.max(wide * 0.4, 100.0)) { a.pages.wide = size }
+    if !names.is_empty() { a.show_page(project, now, wide - size * z) }
+    a.ui.close()
+}
+
+priv fn App.show_page(mut a: App, project: bool, name: str, wide: f32) needs { Desk } {
+    let t = a.ui.theme
+    let z = a.text_part()
+    let i = if project { a.work.project.at(name) } else { a.prefs.at(name) }
+    let kind = if project { a.work.project.kinds.list[i + 1].clone() } else { a.prefs.kinds.list[i + 1].clone() }
+    a.ui.label_width = std.f32.clamp(wide * 0.45, 90.0 * z, 250.0 * z)
+    let area = a.ui.area("settings", gui.Style { fill: t.panel, pad: gui.Edges { l: 10.0, t: 8.0, r: 10.0, b: 14.0 }, gap: 2.0 })
+    a.ui.group(w: gui.GROW, y: .Middle, gap: 4.0, pad: gui.Edges { b: 8.0 })
+    a.ui.text(kind.label, font: .Strong, size: a.ui.text_size * 1.55, color: .Some(t.text_strong), w: gui.GROW)
+    if !kind.about.is_empty() { let _ = a.ui.button("help", face: .Flat, tight: true, icon: "help", tip: kind.about.clone()) }
+    let menu = a.ui.key("page menu")
+    if a.ui.button("options", face: .Flat, tight: true, icon: "settings", tip: "Options of this page") { let b = a.ui.button_id("options", "settings"); let r = a.ui.rect(b); a.ui.show_popup(menu, r.right() - 110.0 * z, r.bottom() + 2.0) }
+    a.ui.close()
+    if a.ui.menu(menu, [gui.Item { text: "Reset Page", act: .Some(1u8) }]).is_some() {
+        if project { a.work.project.pages[i] = a.work.project.kinds.make_at(i + 1) } else { a.prefs.pages[i] = a.prefs.kinds.make_at(i + 1) }
+        a.settings_changed(project)
+    }
+    let stage = if project { page_stage(name) } else { 0 }
+    if stage > 0 { a.ui.help_box("${kind.about} ${later(stage)}", .Info) }
+    if project && name == "Tags and Layers" { a.show_tags() } else {
+        let part = if project { a.work.project.pages[i].clone() } else { a.prefs.pages[i].clone() }
+        let old = part.clone()
+        let around = a.around(false)
+        let did = show_fields(mut a.ui, if project { a.work.project.kinds } else { a.prefs.kinds }, mut part, [], a.doc.scene, around)
+        for x in did {
+            if a.carry.is_on() { a.carry.fits = true }
+            match x.did {
+                .Changed => { if project { a.work.project.pages[i] = part.clone() } else { a.prefs.pages[i] = part.clone() }; a.settings_changed(project) }
+                .Pick(at) => { let f = kind.fields[x.field].clone(); a.start_pick(Pick { target: .Page { project, page: i, field: x.field, at }, type: picked_type(f.type), start: value_at(old.values[x.field], at) }) }
+                .Show(at) => a.show_value(value_at(old.values[x.field], at))
+                _ => {}
+            }
         }
-        let new = read_value(s.items[at].kind, f.value)
-        if new is .Some(v) { s.items[at].value = v.clone() } else { problems.push("\"$key\" has a value that does not fit") }
+        if !project && name == "General" {
+            a.ui.space(.Px(1.0), .Px(6.0))
+            a.ui.group(w: gui.GROW, gap: 6.0)
+            if a.ui.button("Choose Folder for New Projects…") { let from = a.default_folder(); a.choose_folder(.Setting, from) }
+            if !a.web { if a.ui.button("Open Settings Folder") { Desk.show(a.home) } }
+            a.ui.close()
+        }
     }
-    problems
+    a.ui.end_area(area)
 }
 
-priv fn read_value(kind: Kind, c: std.json.Cursor) -> Option<Value> {
-    match kind {
-        .Tick => (try c.as_bool()).ok().map({ move x => Value.On(x) })
-        .Number { low, high, .. } => (try c.as_f64()).ok().map({ move x => Value.Number(std.f64.clamp(x, low, high)) })
-        .Text | .Folder => (try c.as_str()).ok().map({ move x => Value.Text(x) })
-        .Color => gui.color_from(c.as_str() ?? "?").map({ move x => Value.Color(x) })
-        .Pick(names) => {
-            let name = c.as_str() ?? ""
-            names.find_index({ n => n == name }).map({ move x => Value.Pick(x) })
+/// Puts changed settings to work, and has them written.
+fn App.settings_changed(mut a: App, project: bool) {
+    if project { a.work.changed = true; a.work.name = project_name(a.work.project, a.work.path); a.stage.dirty = true } else { a.use_prefs() }
+    a.changed()
+    a.ui.again = true
+}
+
+/// The names of tags and layers, drawn by hand, because some of them cannot change.
+priv fn App.show_tags(mut a: App) {
+    let t = a.ui.theme
+    if a.ui.fold("Tags", starts_open: true, strong: true) {
+        let own = a.work.project.list("Tags and Layers", "tags")
+        a.ui.group(dir: .Column, w: gui.GROW, pad: gui.Edges { l: 14.0 }, gap: 2.0)
+        if own.is_empty() { a.ui.text("List is empty. Every project also has Untagged, Respawn, Finish, EditorOnly, MainCamera, Player and GameController.", color: .Some(t.text_dim), wrap: true, w: gui.GROW) }
+        let drop: Option<u64> = .None
+        for i in 0..own.len() {
+            a.ui.group(w: gui.GROW, y: .Middle, gap: 4.0)
+            a.ui.group(w: .Px(a.ui.label_width - 14.0))
+            a.ui.text("Tag $i")
+            a.ui.close()
+            let name = own[i].clone()
+            if a.ui.field("tag $i", mut name).changed { own[i] = name; a.set_names("tags", own) }
+            if a.ui.button("Remove tag $i", face: .Flat, tight: true, icon: "minus", small: true, tip: "Remove this tag") { drop = .Some(i) }
+            a.ui.close()
+        }
+        if drop is .Some(i) { let _ = own.try_remove(i); a.set_names("tags", own) }
+        a.ui.group(w: gui.GROW, y: .Middle, gap: 4.0)
+        a.ui.group(w: .Px(a.ui.label_width - 14.0))
+        a.ui.text("New Tag Name")
+        a.ui.close()
+        let e = a.ui.field("new tag", mut a.pages.tag, hint: "A name, such as Enemy")
+        let good = !a.pages.tag.trim().is_empty() && !tags_of(a.work.project).contains(a.pages.tag.trim())
+        if a.ui.button("Add Tag", off: !good) || e.entered && good { own.push(a.pages.tag.trim().clone()); a.pages.tag = ""; a.set_names("tags", own) }
+        a.ui.close()
+        a.ui.close()
+    }
+    if a.ui.fold("Layers", starts_open: true, strong: true) {
+        let names = layers_of(a.work.project)
+        a.ui.group(dir: .Column, w: gui.GROW, pad: gui.Edges { l: 14.0 }, gap: 2.0)
+        for i in 0..32 {
+            // The engine itself counts on these.
+            let fixed = i < 3 || i == 4 || i == 5
+            a.ui.group(w: gui.GROW, y: .Middle, gap: 4.0)
+            a.ui.group(w: .Px(a.ui.label_width - 14.0))
+            a.ui.text("${if fixed { "Builtin" } else { "User" }} Layer $i", color: .Some(if fixed { t.text_dim } else { t.text }))
+            a.ui.close()
+            let name = names[i].clone()
+            if a.ui.field("layer $i", mut name, off: fixed).changed { names[i] = name; a.set_names("layers", names) }
+            a.ui.close()
+        }
+        a.ui.close()
+    }
+}
+priv fn App.set_names(mut a: App, key: str, names: Vec<str>) { a.work.project.set("Tags and Layers", key, .List([scene.Value.Text(n.clone()) for n in names])); a.settings_changed(true) }
+
+/// The list of commands and their keys.
+fn App.show_shortcuts(mut a: App) {
+    let t = a.ui.theme
+    let z = a.text_part()
+    a.ui.bar(a.ui.key("keys bar"), 4.0, 4.0)
+    a.ui.text("Shortcuts", font: .Strong)
+    a.ui.fill()
+    if a.ui.field("search", mut a.pages.find_keys, hint: "Search by command or keys", icon: "search", clear: true, w: .Px(220.0 * z)).changed { a.ui.again = true }
+    if a.ui.button("Reset All", face: .Bar, tip: "Every command gets its first keys again") { for x in mut a.acts { x.now = x.start }; a.changed(); a.tell(.Message, "Every command has its first keys again.") }
+    a.ui.end_bar()
+    a.ui.open(a.ui.key("keys"), w: gui.GROW, h: gui.GROW)
+    let groups: Vec<str> = []
+    for x in a.acts { if !groups.contains(x.group) { groups.push(x.group.clone()) } }
+    a.ui.group(dir: .Column, w: .Px(120.0 * z), h: gui.GROW, pad: gui.Edges { t: 4.0 }, clip: true)
+    let all = a.ui.row(a.ui.key("all"), "All Shortcuts", plain: true, left: 10.0, chosen: a.pages.group.is_empty(), away: !a.has_focus(.Shortcuts))
+    a.ui.close()
+    if all.picked { a.pages.group = "" }
+    for g in groups {
+        let e = a.ui.row(a.ui.key("group $g"), g, plain: true, left: 10.0, chosen: a.pages.group == g, away: !a.has_focus(.Shortcuts))
+        a.ui.close()
+        if e.picked { a.pages.group = g.clone() }
+    }
+    a.ui.close()
+    a.ui.group(w: .Px(1.0), h: gui.GROW, fill: t.line)
+    a.ui.close()
+    let find = std.text.lower(a.pages.find_keys.trim())
+    let visible = [i for i in 0..a.acts.len() if a.acts[i].stage == 0 && (a.pages.group.is_empty() || a.acts[i].group == a.pages.group) && (find.is_empty() || std.text.lower(a.acts[i].name).contains(find) || a.acts[i].now is .Some(k) && std.text.lower(k.text()).contains(find))]
+    a.ui.group(dir: .Column, w: gui.GROW, h: gui.GROW)
+    a.ui.group(w: gui.GROW, h: .Px(a.ui.line_height() + 2.0), y: .Middle, pad: gui.sides(8.0, 0.0), fill: t.heading)
+    a.ui.text("Command", font: .Strong, w: gui.GROW)
+    a.ui.group(w: .Px(190.0 * z))
+    a.ui.text("Shortcut", font: .Strong)
+    a.ui.close()
+    a.ui.close()
+    let row = a.ui.line_height() + 4.0
+    let (list, first, last) = a.ui.rows("commands", gui.Style { fill: t.panel }, visible.len(), row)
+    for v in first..last {
+        let i = visible[v]
+        let act = a.acts[i].act
+        let id = a.ui.key(a.acts[i].id)
+        let m = a.ui.touch(id)
+        a.ui.open(id, w: gui.GROW, h: .Px(row), gap: 4.0, y: .Middle, solid: true, pad: gui.sides(8.0, 0.0), fill: if m.over { t.hover } else if v % 2 == 1 { t.row } else { gui.CLEAR })
+        let name = a.acts[i].name.clone()
+        a.ui.text(name, w: gui.GROW)
+        let waits = a.pages.listening == .Some(act)
+        let keys = if waits { "Press the keys…" } else if a.acts[i].now is .Some(k) { k.text() } else { "" }
+        a.ui.group(w: .Px(190.0 * z), y: .Middle, gap: 2.0)
+        if a.ui.button(keys, w: gui.GROW, h: a.ui.line_height(), on: waits, align: .Start, tip: "Click, then press the new keys") { a.pages.listening = if waits { .None } else { .Some(act) }; a.ui.again = true }
+        if a.ui.button("Reset $name", face: .Flat, small: true, tight: true, icon: "undo", off: a.acts[i].now == a.acts[i].start, tip: "Back to the first keys") { a.acts[i].now = a.acts[i].start; a.changed() }
+        if a.ui.button("Clear $name", face: .Flat, small: true, tight: true, icon: "close", off: a.acts[i].now.is_none(), tip: "No keys for this command") { a.acts[i].now = .None; a.changed() }
+        a.ui.close()
+        a.ui.close()
+    }
+    a.ui.end_rows(list)
+    a.ui.close()
+    a.ui.close()
+    a.listen_for_keys()
+}
+
+/// Takes the next keys as the shortcut of the command that waits for them.
+priv fn App.listen_for_keys(mut a: App) {
+    let .Some(act) = a.pages.listening else { return }
+    for k in a.ui.input.keys.clone() {
+        // Shift, Ctrl, Alt and the like only belong to other keys.
+        if k.key == 0 || k.key == gui.PASTE || k.key >= 340 { continue }
+        a.ui.input.keys.clear()
+        a.pages.listening = .None
+        a.ui.again = true
+        if k.key == gui.ESCAPE { return }
+        let new = gui.Shortcut { key: k.key, ctrl: k.mods.ctrl || k.mods.cmd, shift: k.mods.shift, alt: k.mods.alt }
+        let other = ""
+        for x in mut a.acts { if x.now == .Some(new) && x.act != act { x.now = .None; other = x.name.clone() } }
+        if !other.is_empty() { a.tell(.Warning, "${new.text()} belonged to \"$other\", which has no keys now.") }
+        let at = a.info(act)
+        a.acts[at].now = .Some(new)
+        a.changed()
+        return
+    }
+}
+
+/// Every step that can be undone. A click goes to it.
+fn App.show_history(mut a: App) {
+    let t = a.ui.theme
+    a.ui.bar(a.ui.key("history bar"), 4.0, 2.0)
+    for act in [Act.Undo, .Redo] {
+        let i = a.info(act)
+        let off = !a.why_off(a.acts[i]).is_empty()
+        let (name, icon) = (a.acts[i].name.clone(), a.acts[i].icon.clone())
+        if a.ui.button(name, face: .Bar, icon: icon, off: off) { if act == .Undo { a.undo() } else { a.redo() } }
+    }
+    a.ui.fill()
+    a.ui.text("${a.doc.history.steps.len()} ${if a.doc.history.steps.len() == 1 { "step" } else { "steps" }}", color: .Some(t.text_dim))
+    a.ui.end_bar()
+    let row = a.ui.row_height() + 2.0
+    let n = a.doc.history.steps.len() + 1
+    let area = a.ui.key("steps")
+    let now = a.doc.history.at
+    let (list, first, last) = a.ui.rows("steps", gui.Style { fill: t.panel, pad: gui.Edges { b: 8.0 } }, n, row)
+    for i in first..last {
+        let words = if i == 0 { if a.doc.path.is_empty() { "New Scene" } else { "Open ${a.doc.name()}" } } else { a.doc.history.steps[i - 1].name.clone() }
+        let e = a.ui.row(a.ui.key_at("step", i), words, plain: true, left: 8.0, height: row, odd: i % 2 == 1, chosen: i == now, away: !a.has_focus(.History), dim: i > now)
+        a.ui.close()
+        if e.picked && !a.playing() {
+            a.doc.commit()
+            a.doc.chosen = a.doc.history.go_to(mut a.doc.scene, std.num.min(i, a.doc.history.steps.len()))
+            a.after_undo()
+        }
+    }
+    a.ui.end_rows(list)
+    let s = a.ui.scroll(area)
+    // The newest step stays in sight.
+    if now + 1 == n && s.most_y > s.y && a.doc.history.steps.len() > a.pages.seen_steps { a.ui.set_scroll(area, 0.0, s.most_y); a.ui.again = true }
+    a.pages.seen_steps = a.doc.history.steps.len()
+}
+
+/// The sky, the light from all around, the fog and the effects of the scene.
+fn App.show_lighting(mut a: App) {
+    let t = a.ui.theme
+    a.ui.group(w: gui.GROW, pad: gui.sides(8.0, 5.0), y: .Middle, fill: t.bar)
+    a.ui.text("Environment of \"${a.doc.name()}\"", font: .Strong, w: gui.GROW)
+    let reset = a.ui.button("Reset", tip: "Take back every change on this page")
+    a.ui.close()
+    a.ui.rule()
+    let area = a.ui.area("lighting", gui.Style { fill: t.panel, pad: gui.Edges { l: 12.0, t: 6.0, r: 8.0, b: 14.0 }, gap: 2.0 })
+    let part = a.doc.scene.light.clone()
+    let old = part.clone()
+    let around = a.around(false)
+    let did = show_fields(mut a.ui, a.kinds, mut part, [], a.doc.scene, around)
+    a.ui.end_area(area)
+    if reset { let fresh = a.kinds.make("Lighting"); a.doc.scene.change_light({ mut p => p.values = fresh.values.clone() }); a.acting("Reset Lighting") }
+    for x in did {
+        let f = a.kinds.list[old.kind].fields[x.field].clone()
+        if a.carry.is_on() { a.carry.fits = true }
+        match x.did {
+            .Changed => { a.doc.scene.change_light({ mut p => p.values[x.field] = part.values[x.field].clone() }); a.acting("Change ${f.label}") }
+            .Pick(at) => a.start_pick(Pick { target: .Light { field: x.field, at }, type: picked_type(f.type), start: value_at(old.values[x.field], at) })
+            .Show(at) => a.show_value(value_at(old.values[x.field], at))
+            _ => {}
         }
     }
 }
 
-/// The words of a key for people: `base_color` becomes `Base Color`.
-pub fn words(key: str) -> str {
-    let out = ""
-    let start = true
-    for i in 0..key.len() {
-        let b = key.byte(i)
-        if b == '_' { out.push(" "); start = true; continue }
-        let small: [u8; 1] = [if start { std.text.ascii_upper(b) } else { b }]
-        out.push(small.to_vec().to_str() ?? "")
-        start = false
-    }
-    if out == "3d" { "3D" } else if out == "2d" { "2D" } else { out }
-}
-
-/// Shows the settings in two parts: groups at the left, the values of one group at the right.
-/// Returns true when a value changed.
-pub fn Settings.show(mut s: Settings, mut ui: gui.Ui, name: str, mut search: str) -> bool {
-    let changed = false
-    let t = ui.theme
-    let _ = ui.field(name, mut search, hint: "Filter Settings", icon: "search", clear: true)
-    let find = std.text.ascii_lower_str(search.trim())
-    let group = if s.has_match(s.group, find) { s.group.clone() } else { "" }
-    ui.group(w: gui.GROW, h: gui.GROW, gap: 8.0)
-    let left = ui.area("groups", gui.Style { fill: t.inner, pad: gui.edges(4.0), radius: gui.corners(t.radius) })
-    let last_top = ""
-    let last_group = ""
-    for x in s.items {
-        let (top, sub) = group_of(x.key)
-        let whole = "$top/$sub"
-        if whole == last_group || !matches(x, find) { continue }
-        last_group = whole.clone()
-        if top != last_top {
-            let key = ui.key("top $top")
-            let _ = ui.row(key, words(top), strong: true, dim: true)
-            ui.close()
-            last_top = top.clone()
+/// How much there is to draw, and how long it takes.
+fn App.show_statistics(mut a: App) {
+    let t = a.ui.theme
+    let area = a.ui.area("statistics", gui.Style { fill: t.panel, pad: gui.edges(10.0), gap: 2.0 })
+    let c = a.draw.drawn
+    let all: Vec<(str, Vec<(str, str)>)> = [
+        ("Window", [("Frames per Second", "${std.f64.round(a.pace.rate()).to_i64()}"), ("Time per Frame", "${gui.number_text(std.f64.round(a.pace.time * 100000.0) / 100.0)} ms"), ("Size", "${a.ui.width.to_i64()} x ${a.ui.height.to_i64()}")])
+        ("Last Picture", [("Things", "${c.things}"), ("Draw Calls", "${c.calls}"), ("Triangles", "${c.triangles}"), ("Vertices", "${c.points}"), ("Shadow Draw Calls", "${c.shadow_calls}")])
+        ("Scene", [("Objects", "${a.doc.scene.len()}"), ("Meshes", "${a.stage.world.things.len()}"), ("Lights", "${a.stage.world.lamps.len()}"), ("Undo Steps", "${a.doc.history.steps.len()}")])
+        ("Computer", [("Renderer", a.renderer.clone()), ("Graphics Card", a.card.clone()), ("System", a.system.clone())])
+    ]
+    for (title, lines) in all {
+        a.ui.text(title, font: .Strong, color: .Some(t.text_strong))
+        for (name, words) in lines {
+            a.ui.group(w: gui.GROW, pad: gui.Edges { l: 10.0 }, gap: 6.0)
+            a.ui.group(w: .Px(140.0 * a.text_part()))
+            a.ui.text(name, color: .Some(t.text_dim))
+            a.ui.close()
+            a.ui.text(words, w: gui.GROW)
+            a.ui.close()
         }
-        let key = ui.key(whole)
-        if group.is_empty() { group = whole.clone() }
-        if ui.row(key, words(sub), depth: 1, chosen: whole == group).picked { group = whole.clone() }
-        ui.close()
+        a.ui.space(.Px(1.0), .Px(6.0))
     }
-    ui.end_area(left)
-    ui.group(w: .Part(0.72), h: gui.GROW)
-    let right = ui.area("values", gui.Style { fill: t.inner, pad: gui.edges(8.0), gap: 4.0, radius: gui.corners(t.radius) })
-    for x in mut s.items {
-        let (top, sub) = group_of(x.key)
-        if "$top/$sub" != group || !matches(x, find) { continue }
-        if x.show(mut ui) { changed = true }
-    }
-    ui.end_area(right)
-    ui.close()
-    ui.close()
-    s.group = group
-    changed
+    a.ui.help_box("The window only draws when something changes, so the rate is that of the last second with movement.", .Info)
+    a.ui.end_area(area)
 }
 
-/// What the command palette calls a setting: `Interface: Theme: Base Color`.
-fn Setting.title(s: Setting) -> str { std.text.join([words(p) for p in s.key.split("/")], ": ") }
-
-priv fn Settings.has_match(s: Settings, group: str, find: str) -> bool {
-    for x in s.items { let (a, b) = group_of(x.key); if "$a/$b" == group && matches(x, find) { return true } }
-    false
-}
-
-/// The first part of a key and the second; keys with two parts belong to the first alone.
-priv fn group_of(key: str) -> (str, str) {
-    let parts = key.split("/")
-    if parts.len() >= 3 { (parts[0].clone(), parts[1].clone()) } else { (parts[0].clone(), parts[0].clone()) }
-}
-
-priv fn matches(s: Setting, find: str) -> bool { find.is_empty() || s.key.contains(find) || std.text.ascii_lower_str(s.tip).contains(find) || std.text.ascii_lower_str(words(base_name(s.key))).contains(find) }
-
-/// One line: name, reset arrow, value.
-priv fn Setting.show(mut s: Setting, mut ui: gui.Ui) -> bool {
-    let t = ui.theme
-    let line = ui.key(s.key)
-    let old = s.value.clone()
-    ui.tip(line, s.tip)
-    ui.open(line, w: gui.GROW, gap: 6.0, y: .Middle, pad: gui.sides(4.0, 0.0), solid: true)
-    ui.group(w: .Part(0.42), y: .Middle)
-    ui.text(words(base_name(s.key)), w: gui.GROW, color: .Some(if s.value == s.start { t.text } else { t.text_strong }))
-    if s.value != s.start { if ui.button("", icon: "undo", flat: true, small: true, tip: "Back to the start value") { s.value = s.start.clone() } }
-    ui.close()
-    let new = s.value.clone()
-    match s.value {
-        .On(x) => { let on = x; if ui.check("On", mut on) { new = .On(on) }; ui.fill() }
-        .Number(x) => {
-            let n = x
-            if s.kind is .Number { low, high, step, unit } { if ui.number("value", mut n, low: low, high: high, step: step, unit: unit.clone()) { new = .Number(n) } }
-        }
-        .Text(x) => { let text = x.clone(); if ui.field("value", mut text).changed { new = .Text(text) } }
-        .Color(x) => { let c = x; if ui.color("value", mut c, true) { new = .Color(c) } }
-        .Pick(x) => { let n = x; if s.kind is .Pick(names) { if ui.choice("value", names, mut n) { new = .Pick(n) } } }
-    }
-    ui.close()
-    s.value = new
-    s.value != old
-}
+/// How fast pictures follow each other.
+@derive(Copy, std.Default) struct Pace { time: f64 = 0.0 }
+/// Takes the time since the last picture. Long breaks, when nothing moved, do not count.
+fn Pace.take(mut p: Pace, step: f64) { if step > 0.0 && step < 0.09 { p.time = if p.time == 0.0 { step } else { p.time * 0.95 + step * 0.05 } } }
+fn Pace.rate(p: Pace) -> f64 { if p.time > 0.0 { 1.0 / p.time } else { 0.0 } }

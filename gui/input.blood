@@ -126,18 +126,22 @@ pub fn Input.take(mut i: Input, events: [Event], time: f64) -> u64 {
                     i.dy = 0.0
                 } else { i.released[b] = true }
                 if down && b == 0 {
-                    let near = std.f32.abs(i.x - i.last_x) < 5.0 && std.f32.abs(i.y - i.last_y) < 5.0
-                    i.clicks = if near && time - i.last_click < 0.4 { i.clicks + 1 } else { 1 }
+                    i.clicks = if near(i) && time - i.last_click < 0.4 { i.clicks + 1 } else { 1 }
                     i.last_click = time
                     i.last_x = i.x
                     i.last_y = i.y
                 }
+                // Dragging something away and coming back for it is no double click.
+                if !down && b == 0 && !near(i) { i.clicks = 0 }
                 return n + 1
             }
         }
     }
     events.len()
 }
+
+/// Whether the mouse is still where the left button went down last.
+priv fn near(i: Input) -> bool { std.f32.abs(i.x - i.last_x) < 5.0 && std.f32.abs(i.y - i.last_y) < 5.0 }
 
 /// Whether a key is down, by its place on a US keyboard.
 pub fn Input.is_held(i: Input, place: u32) -> bool { i.held.contains(place) }

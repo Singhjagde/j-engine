@@ -6,6 +6,9 @@ namespace editor
 
 @derive(Eq, Show) pub struct Entry { name: str, folder: bool }
 
+/// What a program said since somebody listened last. `ended` is the number that it ended with.
+pub struct Said { out: Vec<u8> = [], err: str = "", ended: Option<u32> = .None }
+
 /// Paths use `/` on every system. `desk_problem` checks that a desk works the way this says.
 pub service Desk {
     fn read(path: str) -> Vec<u8> fails { Trouble }
@@ -28,6 +31,19 @@ pub service Desk {
     fn open_page(url: str)
     /// Seconds since 1970, and how many seconds the local clock is ahead of UTC.
     fn now() -> (i64, i64)
+    /// Opens a text file at a line in the program for that: the one at `program`, or else the best one
+    /// that is here.
+    fn edit(path: str, line: u64, program: str) fails { Trouble }
+
+    /// Where a program is that J Engine needs, such as `blood`. Nothing when it is not here.
+    fn find_program(name: str) -> str
+    /// Starts a program that works in `folder` and talks through pipes. Returns a number for it.
+    fn start(program: str, args: Vec<str>, folder: str) -> u64 fails { Trouble }
+    fn send(id: u64, bytes: [u8]) fails { Trouble }
+    /// What it said since the last time. Waits up to `wait` seconds until there is something.
+    fn hear(id: u64, wait: f64) -> Said
+    /// Ends it, whatever it does.
+    fn stop(id: u64)
 }
 
 pub fn read_text(path: str) -> str needs { Desk } fails { Trouble } {
@@ -226,4 +242,10 @@ pub layer Desk.InMemory(): Desk {
     fn show(path: str) {}
     fn open_page(url: str) {}
     fn now() -> (i64, i64) { (1_700_000_000, 0) }
+    fn edit(path: str, line: u64, program: str) fails { Trouble } { fail Trouble { why: "Files that are only in memory cannot open in another program." } }
+    fn find_program(name: str) -> str { "" }
+    fn start(program: str, args: Vec<str>, folder: str) -> u64 fails { Trouble } { fail Trouble { why: "Files that are only in memory cannot be used by another program." } }
+    fn send(id: u64, bytes: [u8]) fails { Trouble } {}
+    fn hear(id: u64, wait: f64) -> Said { Said { ended: .Some(1) } }
+    fn stop(id: u64) {}
 }

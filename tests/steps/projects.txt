@@ -1,12 +1,13 @@
-# The list with one project, and the dialog for a new one.
-click "Create"
+# The list with one project, and the window for a new one.
+click "New project"
 type My First Game
 key Enter
+wait 0.3
+click "File"
+click "Open Project…"
+wait 0.3
+click "New project"
 wait 0.2
-key Ctrl+Shift+Q
-wait 0.1
-click "Create"
 type Space Race
-click "2D game"
 move 20 790
 wait 1.6

@@ -9,3 +9,20 @@ test "files and folders of this computer" {
         }
     }
 }
+
+test "other programs start, say something and end" {
+    provide { std.sys.Host, std.Unsafe, desktop.Windows, desktop.Memory } {
+        provide { desktop.Files } {
+            let blood = editor.Desk.find_program("blood")
+            assert !blood.is_empty() && editor.Desk.find_program("no such program").is_empty()
+            let id = editor.Desk.start(blood, ["--version"], ".")?
+            let (said, ended) = ("", Option<u32>.None)
+            for _ in 0..100 { let h = editor.Desk.hear(id, 0.1); said.push(std.text.from_utf8_lossy(h.out)); said.push(h.err); if h.ended.is_some() { ended = h.ended; break } }
+            editor.Desk.stop(id)
+            assert ended == .Some(0)
+            assert said.contains("0.0")
+            assert editor.Desk.hear(id, 0.0).ended == .Some(1000)
+            assert (try editor.Desk.start("no such program", [], ".")) is .Err(_)
+        }
+    }
+}

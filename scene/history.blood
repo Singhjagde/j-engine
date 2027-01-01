@@ -1,0 +1,109 @@
+/// Undo and redo. A step holds every object that it changed, as it was before and after.
+namespace scene
+
+pub struct Change { id: u64, before: Option<Object>, after: Option<Object> }
+
+pub struct Step {
+    name: str
+    changes: Vec<Change>
+    roots: Option<(Vec<u64>, Vec<u64>)>
+    light: Option<(Part, Part)>
+    /// Files of settings, such as materials, before and after. Whoever keeps them puts them back.
+    files: Vec<(str, Part, Part)> = []
+    /// Which objects were chosen before and after.
+    chosen: (Vec<u64>, Vec<u64>)
+}
+
+@derive(std.Default)
+pub struct History {
+    steps: Vec<Step> = []
+    /// How many of them are done; the ones after it were undone.
+    at: u64 = 0
+    /// What was chosen after the last step.
+    chosen: Vec<u64> = []
+    /// The files that changed in the step that goes on.
+    now: Map<str, (Part, Part)> = Map.new()
+    /// What files should hold after the last undo or redo.
+    restored: Vec<(str, Part)> = []
+}
+
+/// Older steps are forgotten, so that the memory has an end.
+priv const MOST_STEPS: u64 = 500
+
+/// Whether anything changed since the last step.
+pub fn Scene.is_changed(s: Scene) -> bool { s.was.len() > 0 || s.was_roots.is_some() || s.was_light.is_some() }
+
+/// Ends a step: everything that changed since the last one can be undone together. Returns whether the
+/// scene changed. A step with a new choice alone counts too, as in other editors.
+pub fn History.commit(mut h: History, mut s: Scene, name: str, chosen: Vec<u64>) -> bool {
+    let changes: Vec<Change> = []
+    let was = std.mem.take(mut s.was)
+    for id in was.keys_view() {
+        let before = was.get_cloned(id) ?? .None
+        let after = s.objects.get_cloned(id)
+        if before != after { changes.push(Change { id, before, after }) }
+    }
+    let roots: Option<(Vec<u64>, Vec<u64>)> = .None
+    if std.mem.take(mut s.was_roots) is .Some(old) { if old != s.roots { roots = .Some((old, s.roots.clone())) } }
+    let light: Option<(Part, Part)> = .None
+    if std.mem.take(mut s.was_light) is .Some(old) { if old != s.light { light = .Some((old, s.light.clone())) } }
+    let files: Vec<(str, Part, Part)> = []
+    let now = std.mem.take(mut h.now)
+    for path in now.keys_view() { if now.get_cloned_str(path) is .Some(x) { if x.0 != x.1 { files.push((path.clone(), x.0.clone(), x.1.clone())) } } }
+    let real = changes.len() > 0 || roots.is_some() || light.is_some() || files.len() > 0
+    if !real && h.chosen == chosen { return false }
+    h.steps.truncate(h.at)
+    h.steps.push(Step { name: name.clone(), changes, roots, light, files, chosen: (std.mem.replace(mut h.chosen, chosen.clone()), chosen.clone()) })
+    if h.steps.len() > MOST_STEPS { let _ = h.steps.try_remove(0) }
+    h.at = h.steps.len()
+    real
+}
+
+pub fn History.can_undo(h: History) -> bool { h.at > 0 }
+pub fn History.can_redo(h: History) -> bool { h.at < h.steps.len() }
+
+/// Takes back the last step and returns what was chosen before it.
+pub fn History.undo(mut h: History, mut s: Scene) -> Vec<u64> {
+    if h.at == 0 { return h.chosen.clone() }
+    h.at -= 1
+    let step = h.steps[h.at]
+    for c in step.changes { s.put(c.id, c.before.clone()) }
+    if step.roots is .Some(r) { s.roots = r.0.clone(); s.touched.push(0) }
+    if step.light is .Some(l) { s.light = l.0.clone(); s.touched.push(0) }
+    for f in step.files { h.restored.push((f.0.clone(), f.1.clone())) }
+    h.chosen = step.chosen.0.clone()
+    s.version += 1
+    h.chosen.clone()
+}
+
+/// Does the next step again and returns what was chosen after it.
+pub fn History.redo(mut h: History, mut s: Scene) -> Vec<u64> {
+    if h.at >= h.steps.len() { return h.chosen.clone() }
+    let step = h.steps[h.at]
+    h.at += 1
+    for c in step.changes { s.put(c.id, c.after.clone()) }
+    if step.roots is .Some(r) { s.roots = r.1.clone(); s.touched.push(0) }
+    if step.light is .Some(l) { s.light = l.1.clone(); s.touched.push(0) }
+    for f in step.files { h.restored.push((f.0.clone(), f.2.clone())) }
+    h.chosen = step.chosen.1.clone()
+    s.version += 1
+    h.chosen.clone()
+}
+
+/// Notes that a file of settings changed, so that the step that goes on can take it back.
+pub fn History.keep_file(mut h: History, path: str, before: Part, after: Part) {
+    let first = if h.now.get_cloned_str(path) is .Some(x) { x.0.clone() } else { before.clone() }
+    h.now.insert(path.clone(), (first, after.clone()))
+}
+
+/// Goes to a step of the list, back or ahead.
+pub fn History.go_to(mut h: History, mut s: Scene, at: u64) -> Vec<u64> {
+    while h.at > at { let _ = h.undo(mut s) }
+    while h.at < at && h.can_redo() { let _ = h.redo(mut s) }
+    h.chosen.clone()
+}
+
+priv fn Scene.put(mut s: Scene, id: u64, move o: Option<Object>) {
+    s.touched.push(id)
+    if o is .Some(x) { s.objects.insert(id, x) } else { let _ = s.objects.shift_remove(id) }
+}

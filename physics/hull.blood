@@ -1,0 +1,291 @@
+/// Solid shapes without dents: boxes, and the skin around the points of a mesh.
+namespace physics
+
+/// A flat face. The points `p` with `normal.dot(p) == far` lie on it; the normal points outward.
+@derive(Copy, Eq) pub struct Plane { normal: math.DVec3, far: f64 }
+pub fn Plane.gap(p: Plane, at: math.DVec3) -> f64 { p.normal.dot(at) - p.far }
+
+/// An edge between two points, with the face that it goes around counterclockwise at its left.
+@derive(Copy, Eq) pub struct Edge { a: u64, b: u64, left: u64, right: u64 }
+
+pub struct Hull {
+    points: Vec<math.DVec3> = []
+    faces: Vec<Plane> = []
+    /// Where the corners of each face begin in `corners`, and the end of the last one. They go around
+    /// counterclockwise: the cross product of two sides in a row points outward.
+    starts: Vec<u64> = []
+    corners: Vec<u64> = []
+    edges: Vec<Edge> = []
+}
+
+/// A hull from its points and the corners of every face.
+fn Hull.join(points: Vec<math.DVec3>, loops: Vec<Vec<u64>>) -> Hull {
+    let h = Hull { points: points.clone() }
+    let sides: Map<u64, u64> = Map.new()
+    for f in 0..loops.len() {
+        let l = loops[f].view_of()
+        h.starts.push(h.corners.len())
+        let normal = math.DVec3.ZERO
+        let middle = math.DVec3.ZERO
+        for i in 0..l.len() {
+            let (a, b) = (l[i], l[(i + 1) % l.len()])
+            h.corners.push(a)
+            normal = normal.add(points[a].sub(points[l[0]]).cross(points[b].sub(points[l[0]])))
+            middle = middle.add(points[a])
+            // The neighbor walks along the same edge the other way.
+            if sides.get_cloned((b << 32) | a) is .Some(other) { h.edges.push(Edge { a: b, b: a, left: other, right: f }) } else { sides.insert((a << 32) | b, f) }
+        }
+        normal = normal.normalize_or_zero()
+        h.faces.push(Plane { normal, far: normal.dot(middle) / l.len().to_f64() })
+    }
+    h.starts.push(h.corners.len())
+    h
+}
+
+/// A box with the given half sizes, moved by a matrix that may also stretch it.
+pub fn Hull.block(half: math.DVec3, middle: math.DVec3, place: math.DMat4) -> Hull {
+    let points = [place.transform_point3(middle.add(v(if i & 1 == 0 { -half.x } else { half.x }, if i & 2 == 0 { -half.y } else { half.y }, if i & 4 == 0 { -half.z } else { half.z }))) for i in 0u64..8u64]
+    let loops: Vec<Vec<u64>> = [[1, 3, 7, 5], [0, 4, 6, 2], [2, 6, 7, 3], [0, 1, 5, 4], [4, 5, 7, 6], [0, 2, 3, 1]]
+    // A mirrored box would be inside out.
+    if math.DMat3.from_mat4(place).determinant() < 0.0 { for l in mut loops { l.reverse() } }
+    Hull.join(points, loops)
+}
+
+/// How many points of a mesh are enough for its skin.
+priv const MOST_POINTS: u64 = 96
+
+/// The skin around points. `None` when they all lie in one plane.
+pub fn Hull.skin(cloud: Vec<math.DVec3>) -> Option<Hull> {
+    let points = thin_cloud(cloud)
+    if points.len() < 4 { return .None }
+    let around = Bounds.nothing()
+    for p in points { around = around.with(p) }
+    let small = around.high.sub(around.low).length() * 1.0e-6
+
+    // A first body with four corners: the two points that are farthest apart along an axis, the one
+    // farthest from the line between them, and the one farthest from the plane through these three.
+    let (a, b) = (0u64, 0u64)
+    let most = -1.0
+    for axis in 0u64..3u64 {
+        let (low, high) = (0u64, 0u64)
+        for i in 0..points.len() { if along(points[i], axis) < along(points[low], axis) { low = i }; if along(points[i], axis) > along(points[high], axis) { high = i } }
+        let far = points[low].distance(points[high])
+        if far > most { most = far; a = low; b = high }
+    }
+    let line = points[b].sub(points[a]).normalize_or_zero()
+    let (c, far) = (0u64, small)
+    for i in 0..points.len() { let out = points[i].sub(points[a]).cross(line).length(); if out > far { far = out; c = i } }
+    if far <= small { return .None }
+    let flat = points[b].sub(points[a]).cross(points[c].sub(points[a])).normalize_or_zero()
+    let d = 0u64
+    far = small
+    for i in 0..points.len() { let out = std.f64.abs(points[i].sub(points[a]).dot(flat)); if out > far { far = out; d = i } }
+    if far <= small { return .None }
+    if points[d].sub(points[a]).dot(flat) > 0.0 { let x = b; b = c; c = x }
+
+    let s = Skin { points: points.clone(), small, over: Vec.filled(points.len(), NOWHERE) }
+    for (x, y, z) in [(a, b, c), (a, d, b), (b, d, c), (c, d, a)] { s.add(x, y, z) }
+    for i in 0..points.len() { s.sort(i, 0) }
+    // Every point outside belongs to a face that it lies over. The farthest of them become corners.
+    let f = 0u64
+    while f < s.sides.len() {
+        if s.sides[f].gone { f += 1; continue }
+        let best = NOWHERE
+        let (high, wide) = (s.small, -1.0f64)
+        for i in 0..points.len() {
+            if s.over[i] != f { continue }
+            let h = s.sides[f].plane.gap(points[i])
+            // Of many points at the same height, a corner lies farthest out.
+            let w = points[i].distance_sq(s.sides[f].middle)
+            if h > high + s.small || h > high - s.small && w > wide { high = h; wide = w; best = i }
+        }
+        if best == NOWHERE { f += 1; continue }
+        s.reach(best, f)
+        f = 0
+    }
+    .Some(s.finish())
+}
+
+priv const NOWHERE: u64 = 0xffff_ffff
+
+/// Leaves out points that lie on each other. Of very many, those stay that stick out the most in
+/// directions all around.
+priv fn thin_cloud(cloud: Vec<math.DVec3>) -> Vec<math.DVec3> {
+    let out: Vec<math.DVec3> = []
+    if cloud.len() > MOST_POINTS {
+        let used: Map<u64, bool> = Map.new()
+        // Steps of the golden angle spread the directions evenly over a ball. They are added up from
+        // one step, because not every computer gives the same last digit for a cosine.
+        let (x, z) = (1.0f64, 0.0f64)
+        for i in 0u64..MOST_POINTS * 3 {
+            let y = 1.0 - 2.0 * (i.to_f64() + 0.5) / (MOST_POINTS * 3).to_f64()
+            let r = std.f64.sqrt(1.0 - y * y)
+            let way = v(r * x, y, r * z)
+            let turned = x * -0.737_368_878_078_319_7 - z * 0.675_490_294_261_523_8
+            z = x * 0.675_490_294_261_523_8 + z * -0.737_368_878_078_319_7
+            x = turned
+            let best = 0u64
+            for k in 1..cloud.len() { if cloud[k].dot(way) > cloud[best].dot(way) { best = k } }
+            if used.len() < MOST_POINTS { used.insert(best, true) }
+        }
+        for k in used.keys_view() { out.push(cloud[k]) }
+        return joined(out)
+    }
+    joined(cloud)
+}
+
+priv fn joined(cloud: Vec<math.DVec3>) -> Vec<math.DVec3> {
+    let out: Vec<math.DVec3> = []
+    for p in cloud { if !out.any({ q => q.distance_sq(p) < 1.0e-14 }) { out.push(p) } }
+    out
+}
+
+/// The skin while it grows: triangles, and over which of them each point outside lies.
+priv struct Skin { points: Vec<math.DVec3>, small: f64, sides: Vec<Side> = [], over: Vec<u64> }
+@derive(Copy) priv struct Side { a: u64, b: u64, c: u64, plane: Plane, middle: math.DVec3, gone: bool = false }
+
+priv fn Skin.add(mut s: Skin, a: u64, b: u64, c: u64) {
+    let (p, q, r) = (s.points[a], s.points[b], s.points[c])
+    let normal = q.sub(p).cross(r.sub(p)).normalize_or_zero()
+    let middle = p.add(q).add(r).scale(1.0 / 3.0)
+    s.sides.push(Side { a, b, c, plane: Plane { normal, far: normal.dot(middle) }, middle })
+}
+
+/// Finds the face from `first` on that a point lies over the most.
+priv fn Skin.sort(mut s: Skin, i: u64, first: u64) {
+    let (best, high) = (NOWHERE, s.small)
+    for f in first..s.sides.len() { if !s.sides[f].gone { let h = s.sides[f].plane.gap(s.points[i]); if h > high { high = h; best = f } } }
+    s.over[i] = best
+}
+
+/// Makes a point a corner: the faces that it sees go, and new ones join it with the rim of the hole.
+priv fn Skin.reach(mut s: Skin, i: u64, seen: u64) {
+    let p = s.points[i]
+    let rim: Map<u64, bool> = Map.new()
+    for f in 0..s.sides.len() {
+        let t = s.sides[f]
+        if t.gone || f != seen && t.plane.gap(p) <= s.small { continue }
+        s.sides[f].gone = true
+        for (a, b) in [(t.a, t.b), (t.b, t.c), (t.c, t.a)] { if rim.shift_remove((b << 32) | a).is_none() { rim.insert((a << 32) | b, true) } }
+    }
+    let first = s.sides.len()
+    for k in rim.keys_view() { s.add(k >> 32, k & 0xffff_ffff, i) }
+    s.over[i] = NOWHERE
+    for k in 0..s.points.len() { if s.over[k] != NOWHERE && s.sides[s.over[k]].gone { s.sort(k, first) } }
+}
+
+/// Joins triangles in one plane to larger faces.
+priv fn Skin.finish(s: Skin) -> Hull {
+    let sides = [t for t in s.sides if !t.gone]
+    let at: Map<u64, u64> = Map.new()
+    for f in 0..sides.len() { for (a, b) in [(sides[f].a, sides[f].b), (sides[f].b, sides[f].c), (sides[f].c, sides[f].a)] { at.insert((a << 32) | b, f) } }
+    let face: Vec<u64> = Vec.filled(sides.len(), NOWHERE)
+    let loops: Vec<Vec<u64>> = []
+    for f in 0..sides.len() {
+        if face[f] != NOWHERE { continue }
+        // Everything flat that hangs together.
+        let group: Vec<u64> = [f]
+        face[f] = loops.len()
+        let n = 0u64
+        let next: Map<u64, u64> = Map.new()
+        while n < group.len() {
+            let t = sides[group[n]]
+            n += 1
+            for (a, b) in [(t.a, t.b), (t.b, t.c), (t.c, t.a)] {
+                let other = at.get_cloned((b << 32) | a) ?? NOWHERE
+                if other != NOWHERE && sides[other].plane.normal.dot(sides[f].plane.normal) > 0.999_99 { if face[other] == NOWHERE { face[other] = loops.len(); group.push(other) }; continue }
+                next.insert(a, b)
+            }
+        }
+        let first = NOWHERE
+        for a in next.keys_view() { first = a; break }
+        let around: Vec<u64> = []
+        let here = first
+        while around.len() < next.len() { around.push(here); here = next.get_cloned(here) ?? first; if here == first { break } }
+        loops.push(around)
+    }
+    // Only points that are corners stay.
+    let number: Map<u64, u64> = Map.new()
+    let points: Vec<math.DVec3> = []
+    for l in mut loops { for i in 0..l.len() { let old = l[i]; if !number.contains(old) { number.insert(old, points.len()); points.push(s.points[old]) }; l[i] = number.get_cloned(old) ?? 0 } }
+    Hull.join(points, [l.clone() for l in loops if l.len() >= 3])
+}
+
+/// The box around the hull.
+fn Hull.bounds(h: Hull) -> Bounds { let b = Bounds.nothing(); for p in h.points { b = b.with(p) }; b }
+
+/// Puts `h`, which is made like `from`, where a body stands now.
+fn Hull.follow(mut h: Hull, from: Hull, turn: math.DMat3, at: math.DVec3) {
+    for i in 0..from.points.len() { h.points[i] = turn.mul_vec3(from.points[i]).add(at) }
+    for i in 0..from.faces.len() { let n = turn.mul_vec3(from.faces[i].normal); h.faces[i] = Plane { normal: n, far: from.faces[i].far + n.dot(at) } }
+}
+
+/// How much room a shape takes, where its middle is, and how hard it is to turn around each axis
+/// when every cubic meter weighs one kilogram. The turning counts around `middle`.
+@derive(Copy) pub struct Bulk { volume: f64, middle: math.DVec3, turning: Sym }
+
+/// A matrix that is the same on both sides of its diagonal.
+@derive(Copy, Eq) pub struct Sym { xx: f64 = 0.0, yy: f64 = 0.0, zz: f64 = 0.0, xy: f64 = 0.0, xz: f64 = 0.0, yz: f64 = 0.0 }
+fn Sym.add(a: Sym, b: Sym) -> Sym { Sym { xx: a.xx + b.xx, yy: a.yy + b.yy, zz: a.zz + b.zz, xy: a.xy + b.xy, xz: a.xz + b.xz, yz: a.yz + b.yz } }
+fn Sym.scale(a: Sym, by: f64) -> Sym { Sym { xx: a.xx * by, yy: a.yy * by, zz: a.zz * by, xy: a.xy * by, xz: a.xz * by, yz: a.yz * by } }
+fn Sym.mul(m: Sym, p: math.DVec3) -> math.DVec3 { v(m.xx * p.x + m.xy * p.y + m.xz * p.z, m.xy * p.x + m.yy * p.y + m.yz * p.z, m.xz * p.x + m.yz * p.y + m.zz * p.z) }
+
+/// The matrix that takes back what this one does, or zero when there is none.
+fn Sym.inverse(m: Sym) -> Sym {
+    let (a, b, c) = (m.yy * m.zz - m.yz * m.yz, m.xz * m.yz - m.xy * m.zz, m.xy * m.yz - m.xz * m.yy)
+    let all = m.xx * a + m.xy * b + m.xz * c
+    if all == 0.0 { return Sym {} }
+    Sym { xx: a / all, yy: (m.xx * m.zz - m.xz * m.xz) / all, zz: (m.xx * m.yy - m.xy * m.xy) / all, xy: b / all, xz: c / all, yz: (m.xy * m.xz - m.xx * m.yz) / all }
+}
+
+/// The same matrix for something that is turned.
+fn Sym.turned(m: Sym, by: math.DMat3) -> Sym {
+    let back = by.transpose()
+    let (x, y, z) = (by.mul_vec3(m.mul(back.x_axis)), by.mul_vec3(m.mul(back.y_axis)), by.mul_vec3(m.mul(back.z_axis)))
+    Sym { xx: x.x, yy: y.y, zz: z.z, xy: x.y, xz: x.z, yz: y.z }
+}
+
+fn Hull.bulk(h: Hull) -> Bulk {
+    // The hull is cut into bodies with four corners; one of them is the first point.
+    let root = h.points[0]
+    let volume = 0.0
+    let sum = math.DVec3.ZERO
+    let (xx, yy, zz, xy, xz, yz) = (0.0f64, 0.0f64, 0.0f64, 0.0f64, 0.0f64, 0.0f64)
+    for f in 0..h.faces.len() {
+        let (from, to) = (h.starts[f], h.starts[f + 1])
+        for i in from + 1..to - 1 {
+            let (a, b, c) = (h.points[h.corners[from]].sub(root), h.points[h.corners[i]].sub(root), h.points[h.corners[i + 1]].sub(root))
+            let six = a.dot(b.cross(c))
+            let s = a.add(b).add(c)
+            volume += six / 6.0
+            sum = sum.add(s.scale(six / 24.0))
+            let n = six / 120.0
+            for p in [a, b, c, s] { xx += n * p.x * p.x; yy += n * p.y * p.y; zz += n * p.z * p.z; xy += n * p.x * p.y; xz += n * p.x * p.z; yz += n * p.y * p.z }
+        }
+    }
+    if volume < 1.0e-15 { return Bulk { volume: 0.0, middle: root, turning: Sym {} } }
+    let m = sum.scale(1.0 / volume)
+    xx -= volume * m.x * m.x; yy -= volume * m.y * m.y; zz -= volume * m.z * m.z; xy -= volume * m.x * m.y; xz -= volume * m.x * m.z; yz -= volume * m.y * m.z
+    Bulk { volume, middle: root.add(m), turning: Sym { xx: yy + zz, yy: xx + zz, zz: xx + yy, xy: -xy, xz: -xz, yz: -yz } }
+}
+
+/// A rod with round ends, or a ball when both ends are the same.
+fn rod_bulk(a: math.DVec3, b: math.DVec3, radius: f64) -> Bulk {
+    let pi = 3.141_592_653_589_793
+    let long = a.distance(b)
+    let r2 = radius * radius
+    let (tube, ball) = (pi * r2 * long, 4.0 / 3.0 * pi * r2 * radius)
+    // Around its own axis, and across it: each half of the ball sits at an end.
+    let own = tube * r2 * 0.5 + ball * r2 * 0.4
+    let across = tube * (r2 * 0.25 + long * long / 12.0) + ball * (r2 * 0.4 + long * long * 0.25 + long * radius * 0.375)
+    let way = if long > 1.0e-9 { b.sub(a).scale(1.0 / long) } else { math.DVec3.Y }
+    Bulk { volume: tube + ball, middle: a.add(b).scale(0.5), turning: spread(across, way, own - across) }
+}
+
+/// `all` around every axis, and `more` around `way`.
+priv fn spread(all: f64, way: math.DVec3, more: f64) -> Sym {
+    Sym { xx: all + more * way.x * way.x, yy: all + more * way.y * way.y, zz: all + more * way.z * way.z, xy: more * way.x * way.y, xz: more * way.x * way.z, yz: more * way.y * way.z }
+}
+
+/// The turning of a mass whose middle is `away` from the axis, added to what it has around its own.
+fn moved_turning(turning: Sym, mass: f64, away: math.DVec3) -> Sym { turning.add(spread(mass * away.length_sq(), away, -mass)) }

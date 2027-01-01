@@ -1,0 +1,313 @@
+/// Every component that an object can have, with its fields. This one table feeds the Inspector, the
+/// files, the command line and the guide.
+namespace scene
+
+/// Shows a field only while another one has a certain value.
+@derive(Eq, Show)
+pub struct When { key: str, words: Vec<str>, not: bool }
+
+@derive(Eq)
+pub struct Field { key: str, label: str, group: str = "", type: Type, start: Value, tip: str = "", when: Option<When> = .None }
+
+pub struct Kind {
+    /// The name in files and scripts, such as `BoxCollider`.
+    name: str
+    /// The same for people: `Box Collider`.
+    label: str = ""
+    /// Where it stands in the Component menu. Empty for what is no component.
+    menu: str
+    icon: str
+    about: str
+    fields: Vec<Field> = []
+    /// An object has only one of it.
+    single: bool = false
+    /// Components that come along when it is added.
+    needs: Vec<str> = []
+    /// The stage of our plan that makes it work; 0 when it works today.
+    stage: u64 = 0
+    /// It comes from a script of the project, which may change or go away at any time.
+    script: bool = false
+    /// The place of its newer form, after the script got other fields. 0 for the newest one.
+    newer: u64 = 0
+    gone: bool = false
+}
+
+/// One component on an object. Settings of a scene, a material or an import have the same form.
+@derive(Eq, Show)
+pub struct Part {
+    /// Its place in the table; 0 when nobody knows it (any more).
+    kind: u64 = 0
+    on: bool = true
+    /// In the order of the table.
+    values: Vec<Value> = []
+    /// What the file says and this version does not know, kept so that it does not get lost. For an
+    /// unknown component this is all of it, and `name` its type.
+    rest: Vec<(str, str)> = []
+    name: str = ""
+}
+
+pub struct Kinds { list: Vec<Kind>, at: Map<str, u64> }
+
+/// The words of a key for people: `field_of_view` becomes `Field of View`.
+pub fn words(key: str) -> str {
+    let out: Vec<str> = []
+    for w in key.split("_") {
+        if w.is_empty() { continue }
+        if out.len() > 0 && (w == "of" || w == "and" || w == "to" || w == "in" || w == "on" || w == "the" || w == "per" || w == "at") { out.push(w.clone()); continue }
+        if w == "3d" || w == "2d" || w == "hdr" || w == "fov" || w == "ui" || w == "fps" || w == "id" || w == "uv" || w == "msaa" { out.push(std.text.upper(w)); continue }
+        out.push("${std.text.upper(w[0..1])}${w[1..w.len()]}")
+    }
+    std.text.join(out, " ")
+}
+
+/// The words of a component's name: `BoxCollider` becomes `Box Collider`.
+pub fn name_words(name: str) -> str {
+    let out = ""
+    let last: std.text.Char = ' '
+    for c in name.chars() {
+        let big = c >= 'A' && c <= 'Z'
+        let was_big = last >= 'A' && last <= 'Z'
+        let digit = c >= '0' && c <= '9'
+        if last != ' ' && (big && !was_big && !(last >= '0' && last <= '9') || digit && !(last >= '0' && last <= '9')) { out.push(" ") }
+        std.text.push_scalar(mut out, c)
+        last = c
+    }
+    out
+}
+
+/// A mistake in the text of a table. Only people who change it see this.
+pub struct BadTable { line: str, why: str }
+
+/// A limit; `-` and nothing stand for none.
+priv fn edge(parts: Vec<str>, i: u64, none: f64) -> f64 { std.num.parse_f64(parts.get_cloned(i) ?? "-") ?? none }
+
+priv fn read_type(text: str) -> Type fails { BadTable } {
+    let parts: Vec<str> = [p.clone() for p in text.trim().split(" ") if !p.is_empty()]
+    let word = parts.get_cloned(0) ?? ""
+    let rest = text.trim()[word.len()..text.trim().len()].trim().clone()
+    match word {
+        "on" => .On
+        "number" | "whole" | "range" => .Number { low: edge(parts, 1, -FAR), high: edge(parts, 2, FAR), whole: word == "whole", slide: word == "range" }
+        "text" => .Text
+        "lines" => .Lines
+        "two" => .Vector(2)
+        "three" => .Vector(3)
+        "four" => .Vector(4)
+        "color" => .Color
+        "pick" => .Pick([n.trim().clone() for n in rest.split(",")])
+        "axes" => .Axes
+        "layers" => .Layers
+        "object" => .Object(rest)
+        "asset" => .Asset(rest)
+        "list" => .List([read_type(rest)?])
+        _ => fail BadTable { line: text.clone(), why: "no such type" }
+    }
+}
+
+/// A start value is written like in a file, but words need no quotes.
+priv fn read_start(t: Type, text: str) -> Value fails { BadTable } {
+    let s = text.trim()
+    if s.is_empty() { return t.start() }
+    let quoted = match t { .Text | .Lines | .Color | .Pick(_) | .Asset(_) => std.json.encode(s), .Layers => if s.starts_with("[") { s.clone() } else { std.json.encode(s) }, _ => s.clone() }
+    let bytes = std.bytes.of_str(quoted)
+    t.read(std.json.Cursor.new(bytes)) ?? (fail BadTable { line: s.clone(), why: "the start value must be ${t.says()}" })
+}
+
+/// Reads a table. A component starts with `# Name | menu | icon | about | options`, a group of its
+/// fields with `= Name`, and a field is `key | type | start | tip | condition`.
+pub fn Kinds.read(text: str) -> Kinds fails { BadTable } {
+    let out = Kinds { list: [Kind { name: "", label: "Missing", menu: "", icon: "c-page", about: "" }], at: Map.new() }
+    out.add(text)?
+    out
+}
+
+/// Adds more, such as the scripts of a project. What has the same name is replaced.
+pub fn Kinds.add(mut k: Kinds, text: str) fails { BadTable } {
+    let group = ""
+    let at: u64 = 0
+    for line in text.lines() {
+        let l = line.trim()
+        if l.is_empty() || l.starts_with("//") { continue }
+        if l.starts_with("= ") { group = l[2..l.len()].trim().clone(); continue }
+        let cells: Vec<str> = [c.trim().clone() for c in l.split("|")]
+        // Missing cells at the end of a line are empty.
+        while cells.len() < 5 { cells.push("") }
+        if l.starts_with("# ") {
+            group = ""
+            let kind = Kind { name: cells[0][2..cells[0].len()].trim().clone(), menu: cells[1].clone(), icon: cells[2].clone(), about: cells[3].clone() }
+            kind.label = name_words(kind.name)
+            for o in cells[4].split(",") {
+                let option = o.trim()
+                if option == "one" { kind.single = true } else if option == "script" { kind.script = true } else if option.starts_with("needs ") { kind.needs.push(option[6..option.len()].clone()) } else if option.starts_with("stage ") { kind.stage = std.num.parse_u64(option[6..option.len()]) ?? 99 } else if option.starts_with("label ") { kind.label = option[6..option.len()].clone() } else if !option.is_empty() { fail BadTable { line: l.clone(), why: "no option \"$option\"" } }
+            }
+            at = k.at.get_cloned_str(kind.name) ?? k.list.len()
+            k.at.insert(kind.name.clone(), at)
+            if at < k.list.len() { k.list[at] = kind } else { k.list.push(kind) }
+            continue
+        }
+        if cells[1].is_empty() || at == 0 { fail BadTable { line: l.clone(), why: "a field needs a key and a type" } }
+        let type = read_type(cells[1]) catch { e => fail BadTable { line: l.clone(), why: e.why } }
+        let start = read_start(type, cells[2]) catch { e => fail BadTable { line: l.clone(), why: e.why } }
+        let when: Option<When> = .None
+        let c = cells[4].clone()
+        if !c.is_empty() {
+            let not = c.starts_with("!")
+            let from: u64 = if not { 1 } else { 0 }
+            let gap = c.find(" ") ?? c.len()
+            let tail = c[gap..c.len()].clone()
+            let choices: Vec<str> = []
+            for w in tail.split("/") { choices.push(w.trim().clone()) }
+            when = .Some(When { key: c[from..gap].clone(), words: choices, not })
+        }
+        // A name for people may stand behind the key, when its words are not right.
+        let key = cells[0].clone()
+        let label = words(key)
+        if (try key.find(" as ")) is .Ok(gap) { label = key[gap + 4..key.len()].clone(); key = key[0..gap].clone() }
+        k.list[at].fields.push(Field { key, label, group: group.clone(), type, start, tip: cells[3].clone(), when })
+    }
+}
+
+/// Takes over the table of a project's scripts. A script with other fields than before gets a new place,
+/// so that components that still have the old form stay readable until `renew` brings them up to date.
+/// Returns whether any component of a scene could need that.
+pub fn Kinds.set_scripts(mut k: Kinds, table: str) -> bool fails { BadTable } {
+    let fresh = Kinds.read(table)?
+    let changed = false
+    for i in 1..k.list.len() {
+        if !k.list[i].script || k.list[i].newer != 0 || k.list[i].gone || fresh.find(k.list[i].name).is_some() { continue }
+        k.list[i].gone = true
+        let _ = k.at.shift_remove(k.list[i].name.clone())
+        changed = true
+    }
+    for n in 1..fresh.list.len() {
+        let new = fresh.list[n].clone()
+        new.script = true
+        let now = k.find(new.name)
+        if now is .Some(at) { if !k.list[at].script { fail BadTable { line: new.name.clone(), why: "the engine has a component with this name already" } } }
+        // A form that was here before comes back to its old place.
+        let at = k.list.find_index({ x => x.script && x.name == new.name && x.fields == new.fields }) ?? k.list.len()
+        if now == .Some(at) { k.list[at].about = new.about.clone(); k.list[at].icon = new.icon.clone(); continue }
+        let name = new.name.clone()
+        if at == k.list.len() { k.list.push(new) } else { k.list[at].gone = false; k.list[at].newer = 0; k.list[at].about = new.about.clone() }
+        for i in 1..k.list.len() { if i != at && k.list[i].script && k.list[i].name == name { k.list[i].newer = at; k.list[i].gone = false } }
+        k.at.insert(name, at)
+        changed = true
+    }
+    changed
+}
+
+/// Brings a component up to date after scripts changed: to new fields, to one that nobody knows any
+/// more, or back from there. `None` when there is nothing to do.
+pub fn Kinds.renew(k: Kinds, p: Part) -> Option<Part> {
+    let lost: Vec<str> = []
+    if p.kind == 0 {
+        let .Some(at) = k.find(p.name) else { return .None }
+        let out = k.make_at(at)
+        out.on = p.on
+        for r in p.rest { let bytes = std.bytes.of_str(r.1); k.take(mut out, r.0, std.json.Cursor.new(bytes), mut lost) }
+        return .Some(out)
+    }
+    let old = k.list[p.kind]
+    if old.newer == 0 && !old.gone { return .None }
+    // What the old form said, written down: fields with their start values need no words.
+    let said: Vec<(str, str)> = []
+    for i in 0..old.fields.len() { if p.values[i] != old.fields[i].start { said.push((old.fields[i].key.clone(), p.values[i].write(old.fields[i].type))) } }
+    for r in p.rest { said.push((r.0.clone(), r.1.clone())) }
+    let .Some(at) = k.find(old.name) else { return .Some(Part { kind: 0, on: p.on, rest: said, name: old.name.clone() }) }
+    let out = k.make_at(at)
+    out.on = p.on
+    for r in said { let bytes = std.bytes.of_str(r.1); k.take(mut out, r.0, std.json.Cursor.new(bytes), mut lost) }
+    .Some(out)
+}
+
+pub fn Kinds.find(k: Kinds, name: str) -> Option<u64> { k.at.get_cloned_str(name) }
+pub fn Kinds.of(k: Kinds, p: Part) -> view Kind { k.list[p.kind] }
+
+/// A component with its start values. A name that is not in the table is a mistake in our code.
+pub fn Kinds.make(k: Kinds, name: str) -> Part { k.make_at(k.find(name) ?? k.list.len()) }
+pub fn Kinds.make_at(k: Kinds, kind: u64) -> Part { Part { kind, values: [f.start.clone() for f in k.list[kind].fields] } }
+
+/// The place of a field. A key that does not exist is a mistake in our code, so using the answer stops
+/// the program.
+pub fn Kinds.field(k: Kinds, p: Part, key: str) -> u64 { let f = k.list[p.kind].fields; f.find_index({ x => x.key == key }) ?? f.len() }
+
+pub fn Kinds.on(k: Kinds, p: Part, key: str) -> bool { if p.values[k.field(p, key)] is .On(x) { x } else { false } }
+pub fn Kinds.number(k: Kinds, p: Part, key: str) -> f64 { if p.values[k.field(p, key)] is .Number(x) { x } else { 0.0 } }
+pub fn Kinds.text(k: Kinds, p: Part, key: str) -> str { match p.values[k.field(p, key)] { .Text(x) => x.clone(), .Asset(x) => x.clone(), _ => "" } }
+pub fn Kinds.vector(k: Kinds, p: Part, key: str) -> Four { match p.values[k.field(p, key)] { .Vector(x) => x, .Color(x) => x, _ => Four {} } }
+pub fn Kinds.bits(k: Kinds, p: Part, key: str) -> u32 { if p.values[k.field(p, key)] is .Bits(x) { x } else { 0 } }
+pub fn Kinds.object(k: Kinds, p: Part, key: str) -> u64 { if p.values[k.field(p, key)] is .Object(x) { x } else { 0 } }
+/// The picked name of a choice.
+pub fn Kinds.picked(k: Kinds, p: Part, key: str) -> str {
+    let i = k.field(p, key)
+    if p.values[i] is .Pick(n) { if k.list[p.kind].fields[i].type is .Pick(names) { return names.get_cloned(n) ?? "" } }
+    ""
+}
+pub fn Kinds.assets(k: Kinds, p: Part, key: str) -> Vec<str> {
+    if p.values[k.field(p, key)] is .List(items) { [if x is .Asset(a) { a.clone() } else { "" } for x in items] } else { [] }
+}
+pub fn Kinds.set(k: Kinds, mut p: Part, key: str, move value: Value) { let i = k.field(p, key); p.values[i] = value }
+
+/// Whether a field counts at the moment.
+pub fn Kinds.shows(k: Kinds, p: Part, field: u64) -> bool {
+    let .Some(w) = k.list[p.kind].fields[field].when else { return true }
+    let i = k.list[p.kind].fields.find_index({ x => x.key == w.key }) ?? field
+    let now = match p.values[i] { .On(x) => if x { "on" } else { "off" }, .Pick(_) => k.picked(p, w.key), .Asset(x) => if x.is_empty() { "none" } else { "some" }, _ => "" }
+    w.words.any({ x => x == now }) != w.not
+}
+
+/// The fields of a part as JSON, only what differs from `from` or else from the start: `, "mass": 2`.
+pub fn Kinds.write(k: Kinds, p: Part, all: bool = false, from: Option<Part> = .None) -> str {
+    let out = ""
+    let fields = k.list[p.kind].fields
+    for i in 0..fields.len() { if all || (if from is .Some(f) { p.values[i] != f.values[i] } else { p.values[i] != fields[i].start }) { out.push(", \"${fields[i].key}\": ${p.values[i].write(fields[i].type)}") } }
+    for r in p.rest { if from is .Some(f) { if f.rest.contains(r) { continue } }; out.push(", ${std.json.encode(r.0)}: ${r.1}") }
+    out
+}
+
+/// Takes over one field of a file. What it cannot use is told in `problems`, and an unknown key is kept.
+pub fn Kinds.take(k: Kinds, mut p: Part, key: str, c: std.json.Cursor, mut problems: Vec<str>) {
+    let fields = k.list[p.kind].fields
+    let i = fields.find_index({ f => f.key == key }) ?? fields.len()
+    if i == fields.len() {
+        p.rest.retain({ r => r.0 != key })
+        p.rest.push((key.clone(), (c.raw() ?? std.bytes.of_str("null")).to_str() ?? "null"))
+        if p.kind != 0 { problems.push("\"$key\" is no field of ${k.list[p.kind].name}${near(key, [f.key.clone() for f in fields])}, so it is kept as it is") }
+        return
+    }
+    if fields[i].type.read(c) is .Some(v) { p.values[i] = v } else { problems.push("\"$key\" must be ${fields[i].type.says()}") }
+}
+
+/// Reads a whole part, such as the settings of a material, from an object in a file.
+pub fn Kinds.read_part(k: Kinds, name: str, c: std.json.Cursor, mut problems: Vec<str>) -> Part {
+    let p = k.make(name)
+    let all = c
+    while (all.next_field() ?? .None) is .Some(f) { k.take(mut p, f.key_str() ?? "", f.value, mut problems) }
+    p
+}
+
+/// `. Did you mean "mass"?` when one of the names is close to what somebody wrote.
+pub fn near(word: str, names: Vec<str>) -> str {
+    let best: u64 = 4
+    let out = ""
+    for n in names {
+        let d = distance(std.text.lower(word), std.text.lower(n))
+        if d < best && d * 2 <= word.len() { best = d; out = " (did you mean \"$n\"?)" }
+    }
+    out
+}
+
+/// How many letters differ, are missing or too much.
+priv fn distance(a: str, b: str) -> u64 {
+    let row: Vec<u64> = [i for i in 0..b.len() + 1]
+    for i in 0..a.len() {
+        let corner = row[0]
+        row[0] = i + 1
+        for j in 0..b.len() {
+            let up = row[j + 1]
+            row[j + 1] = std.num.min(std.num.min(up, row[j]) + 1, corner + if a.byte(i) == b.byte(j) { 0 } else { 1 })
+            corner = up
+        }
+    }
+    row[b.len()]
+}

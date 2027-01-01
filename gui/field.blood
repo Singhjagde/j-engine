@@ -15,6 +15,8 @@ namespace gui
     after: Vec<Version> = []
     /// The text when the field got the keyboard, for Escape.
     start: str = ""
+    /// The press that gave it the keyboard chose everything, and nothing else happened yet.
+    fresh: bool = false
 }
 @derive(std.Default) struct Version { text: str, at: u64 }
 
@@ -30,6 +32,9 @@ pub struct FieldLook {
     off: bool = false
     /// Marks text that cannot be used.
     bad: bool = false
+    /// Stands for several texts that differ.
+    mixed: bool = false
+    tip: view str = ""
 }
 
 /// What happened to a field in this frame.
@@ -41,17 +46,18 @@ pub fn Ui.field(mut ui: Ui, name: str, mut text: str, look: FieldLook = FieldLoo
     let out = FieldEvent { left: ui.left.id == id }
     let font = if look.code { Font.Code } else { Font.Normal }
     ui.field_frame(id, look.w, look.off, look.bad)
-    if !look.icon.is_empty() { ui.icon(look.icon, ui.theme.text_dim) }
+    if !look.icon.is_empty() { ui.icon(look.icon, ui.theme.text_dim, 12.0) }
     let inner = ui.key("text")
     if ui.focus == id && !look.off {
-        if ui.edit.id != id { ui.edit = Edit { id, start: text.clone(), at: text.len(), anchor: 0, since: ui.input.time } }
+        if ui.edit.id != id { ui.edit = Edit { id, start: text.clone(), at: text.len(), anchor: 0, since: ui.input.time, fresh: true } }
         out = FieldEvent { ..ui.change_text(mut text, font, inner, id) }
     }
-    ui.show_text(inner, text, font, look.hint, ui.focus == id, look.off)
+    if look.mixed && ui.focus != id { ui.show_text(inner, "—", font, "", false, look.off) } else { ui.show_text(inner, text, font, look.hint, ui.focus == id, look.off) }
     ui.name(id, text)
     ui.name(id, look.hint)
+    if !look.tip.is_empty() && ui.focus != id { ui.tip(id, look.tip) }
     if look.clear && !text.is_empty() && !look.off {
-        if ui.button("", icon: "close", flat: true, small: true, tip: "Empty the field") { text.clear(); out.changed = true; ui.focus_on(id) }
+        if ui.button("", face: .Flat, icon: "close", small: true, tip: "Empty the field") { text.clear(); out.changed = true; ui.focus_on(id) }
     }
     ui.close()
     out
@@ -63,8 +69,8 @@ fn Ui.field_frame(mut ui: Ui, id: u64, w: Size, off: bool, bad: bool) {
     let on = ui.focus == id && !off
     if ui.touch(id).over && !off { ui.cursor = .Text }
     ui.open(id, Style {
-        w, h: .Px(std.f32.ceil(ui.text_size * 1.4) + 8.0), min_w: 24.0, pad: sides(7.0, 0.0), gap: 5.0, y: .Middle, solid: true, keys: !off
-        fill: if off { fade(t.field, 0.5) } else { t.field }, radius: corners(t.radius), border: if bad { t.bad } else if on { t.accent } else { t.line }
+        w, h: .Px(ui.line_height()), min_w: 20.0, pad: sides(4.0, 0.0), gap: 4.0, y: .Middle, solid: true, keys: !off
+        fill: if off { fade(t.field, 0.5) } else { t.field }, radius: corners(t.radius), border: if bad { t.bad } else if on { t.accent } else { t.field_line }
     })
 }
 
@@ -72,7 +78,7 @@ fn Ui.field_frame(mut ui: Ui, id: u64, w: Size, off: bool, bad: bool) {
 fn Ui.show_text(mut ui: Ui, id: u64, text: str, font: Font, hint: str, on: bool, off: bool) {
     let t = ui.theme
     let size = if font == .Code { ui.code_size } else { ui.text_size }
-    let height = std.f32.ceil(ui.text_size * 1.4)
+    let height = std.f32.round(ui.text_size * 1.34)
     ui.open(id, w: GROW, h: .Px(height), clip: true)
     let mid = height * 0.5
     if on {
@@ -85,7 +91,7 @@ fn Ui.show_text(mut ui: Ui, id: u64, text: str, font: Font, hint: str, on: bool,
         if caret < e.scroll { e.scroll = caret }
         if from < to {
             let end = ui.measure(text[0..to], font)
-            ui.draw_box(Rect { x: start - e.scroll, w: end - start, h: height }, fade(t.accent, 0.4))
+            ui.draw_box(Rect { x: start - e.scroll, w: end - start, h: height }, fade(t.accent, 0.6))
         }
         ui.draw_text(text, -e.scroll, mid, 0.0, size, t.text_strong, font)
         let blink = (ui.input.time - e.since) % 1.0
@@ -100,8 +106,8 @@ fn Ui.show_text(mut ui: Ui, id: u64, text: str, font: Font, hint: str, on: bool,
 }
 
 /// The place between letters that is nearest to the mouse.
-priv fn Ui.caret_at_mouse(mut ui: Ui, text: str, font: Font, inner: u64) -> u64 {
-    let (x, _) = ui.mouse()
+priv fn Ui.caret_at_mouse(mut ui: Ui, text: str, font: Font, inner: u64) -> u64 { let (x, _) = ui.mouse(); ui.caret_at(text, font, inner, x) }
+priv fn Ui.caret_at(mut ui: Ui, text: str, font: Font, inner: u64, x: f32) -> u64 {
     let to = x - ui.rect(inner).x + ui.edit.scroll
     let at = 0u64
     let w = 0.0f32
@@ -156,7 +162,10 @@ fn Ui.change_text(mut ui: Ui, mut text: str, font: Font, inner: u64, id: u64) ->
     ui.edit.at = text.floor_char_boundary(std.num.min(ui.edit.at, text.len()))
     ui.edit.anchor = text.floor_char_boundary(std.num.min(ui.edit.anchor, text.len()))
     let was = (ui.edit.at, ui.edit.anchor)
-    if t.pressed || t.held {
+    // The first press chooses everything, so that typing replaces it; a drag chooses a part.
+    if ui.edit.fresh && !t.pressed && !t.held { ui.edit.fresh = false }
+    if ui.edit.fresh && t.held && ui.dragged { ui.edit.fresh = false; ui.edit.anchor = ui.caret_at(text, font, inner, ui.press_x / ui.scale) }
+    if (t.pressed || t.held) && !ui.edit.fresh {
         let at = ui.caret_at_mouse(text, font, inner)
         if t.pressed && ui.input.clicks >= 3 { ui.edit.anchor = 0; ui.edit.at = text.len() } else if t.pressed && ui.input.clicks == 2 {
             ui.edit.anchor = if at > 0 && in_word(text.byte(at - 1)) { word_edge(text, at, false) } else { at }
@@ -229,17 +238,18 @@ fn Ui.change_text(mut ui: Ui, mut text: str, font: Font, inner: u64, id: u64) ->
 const NO_FIELD: u64 = 0xffff_ffff_ffff_ffff
 
 pub struct NumberLook {
-    low: f64 = -1000000000.0
-    high: f64 = 1000000000.0
-    /// Dragging and rounding go in steps of this.
-    step: f64 = 0.001
+    low: f64 = -1000000000000.0
+    high: f64 = 1000000000000.0
+    /// Values go in steps of this; 0 for any value.
+    step: f64 = 0.0
     /// Written behind the number, such as `px`.
     unit: str = ""
     w: Size = .Grow(1.0)
     off: bool = false
-    /// A colored letter in front, as for x, y and z.
+    /// A letter in front, such as X. Dragging it changes the number.
     letter: str = ""
-    color: gfx.Color = gfx.Color {}
+    /// Stands for several numbers that differ.
+    mixed: bool = false
 }
 
 /// Writes a number without needless zeros.
@@ -256,49 +266,70 @@ pub fn number_text(x: f64) -> str {
     "$sign${whole.to_u64()}.${digits[1..end]}"
 }
 
-/// A number: drag it sideways to change it, or click it and type. Sums such as `16*9+4` work too.
+/// A field with a number. It takes sums such as `16*9+4` too, and the number follows while people type.
 pub fn Ui.number(mut ui: Ui, name: str, mut value: f64, look: NumberLook = NumberLook {}) -> bool {
     let id = ui.key(name)
     let old = value
-    let t = ui.touch(id)
-    // The keyboard goes to a number only after a click that was not a drag.
-    if t.clicked && !ui.dragged && !look.off { ui.focus_on(id) }
-    // Only what was typed counts: the field shows fewer digits than the value may have.
-    if ui.left.id == id && ui.left.text != ui.left.start { if calculate(ui.left.text) is .Some(x) { value = fit_step(x, look) } }
-    if t.dragged && ui.focus != id && !look.off && t.dx != 0.0 {
-        let speed = if ui.input.mods.shift { 0.1 } else if ui.input.mods.ctrl { 10.0 } else { 1.0 }
-        // Finer steps need more of them to feel the same.
-        let per_point = std.f64.max(look.step, std.f64.min(std.f64.abs(value) * 0.01, look.step * 100.0))
-        ui.picker.rest += t.dx.to_f64() * per_point * speed * 0.5
-        let next = fit_step(value + ui.picker.rest, look)
-        if next != value { ui.picker.rest -= next - value; value = next }
+    let t = ui.theme
+    let letter = !look.letter.is_empty()
+    if letter {
+        ui.group(w: look.w, gap: 1.0, y: .Middle)
+        let grip = mix_id(id, "letter")
+        let _ = ui.grip(grip, mut value, look)
+        ui.open(grip, h: .Px(ui.line_height()), min_w: ui.text_size, x: .Middle, y: .Middle, solid: true)
+        ui.text(look.letter, color: .Some(if look.off { t.text_off } else if ui.focus == id { t.text_on } else { t.text }))
+        ui.close()
     }
-    if t.pressed { ui.picker.rest = 0.0 }
-    let th = ui.theme
-    let on = ui.focus == id
-    if t.over && !look.off { ui.cursor = if on { .Text } else { .SizeX } }
-    ui.open(id, Style {
-        w: look.w, h: .Px(std.f32.ceil(ui.text_size * 1.4) + 8.0), min_w: 40.0, pad: sides(7.0, 0.0), gap: 5.0, y: .Middle, solid: true, keys: on
-        fill: if look.off { fade(th.field, 0.5) } else if t.over && !on { mix(th.field, th.panel, 0.4) } else { th.field }
-        radius: corners(th.radius), border: if on { th.accent } else { th.line }
-    })
-    if !look.letter.is_empty() { ui.text(look.letter, color: .Some(look.color), font: .Strong) }
-    if on {
-        if ui.edit.id != id { let s = number_text(value); ui.edit = Edit { id, start: s.clone(), text: s.clone(), at: s.len(), anchor: 0, since: ui.input.time } }
-        let inner = ui.key("text")
+    ui.field_frame(id, if letter { GROW } else { look.w }, look.off, false)
+    let inner = ui.key("text")
+    if ui.focus == id && !look.off {
+        if ui.edit.id != id { let s = if look.mixed { "" } else { number_text(value) }; ui.edit = Edit { id, start: s.clone(), text: s.clone(), at: s.len(), anchor: 0, since: ui.input.time, fresh: true } }
         let text = std.mem.take(mut ui.edit.text)
         let e = ui.change_text(mut text, .Normal, inner, id)
+        // Only what was typed counts: the field shows fewer digits than the value may have.
+        if e.changed { if calculate(text) is .Some(x) { value = fit_step(x, look) } }
         ui.show_text(inner, text, .Normal, "", true, false)
         ui.edit.text = text
         if e.entered { ui.focus_off() }
     } else {
-        let s = number_text(value)
-        if !look.unit.is_empty() { s.push(" ${look.unit}") }
-        ui.text(s, w: GROW, color: .Some(if look.off { th.text_off } else { th.text }))
-        ui.icon("updown", if t.over && !look.off { th.text_dim } else { fade(th.text_dim, 0.4) }, 12.0)
+        let s = if look.mixed { "—" } else { number_text(value) }
+        if !look.unit.is_empty() && !look.mixed { s.push(" ${look.unit}") }
+        ui.show_text(inner, s, .Normal, "", false, look.off)
+        ui.name(id, s)
     }
     ui.close()
+    if letter { ui.close() }
     value != old
+}
+
+/// Changes a number while its name or letter is dragged sideways. Alt is finer, Shift is faster.
+pub fn Ui.grip(mut ui: Ui, id: u64, mut value: f64, look: NumberLook = NumberLook {}) -> bool {
+    let m = ui.touch(id)
+    if look.off { return false }
+    if m.over || m.held { ui.cursor = .SizeX }
+    if m.pressed { ui.picker.rest = value; ui.picker.start = value }
+    if !m.held || m.dx == 0.0 { return false }
+    let old = value
+    // Large numbers change faster than small ones.
+    let speed = std.f64.max(std.f64.sqrt(std.f64.abs(ui.picker.start)), 1.0) * 0.03 * if ui.input.mods.shift { 4.0 } else if ui.input.mods.alt { 0.25 } else { 1.0 }
+    let speed = if look.step >= 1.0 { std.f64.max(speed * 2.0, look.step * 0.1) } else if look.high - look.low <= 2.0 { speed * 0.2 } else { speed }
+    ui.picker.rest += m.dx.to_f64() * speed
+    // As many digits as a hand can mean.
+    let digits = std.f64.pow(10.0, std.f64.floor(std.f64.log10(speed)))
+    value = fit_step(std.f64.round(ui.picker.rest / digits) * digits, look)
+    value != old
+}
+
+/// Two to four numbers beside each other, with the letters X, Y, Z and W.
+pub fn Ui.axes(mut ui: Ui, name: str, mut values: Vec<f64>, look: NumberLook = NumberLook {}, mixed: u32 = 0) -> bool {
+    let changed = false
+    ui.open(ui.key(name), w: GROW, gap: 4.0, y: .Middle)
+    for i in 0..values.len() {
+        let x = values[i]
+        if ui.number(["x", "y", "z", "w"][i], mut x, NumberLook { letter: ["X", "Y", "Z", "W"][i].clone(), low: look.low, high: look.high, step: look.step, off: look.off, mixed: (mixed >> i.to_u32()) & 1 == 1 }) { values[i] = x; changed = true }
+    }
+    ui.close()
+    changed
 }
 
 priv fn fit_step(x: f64, look: NumberLook) -> f64 {

@@ -1,0 +1,232 @@
+namespace play
+
+fn at(x: f64, y: f64, z: f64) -> math.DVec3 { math.DVec3 { x, y, z } }
+fn near(a: f64, b: f64, by: f64) -> bool { std.f64.abs(a - b) <= by }
+fn kinds() -> scene.Kinds { scene.Kinds.standard() ?? (scene.Kinds { list: [], at: Map.new() }) }
+
+/// An object with a mesh and its collider, and with a body when `mass` is above 0.
+fn thing(k: scene.Kinds, name: str, mesh: str, collider: str, place: math.DVec3, mass: f64) -> scene.Object {
+    let filter = k.make("MeshFilter")
+    k.set(mut filter, "mesh", .Asset(mesh.clone()))
+    let o = scene.Object { name: name.clone(), parts: [filter, k.make("MeshRenderer"), k.make(collider)] }
+    o.place.position = place
+    if mass > 0.0 { let b = k.make("Rigidbody"); k.set(mut b, "mass", .Number(mass)); o.parts.push(b) }
+    o
+}
+fn game(k: scene.Kinds, move s: scene.Scene) -> Game {
+    let g = Game.new(k, Rules {})
+    for n in render.shape_names() { g.meshes.insert(n.clone(), render.named_shape(n) ?? render.cube()) }
+    g.begin(s)
+    g
+}
+fn Game.go(mut g: Game, seconds: f64) { g.frame(seconds) { _, _ => () } }
+fn Game.run(mut g: Game, seconds: f64) { for _ in 0..std.f64.round(seconds * 50.0).to_u64() { g.frame(0.02) { _, _ => () } } }
+
+test "a cube falls onto a plane and lies there" {
+    let k = kinds()
+    let s = scene.Scene {}
+    let _ = s.add(thing(k, "Floor", "Plane", "MeshCollider", at(0.0, 0.0, 0.0), 0.0))
+    let cube = s.add(thing(k, "Cube", "Cube", "BoxCollider", at(0.3, 3.0, 0.2), 1.0))
+    let ball = s.add(thing(k, "Ball", "Sphere", "SphereCollider", at(3.0, 3.0, 0.2), 1.0))
+    let rod = s.add(thing(k, "Rod", "Capsule", "CapsuleCollider", at(-3.0, 3.0, 0.2), 1.0))
+    let g = game(k, s)
+    g.run(3.0)
+    assert near(g.scene.position(cube).y, 0.5, 0.01)
+    assert near(g.scene.position(ball).y, 0.5, 0.01)
+    assert g.scene.position(rod).y > 0.48
+    assert near(g.scene.place(cube).euler.x, 0.0, 0.1)
+    assert near(g.time, 3.0, 1.0e-9)
+    let (_, moved) = g.take_news()
+    assert moved.contains(cube) && moved.contains(ball)
+    // Undo knows nothing of it.
+    assert !g.scene.is_changed()
+}
+
+test "stretched, turned and nested objects have the right colliders" {
+    let k = kinds()
+    let s = scene.Scene {}
+    let floor = thing(k, "Floor", "Cube", "BoxCollider", at(0.0, -0.5, 0.0), 0.0)
+    floor.place.scale = at(20.0, 1.0, 20.0)
+    let _ = s.add(floor)
+    // A table: one body with a top and two legs as children.
+    let table = scene.Object { name: "Table", parts: [k.make("Rigidbody")] }
+    table.place.position = at(0.0, 2.0, 0.0)
+    table.place.scale = at(2.0, 2.0, 2.0)
+    let id = s.add(table)
+    for (x, y, sx, sy) in [(0.0f64, 0.5f64, 2.0f64, 0.1f64), (-0.9, 0.0, 0.1, 1.0), (0.9, 0.0, 0.1, 1.0)] {
+        let p = thing(k, "Part", "Cube", "BoxCollider", at(x, y, 0.0), 0.0)
+        p.place.scale = at(sx, sy, 1.0)
+        let _ = s.add(p, id)
+    }
+    let flat = thing(k, "Flat", "Cylinder", "MeshCollider", at(6.0, 3.0, 0.0), 2.0)
+    flat.place.scale = at(1.0, 0.25, 1.0)
+    let i = flat.part(k.find("MeshCollider") ?? 0) ?? 0
+    k.set(mut flat.parts[i], "convex", .On(true))
+    let flat = s.add(flat)
+    let g = game(k, s)
+    assert g.bodies.len() == 3
+    assert g.world.bodies[g.bodies.get_cloned(id).unwrap_or(Held { body: 0, moves: .Never, at: math.DVec3.ZERO, turn: math.DQuat.IDENTITY, from: math.DVec3.ZERO, from_turn: math.DQuat.IDENTITY }).body].shapes.len() == 3
+    g.run(3.0)
+    // Its legs are 2 m long, and reach 1 m below its middle.
+    assert near(g.scene.position(id).y, 1.0, 0.02)
+    assert near(g.scene.position(flat).y, 0.25, 0.02)
+    assert g.notes.is_empty()
+}
+
+test "a body inside another one keeps its own place" {
+    let k = kinds()
+    let s = scene.Scene {}
+    let _ = s.add(thing(k, "Floor", "Plane", "MeshCollider", at(0.0, 0.0, 0.0), 0.0))
+    let outer = s.add(thing(k, "Outer", "Cube", "BoxCollider", at(0.0, 5.0, 0.0), 1.0))
+    let inner = s.add(thing(k, "Inner", "Cube", "BoxCollider", at(3.0, -4.5, 0.0), 1.0), outer)
+    let g = game(k, s)
+    g.run(3.0)
+    assert near(g.scene.position(outer).y, 0.5, 0.01)
+    assert near(g.scene.position(inner).y, 0.5, 0.01)
+    assert near(g.scene.position(inner).x, 3.0, 0.01)
+}
+
+test "what scripts move takes along what stands on it" {
+    let k = kinds()
+    let s = scene.Scene {}
+    let lift = thing(k, "Lift", "Cube", "BoxCollider", at(0.0, 0.0, 0.0), 1.0)
+    lift.place.scale = at(4.0, 1.0, 4.0)
+    let i = lift.part(k.find("Rigidbody") ?? 0) ?? 0
+    k.set(mut lift.parts[i], "is_kinematic", .On(true))
+    let lift = s.add(lift)
+    let box = s.add(thing(k, "Box", "Cube", "BoxCollider", at(0.0, 1.0, 0.0), 1.0))
+    let wall = s.add(thing(k, "Wall", "Cube", "BoxCollider", at(10.0, 0.0, 0.0), 0.0))
+    let g = game(k, s)
+    g.run(0.5)
+    for n in 1u64..101u64 { g.scene.set_position(lift, at(0.0, n.to_f64() * 0.02, 0.0)); g.go(0.02) }
+    assert near(g.scene.position(box).y, 3.0, 0.05)
+    // A wall that a script puts under something else catches it.
+    g.scene.set_position(wall, at(0.0, -5.0, 8.0))
+    g.scene.set_position(box, at(0.0, 0.0, 8.0))
+    g.run(3.0)
+    assert near(g.scene.position(box).y, -4.0, 0.02)
+}
+
+test "the game hears about changes in the Inspector and in the Hierarchy" {
+    let k = kinds()
+    let s = scene.Scene {}
+    let floor = s.add(thing(k, "Floor", "Plane", "MeshCollider", at(0.0, 0.0, 0.0), 0.0))
+    let ball = s.add(thing(k, "Ball", "Sphere", "SphereCollider", at(0.0, 0.5, 0.0), 1.0))
+    let g = game(k, s)
+    g.run(1.0)
+    // A larger radius lifts it.
+    let c = k.find("SphereCollider") ?? 0
+    g.scene.change(ball, { mut o => let i = o.part(c) ?? 0; k.set(mut o.parts[i], "radius", .Number(1.0)) })
+    g.run(3.0)
+    assert near(g.scene.position(ball).y, 1.0, 0.05)
+    // Without the floor it falls, and a new floor catches it.
+    g.scene.change(floor, { mut o => o.on = false })
+    g.run(1.0)
+    assert g.scene.position(ball).y < -2.0
+    let low = g.scene.add(thing(k, "Low", "Cube", "BoxCollider", at(0.0, -12.0, 0.0), 0.0))
+    g.scene.move_by(low, { mut p => p.scale = at(20.0, 2.0, 20.0) })
+    g.run(3.0)
+    assert near(g.scene.position(ball).y, -10.0, 0.05)
+    g.scene.remove(ball)
+    g.run(0.1)
+    assert g.bodies.len() == 1
+}
+
+test "the game knows who met whom" {
+    let k = kinds()
+    let s = scene.Scene {}
+    let _ = s.add(thing(k, "Floor", "Plane", "MeshCollider", at(0.0, 0.0, 0.0), 0.0))
+    let zone = thing(k, "Zone", "Cube", "BoxCollider", at(0.0, 3.0, 0.0), 0.0)
+    k.set(mut zone.parts[2], "is_trigger", .On(true))
+    let zone = s.add(zone)
+    let ball = s.add(thing(k, "Ball", "Sphere", "SphereCollider", at(0.0, 5.0, 0.0), 1.0))
+    let g = game(k, s)
+    let told: Vec<str> = []
+    for _ in 0..100 { g.go(0.02); for m in g.meetings { if m.what != .Stays { told.push("${m.what} ${g.scene.name(m.one)} ${g.scene.name(m.two)} ${m.trigger}") } } }
+    assert told.len() == 3
+    assert told[0].contains("Starts") && told[0].contains("Zone") && told[0].contains("Ball") && told[0].ends_with("true")
+    assert told[1].contains("Ends")
+    assert told[2].contains("Starts") && told[2].contains("Floor") && told[2].ends_with("false")
+    assert g.scene.has(zone) && g.scene.has(ball)
+}
+
+test "a door hangs on its hinge, and a weak joint breaks and is gone" {
+    let k = kinds()
+    let s = scene.Scene {}
+    let door = thing(k, "Door", "Cube", "BoxCollider", at(1.0, 5.0, 0.0), 1.0)
+    let hinge = k.make("HingeJoint")
+    k.set(mut hinge, "anchor", .Vector(scene.four(at(-1.0, 0.0, 0.0))))
+    k.set(mut hinge, "axis", .Vector(scene.four(at(0.0, 0.0, 1.0))))
+    door.parts.push(hinge)
+    let door = s.add(door)
+    let lamp = thing(k, "Lamp", "Sphere", "SphereCollider", at(5.0, 5.0, 0.0), 1.0)
+    let fixed = k.make("FixedJoint")
+    k.set(mut fixed, "break_force", .Number(5.0))
+    lamp.parts.push(fixed)
+    let lamp = s.add(lamp)
+    let g = game(k, s)
+    let low = 9.0
+    for _ in 0..100 { g.go(0.02); low = std.f64.min(low, g.scene.position(door).y); assert near(g.scene.position(door).distance(at(0.0, 5.0, 0.0)), 1.0, 0.02) }
+    assert low < 4.1
+    assert g.scene.position(lamp).y < 0.0
+    assert g.scene.copy_of(lamp).part(k.find("FixedJoint") ?? 0).is_none()
+}
+
+test "bodies that want it are shown between two steps" {
+    let k = kinds()
+    let s = scene.Scene {}
+    let o = thing(k, "Ball", "Sphere", "SphereCollider", at(0.0, 0.0, 0.0), 1.0)
+    let i = o.part(k.find("Rigidbody") ?? 0) ?? 0
+    k.set(mut o.parts[i], "interpolate", .Pick(1))
+    let ball = s.add(o)
+    let plain = s.add(thing(k, "Plain", "Sphere", "SphereCollider", at(5.0, 0.0, 0.0), 1.0))
+    let g = game(k, s)
+    let (last, same) = (1.0f64, 0u64)
+    let was = 1.0
+    for _ in 0..100 {
+        g.go(0.005)
+        let y = g.scene.position(ball).y
+        if g.time > 0.05 { assert y < last }
+        last = y
+        if g.scene.position(plain).y == was { same += 1 }
+        was = g.scene.position(plain).y
+    }
+    assert same > 60
+    // Both fall equally, one of them shown a little later.
+    assert near(g.scene.position(plain).y, g.scene.position(ball).y, 0.1)
+}
+
+test "the same game gives the same numbers, in large frames and in small ones" {
+    let k = kinds()
+    let out: Vec<f64> = []
+    for step in [0.02f64, 0.01, 0.04] {
+        let s = scene.Scene {}
+        let _ = s.add(thing(k, "Floor", "Plane", "MeshCollider", at(0.0, 0.0, 0.0), 0.0))
+        let last = 0u64
+        for i in 0u64..12u64 { last = s.add(thing(k, "Box", "Cube", "BoxCollider", at(i.to_f64() * 0.1, 1.0 + i.to_f64() * 1.2, 0.0), 1.0)) }
+        let g = game(k, s)
+        while g.steps < 200 { g.go(step) }
+        out.push(g.scene.position(last).x)
+    }
+    assert out[0] == out[1]
+    assert out[0] == out[2]
+}
+
+test "axes follow the keys" {
+    let i = Input {}
+    i.press(key_code("d"), true)
+    assert i.raw("Horizontal") == 1.0
+    i.go_on(0.1)
+    assert near(i.axis("Horizontal"), 0.3, 1.0e-9)
+    i.go_on(1.0)
+    assert i.axis("Horizontal") == 1.0
+    i.press(key_code("left"), true)
+    assert i.raw("Horizontal") == 0.0
+    i.press(key_code("D"), false)
+    i.go_on(0.1)
+    assert near(i.axis("Horizontal"), -0.3, 1.0e-9)
+    assert i.pressed.len() == 2 && i.released.len() == 1
+    i.finish()
+    assert i.pressed.is_empty()
+    assert key_code("left shift") == 340 && key_code("F12") == 301 && key_code("[7]") == 327 && key_code("nothing") == 0
+}

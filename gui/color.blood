@@ -2,7 +2,7 @@
 namespace gui
 
 /// What dragging and the color window remember between frames.
-struct Picker { rest: f64 = 0.0, id: u64 = 0, hue: f32 = 0.0, sat: f32 = 0.0, val: f32 = 0.0, code: str = "" }
+struct Picker { rest: f64 = 0.0, start: f64 = 0.0, id: u64 = 0, hue: f32 = 0.0, sat: f32 = 0.0, val: f32 = 0.0, code: str = "" }
 
 /// Hue, strength and brightness, each from 0 to 1.
 pub fn to_hsv(c: gfx.Color) -> (f32, f32, f32) {
@@ -47,22 +47,27 @@ pub fn color_from(s: str) -> Option<gfx.Color> {
 }
 
 /// A field that shows a color and opens a window for changing it. True when it changed.
-pub fn Ui.color(mut ui: Ui, name: str, mut value: gfx.Color, alpha: bool = false, w: Size = .Grow(1.0)) -> bool {
+pub fn Ui.color(mut ui: Ui, name: str, mut value: gfx.Color, look: ValueLook = ValueLook {}) -> bool {
+    let (alpha, w, off, mixed) = (look.alpha, look.w, look.off, look.mixed)
     let id = ui.key(name)
     let t = ui.theme
     let m = ui.touch(id)
     let window = mix_id(id, "window")
     let r = ui.rect(id)
-    let height = std.f32.ceil(ui.text_size * 1.4) + 8.0
-    if m.pressed {
+    let height = ui.line_height()
+    if m.pressed && !off {
         let (hue, sat, val) = to_hsv(value)
         ui.picker = Picker { id, hue, sat, val, code: color_text(value) }
         ui.show_popup(window, r.x, r.bottom() + 2.0)
     }
-    ui.open(id, w: w, h: .Px(height), min_w: 40.0, solid: true, radius: corners(t.radius), border: if m.over { t.text_dim } else { t.line })
-    let place = Rect { x: 2.0, y: 2.0, w: std.f32.max(r.w - 4.0, 0.0), h: height - 4.0 }
-    if value.a < 1.0 { ui.draw_checker(place, t.radius) }
-    ui.draw_box(place, value, radius: t.radius)
+    ui.open(id, w: w, h: .Px(height), min_w: 30.0, solid: true, radius: corners(t.radius), border: if m.over { t.text_dim } else { t.field_line })
+    let wide = std.f32.max(r.w - 2.0, 0.0)
+    ui.draw_box(Rect { x: 1.0, y: 1.0, w: wide, h: height - 2.0 }, if mixed { t.field } else { gfx.Color { a: 1.0, ..value } }, radius: 2.0)
+    if mixed { ui.draw_text("—", 6.0, height * 0.5, 0.0, ui.text_size, t.text) } else if alpha {
+        // The line at the bottom is as long as the color is strong.
+        ui.draw_box(Rect { x: 1.0, y: height - 4.0, w: wide, h: 3.0 }, BLACK)
+        ui.draw_box(Rect { x: 1.0, y: height - 4.0, w: wide * value.a, h: 3.0 }, WHITE)
+    }
     ui.close()
     if !ui.popup(window, dir: .Column, pad: edges(10.0), gap: 8.0, w: .Px(260.0)) { return false }
     let old = value
@@ -111,9 +116,9 @@ pub fn Ui.color(mut ui: Ui, name: str, mut value: gfx.Color, alpha: bool = false
     ui.group(w: GROW, gap: 5.0, y: .Middle)
     let (r8, g8, b8) = ((value.r * 255.0).to_f64(), (value.g * 255.0).to_f64(), (value.b * 255.0).to_f64())
     let typed = false
-    if ui.number("r", mut r8, channel("R", t.axis_x)) { value.r = (r8 / 255.0).to_f32(); typed = true }
-    if ui.number("g", mut g8, channel("G", t.axis_y)) { value.g = (g8 / 255.0).to_f32(); typed = true }
-    if ui.number("b", mut b8, channel("B", t.axis_z)) { value.b = (b8 / 255.0).to_f32(); typed = true }
+    if ui.number("r", mut r8, channel("R")) { value.r = (r8 / 255.0).to_f32(); typed = true }
+    if ui.number("g", mut g8, channel("G")) { value.g = (g8 / 255.0).to_f32(); typed = true }
+    if ui.number("b", mut b8, channel("B")) { value.b = (b8 / 255.0).to_f32(); typed = true }
     ui.close()
     ui.group(w: GROW, gap: 6.0, y: .Middle)
     ui.text("#", font: .Code, color: .Some(t.text_dim))
@@ -131,4 +136,4 @@ pub fn Ui.color(mut ui: Ui, name: str, mut value: gfx.Color, alpha: bool = false
     value != old
 }
 
-priv fn channel(letter: str, color: gfx.Color) -> NumberLook { NumberLook { letter: letter.clone(), color, low: 0.0, high: 255.0, step: 1.0 } }
+priv fn channel(letter: str) -> NumberLook { NumberLook { letter: letter.clone(), low: 0.0, high: 255.0, step: 1.0 } }

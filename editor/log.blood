@@ -1,34 +1,73 @@
-/// The lines of the Output panel.
+/// The messages that the Console shows.
 namespace editor
 
 @derive(Copy, Eq, Show) pub enum LineKind { Message, Warning, Error }
-pub struct LogLine { kind: LineKind, text: str, count: u64 = 1 }
+pub struct LogLine {
+    kind: LineKind
+    text: str
+    /// Where it comes from, such as a file.
+    from: str = ""
+    /// Seconds since 1970 on the clock of this place.
+    time: i64 = 0
+    /// How many times the same message came one after another.
+    count: u64 = 1
+}
 
-pub struct Log { lines: Vec<LogLine> = [], show: [bool; 3] = [true, true, true], search: str = "", follow: bool = true }
+pub struct Log {
+    lines: Vec<LogLine> = []
+    show: [bool; 3] = [true, true, true]
+    search: str = ""
+    /// Shows the same message only once, with how often it came.
+    collapse: bool = false
+    clear_on_play: bool = true
+    error_pause: bool = false
+    /// The list follows new messages until somebody scrolls up.
+    follow: bool = true
+    chosen: Option<u64> = .None
+    /// The time that new messages get.
+    now: i64 = 0
+    /// Counts up with every new message.
+    version: u64 = 0
+}
 
 pub fn LineKind.index(k: LineKind) -> u64 { match k { .Message => 0, .Warning => 1, .Error => 2 } }
 
-/// Adds text; each line of it becomes one line. The same line again only counts up.
-pub fn Log.add(mut l: Log, kind: LineKind, text: str) {
-    for part in text.lines() {
-        let n = l.lines.len()
-        if n > 0 && l.lines[n - 1].kind == kind && l.lines[n - 1].text == part { l.lines[n - 1].count += 1; continue }
-        l.lines.push(LogLine { kind, text: part.clone() })
-    }
-    // Old lines go, so that a game that prints forever does not fill the memory.
-    if l.lines.len() > 10000 { l.lines = l.lines.slice(2000, l.lines.len()) }
+/// Adds a message. The same one again right after it only counts up, because a game can say the same
+/// thing in every frame.
+pub fn Log.add(mut l: Log, kind: LineKind, text: str, from: str = "") {
+    let own = text.trim().clone()
+    if own.is_empty() { return }
+    l.version += 1
+    let n = l.lines.len()
+    if n > 0 && l.lines[n - 1].kind == kind && l.lines[n - 1].text == own { l.lines[n - 1].count += 1; l.lines[n - 1].time = l.now; return }
+    l.lines.push(LogLine { kind, text: own, from: from.clone(), time: l.now })
+    // Old messages go, so that a game that prints forever does not fill the memory.
+    if l.lines.len() > 10000 { l.lines = l.lines.slice(2000, l.lines.len()); l.chosen = .None }
 }
 
+pub fn Log.clear(mut l: Log) { l.lines.clear(); l.chosen = .None; l.version += 1 }
 pub fn Log.count(l: Log, kind: LineKind) -> u64 { let n = 0u64; for x in l.lines { if x.kind == kind { n += x.count } }; n }
 
-/// The numbers of the lines that the filters let through.
-pub fn Log.visible(l: Log) -> Vec<u64> {
+/// The numbers of the messages that the filters let through, and how often each came.
+pub fn Log.visible(l: Log) -> Vec<(u64, u64)> {
     let find = std.text.ascii_lower_str(l.search.trim()).clone()
-    [i for i in 0..l.lines.len() if l.show[l.lines[i].kind.index()] && (find.is_empty() || std.text.ascii_lower_str(l.lines[i].text).contains(find))]
+    let out: Vec<(u64, u64)> = []
+    let seen: Map<str, u64> = Map.new()
+    for i in 0..l.lines.len() {
+        let x = l.lines.view_of()[i]
+        if !l.show[x.kind.index()] || !find.is_empty() && !std.text.ascii_lower_str(x.text).contains(find) { continue }
+        if l.collapse {
+            let key = "${x.kind.index()}${x.text}"
+            if seen.get_cloned_str(key) is .Some(at) { out[at].1 += x.count; continue }
+            seen.insert(key, out.len())
+        }
+        out.push((i, x.count))
+    }
+    out
 }
 
 pub fn Log.text(l: Log) -> str {
     let out = ""
-    for i in l.visible() { out.push(l.lines[i].text); out.push("\n") }
+    for (i, _) in l.visible() { out.push(l.lines[i].text); out.push("\n") }
     out
 }

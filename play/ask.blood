@@ -1,0 +1,559 @@
+/// What scripts can do: move objects, push them, make new ones, listen to keys and much more. The names
+/// are those of Unity, written with small letters.
+///
+/// Most functions end with an object, which may be left out: then they mean the object that the script
+/// is on. Directions are x to the right, y up and z ahead; angles are in degrees.
+namespace play
+
+@derive(Copy, Eq) pub struct Ray { origin: math.DVec3, direction: math.DVec3 }
+/// What a ray met: the object, where, the direction that the surface looks to, and how far it is.
+@derive(Copy, Eq) pub struct RaycastHit { object: GameObject, point: math.DVec3, normal: math.DVec3, distance: f64 }
+/// Two objects that bump into each other: the other one, where, the direction away from it, and how fast
+/// they met in meters per second.
+@derive(Copy, Eq) pub struct Collision { object: GameObject, point: math.DVec3, normal: math.DVec3, speed: f64 }
+/// How a push works. `Force` and `Acceleration` push for as long as they are repeated in every
+/// `fixed_update`; `Impulse` and `VelocityChange` push once, like a kick. `Acceleration` and
+/// `VelocityChange` do the same to heavy and to light things.
+@derive(Copy, Eq, Show) pub enum ForceMode { Force, Acceleration, Impulse, VelocityChange }
+/// What somebody with a Character Controller touches.
+@derive(Copy, Eq, Show) pub struct Touches { below: bool = false, sides: bool = false, above: bool = false }
+/// How they stand since they moved last.
+@derive(Copy) struct Stand { touches: Touches = Touches {}, speed: math.DVec3 = math.DVec3.ZERO, fall: f64 = 0.0 }
+
+priv const ALL: u32 = 0xffff_ffff
+
+// The Console
+
+/// Writes a line into the Console.
+pub fn Game.log(mut g: Game, text: str) { let id = g.me.id; g.say(.Message, text, id) }
+pub fn Game.log_warning(mut g: Game, text: str) { let id = g.me.id; g.say(.Warning, text, id) }
+pub fn Game.log_error(mut g: Game, text: str) { let id = g.me.id; g.say(.Error, text, id) }
+
+/// Who a script means. 0 when nobody is there, after a warning.
+priv fn Game.who(mut g: Game, of: GameObject) -> u64 {
+    let id = if of == ME { g.me.id } else { of.id }
+    if g.scene.has(id) { return id }
+    let script = if g.running < g.runs.len() { g.types[g.runs[g.running].type].name.clone() } else { "A script" }
+    let why = if of.id == 0 { "uses an object that is not set. Choose one for its field in the Inspector, or ask with exists() first." } else { "uses an object that is gone. Ask with exists() first." }
+    g.complain("$script on \"${g.scene.name(g.me.id)}\" $why")
+    0
+}
+/// The same mistake in every frame is told once in a while only.
+priv fn Game.complain(mut g: Game, text: str) {
+    if g.said.get_cloned_str(text) is .Some(t) { if g.real - t < 5.0 { return } }
+    g.said.insert(text.clone(), g.real)
+    let id = g.me.id
+    g.say(.Error, text, id)
+}
+
+// Time
+
+/// Seconds since the last frame; inside `fixed_update`, the length of one step.
+pub fn Game.delta_time(g: Game) -> f64 { g.step }
+pub fn Game.fixed_delta_time(g: Game) -> f64 { g.rules.every }
+pub fn Game.time_scale(g: Game) -> f64 { g.rules.pace }
+/// How fast time goes: 1 is normal, 0.5 slow motion, and 0 stops everything that uses `delta_time`.
+pub fn Game.set_time_scale(mut g: Game, x: f64) { g.rules.pace = std.f64.clamp(x, 0.0, 100.0) }
+pub fn Game.frame_count(g: Game) -> u64 { g.frames }
+
+// Keys and the mouse
+
+/// From -1 to 1: `Horizontal` and `Vertical` follow the arrow keys and W A S D, `Mouse X` and `Mouse Y` the mouse.
+pub fn Game.get_axis(g: Game, name: str) -> f64 { g.input.axis(name) }
+/// The same without any delay: -1, 0 or 1.
+pub fn Game.get_axis_raw(g: Game, name: str) -> f64 { g.input.raw(name) }
+/// Whether a key is held: `a`, `space`, `left shift`, `up`, `f1`, `mouse 0`.
+pub fn Game.get_key(g: Game, name: str) -> bool { g.input.is_down(key_code(name)) }
+/// Whether it went down in this frame.
+pub fn Game.get_key_down(g: Game, name: str) -> bool { g.input.pressed.contains(key_code(name)) }
+pub fn Game.get_key_up(g: Game, name: str) -> bool { g.input.released.contains(key_code(name)) }
+/// The same for a button of the input settings, such as `Jump` or `Fire1`.
+pub fn Game.get_button(g: Game, name: str) -> bool { g.input.raw(name) > 0.0 }
+pub fn Game.get_button_down(g: Game, name: str) -> bool { g.input.axes.any({ a => a.name == name && a.ahead.any({ k => g.input.pressed.contains(k) }) }) }
+pub fn Game.get_button_up(g: Game, name: str) -> bool { g.input.axes.any({ a => a.name == name && a.ahead.any({ k => g.input.released.contains(k) }) }) }
+/// 0 is the left button of the mouse, 1 the right one and 2 the middle one.
+pub fn Game.get_mouse_button(g: Game, n: u32) -> bool { g.input.is_down(500 + n) }
+pub fn Game.get_mouse_button_down(g: Game, n: u32) -> bool { g.input.pressed.contains(500 + n) }
+pub fn Game.get_mouse_button_up(g: Game, n: u32) -> bool { g.input.released.contains(500 + n) }
+pub fn Game.any_key_down(g: Game) -> bool { !g.input.pressed.is_empty() }
+/// What was typed in this frame.
+pub fn Game.input_string(g: Game) -> str { g.input.text.clone() }
+/// Where the mouse is in the picture, in points from the bottom left.
+pub fn Game.mouse_position(g: Game) -> math.DVec3 { math.DVec3 { x: g.input.x * g.wide, y: g.input.y * g.high, z: 0.0 } }
+pub fn Game.mouse_scroll(g: Game) -> f64 { g.input.wheel }
+/// Hides the mouse and keeps it in the window, for looking around with `Mouse X` and `Mouse Y`. Esc frees it.
+pub fn Game.lock_cursor(mut g: Game, on: bool) { g.input.locked = on }
+pub fn Game.is_cursor_locked(g: Game) -> bool { g.input.locked }
+/// The size of the picture in points.
+pub fn Game.screen_width(g: Game) -> f64 { g.wide }
+pub fn Game.screen_height(g: Game) -> f64 { g.high }
+
+// Objects
+
+/// Whether an object is set and still there.
+pub fn Game.exists(g: Game, of: GameObject) -> bool { let id = if of == ME { g.me.id } else { of.id }; g.scene.has(id) && !g.doomed.any({ d => d.object == id && d.at <= g.time }) }
+/// The object that the script is on.
+pub fn Game.game_object(g: Game) -> GameObject { g.me }
+pub fn Game.name(mut g: Game, of: GameObject = ME) -> str { let id = g.who(of); g.scene.name(id) }
+pub fn Game.set_name(mut g: Game, name: str, of: GameObject = ME) { let id = g.who(of); g.scene.change(id, { mut o => o.name = name.clone() }) }
+pub fn Game.tag(mut g: Game, of: GameObject = ME) -> str { let id = g.who(of); if g.scene.objects.get_view(id) is .Some(o) { o.tag.clone() } else { "" } }
+pub fn Game.set_tag(mut g: Game, tag: str, of: GameObject = ME) { let id = g.who(of); g.scene.change(id, { mut o => o.tag = tag.clone() }) }
+pub fn Game.compare_tag(mut g: Game, tag: str, of: GameObject = ME) -> bool { g.tag(of) == tag }
+pub fn Game.layer(mut g: Game, of: GameObject = ME) -> u64 { let id = g.who(of); if g.scene.objects.get_view(id) is .Some(o) { o.layer } else { 0 } }
+pub fn Game.set_layer(mut g: Game, layer: u64, of: GameObject = ME) { let id = g.who(of); let n = std.num.min(layer, 31); g.scene.change(id, { mut o => o.layer = n }) }
+/// The number of a layer with this name, for `set_layer`.
+pub fn Game.name_to_layer(mut g: Game, name: str) -> u64 { g.layers.find_index({ l => l == name }) ?? { g.complain("There is no layer \"$name\". Layers have their names in Project Settings > Tags and Layers."); 0 } }
+/// The bit of a layer, for `raycast` and others: `g.layer_mask("Ground")`. Add masks for several.
+pub fn Game.layer_mask(mut g: Game, name: str) -> u32 { 1u32 << g.name_to_layer(name).to_u32() }
+
+/// Whether the object and all its parents are active.
+pub fn Game.is_active(mut g: Game, of: GameObject = ME) -> bool { let id = g.who(of); g.scene.is_on(id) }
+pub fn Game.set_active(mut g: Game, on: bool, of: GameObject = ME) { let id = g.who(of); if id != 0 { g.scene.change(id, { mut o => o.on = on }) } }
+
+/// Finds an active object by its name, or by its path such as `House/Door`. `NONE` when there is none.
+pub fn Game.find(g: Game, name: str) -> GameObject { let id = g.scene.find(name); if id != 0 && g.scene.is_on(id) { GameObject { id } } else { NONE } }
+/// Every active object with this tag, in the order of the Hierarchy.
+pub fn Game.find_all_with_tag(g: Game, tag: str) -> Vec<GameObject> { [GameObject { id: x.0 } for x in g.scene.order({ _ => true }) if g.has_tag(x.0, tag) && g.scene.is_on(x.0)] }
+priv fn Game.has_tag(g: Game, id: u64, tag: str) -> bool { if g.scene.objects.get_view(id) is .Some(o) { o.tag == tag } else { false } }
+pub fn Game.find_with_tag(g: Game, tag: str) -> GameObject { g.find_all_with_tag(tag).get_cloned(0) ?? NONE }
+/// Every active object with a component, such as `Light` or one of the scripts.
+pub fn Game.find_all_with(g: Game, component: str) -> Vec<GameObject> {
+    let .Some(kind) = g.kinds.find(component) else { return [] }
+    [GameObject { id: x.0 } for x in g.scene.order({ _ => true }) if g.parts_of(x.0, kind) && g.scene.is_on(x.0)]
+}
+priv fn Game.parts_of(g: Game, id: u64, kind: u64) -> bool { if g.scene.objects.get_view(id) is .Some(o) { o.parts.any({ p => p.kind == kind }) } else { false } }
+
+pub fn Game.parent(mut g: Game, of: GameObject = ME) -> GameObject { let id = g.who(of); GameObject { id: g.scene.parent(id) } }
+/// Puts the object into another one, or out of all with `NONE`. It stays where it is in the world.
+pub fn Game.set_parent(mut g: Game, to: GameObject, of: GameObject = ME) {
+    let id = g.who(of)
+    let up = if to == NONE { 0 } else { g.who(to) }
+    if id == 0 || g.scene.parent(id) == up { return }
+    let last = g.scene.kids(up).len()
+    if !g.scene.move_to([id], up, last) { g.complain("\"${g.scene.name(id)}\" cannot go into itself.") }
+}
+pub fn Game.children(mut g: Game, of: GameObject = ME) -> Vec<GameObject> { let id = g.who(of); if id == 0 { [] } else { [GameObject { id: k } for k in g.scene.kids(id)] } }
+pub fn Game.child_count(mut g: Game, of: GameObject = ME) -> u64 { g.children(of).len() }
+pub fn Game.child(mut g: Game, n: u64, of: GameObject = ME) -> GameObject { g.children(of).get_cloned(n) ?? NONE }
+/// Finds an object inside this one by its name.
+pub fn Game.find_child(mut g: Game, name: str, of: GameObject = ME) -> GameObject {
+    let id = g.who(of)
+    if id == 0 { return NONE }
+    for k in g.scene.family(id) { if k != id && g.scene.name(k) == name { return GameObject { id: k } } }
+    NONE
+}
+
+/// Makes a copy of a prefab in the world.
+pub fn Game.instantiate(mut g: Game, prefab: Prefab, position: math.DVec3, rotation: math.DQuat = math.DQuat.IDENTITY) -> GameObject {
+    if prefab.path.is_empty() { g.complain("A script makes a copy of a prefab that is not set. Choose one for its field in the Inspector."); return NONE }
+    if !g.models.contains_str(prefab.path) {
+        let model = scene.Scene { live: true }
+        let problems: Vec<str> = []
+        let text = g.prefabs.get_cloned_str(prefab.path) ?? "[]"
+        let _ = try model.load_some(g.kinds, text, 0, mut problems)
+        if model.roots.is_empty() { g.complain("The prefab ${prefab.path} is missing or empty.") }
+        g.models.insert(prefab.path.clone(), model)
+    }
+    let .Some(model) = g.models.get_cloned_str(prefab.path) else { return NONE }
+    if model.roots.is_empty() { return NONE }
+    let id = g.scene.add_copy(model, model.roots[0], 0)
+    g.stand_up(id, position, rotation)
+}
+/// Makes a copy of an object with everything inside it.
+pub fn Game.instantiate_copy(mut g: Game, of: GameObject, position: math.DVec3, rotation: math.DQuat = math.DQuat.IDENTITY) -> GameObject {
+    let id = g.who(of)
+    if id == 0 { return NONE }
+    let model = scene.Scene { live: true }
+    let top = model.add_copy(g.scene, id, 0)
+    let new = g.scene.add_copy(model, top, 0)
+    g.stand_up(new, position, rotation)
+}
+priv fn Game.stand_up(mut g: Game, id: u64, position: math.DVec3, rotation: math.DQuat) -> GameObject {
+    g.scene.set_lie(id, position, rotation)
+    GameObject { id }
+}
+/// Makes an empty object.
+pub fn Game.create(mut g: Game, name: str, position: math.DVec3 = math.DVec3.ZERO) -> GameObject {
+    let id = g.scene.add(scene.Object { name: name.clone() })
+    g.stand_up(id, position, math.DQuat.IDENTITY)
+}
+/// Makes a `Cube`, `Sphere`, `Capsule`, `Cylinder`, `Plane` or `Quad` with a collider.
+pub fn Game.create_primitive(mut g: Game, shape: str, position: math.DVec3 = math.DVec3.ZERO) -> GameObject {
+    if !render.shape_names().contains(shape) { g.complain("There is no shape \"$shape\". Use ${std.text.join(render.shape_names(), ", ")}.") }
+    let k = g.kinds
+    let filter = k.make("MeshFilter")
+    k.set(mut filter, "mesh", .Asset(shape.clone()))
+    let collider = k.make(match shape { "Sphere" => "SphereCollider", "Capsule" | "Cylinder" => "CapsuleCollider", "Plane" | "Quad" => "MeshCollider", _ => "BoxCollider" })
+    if shape == "Capsule" || shape == "Cylinder" { k.set(mut collider, "height", .Number(2.0)) }
+    let id = g.scene.add(scene.Object { name: shape.clone(), parts: [filter, k.make("MeshRenderer"), collider] })
+    g.stand_up(id, position, math.DQuat.IDENTITY)
+}
+/// Takes an object away at the end of this frame, or some seconds later.
+pub fn Game.destroy(mut g: Game, of: GameObject = ME, after: f64 = 0.0) { let id = g.who(of); if id != 0 { g.doomed.push(Doomed { object: id, at: g.time + std.f64.max(after, 0.0) }) } }
+
+// Where objects are
+
+pub fn Game.position(mut g: Game, of: GameObject = ME) -> math.DVec3 { let id = g.who(of); g.scene.position(id) }
+pub fn Game.set_position(mut g: Game, to: math.DVec3, of: GameObject = ME) {
+    let id = g.who(of)
+    if id == 0 || !g.is_number(to) { return }
+    let up = g.scene.parent(id)
+    let here = if up == 0 { to } else { (g.scene.matrix(up).try_inverse() ?? math.DMat4.IDENTITY).transform_point3(to) }
+    g.scene.move_by(id, { mut p => p.position = here })
+}
+/// A place that is no number, for example after a division by zero, would spoil everything else.
+priv fn Game.is_number(mut g: Game, v: math.DVec3) -> bool { if v.is_finite() { return true }; g.complain("A script on \"${g.scene.name(g.me.id)}\" gives a place that is no number, perhaps after a division by 0."); false }
+pub fn Game.local_position(mut g: Game, of: GameObject = ME) -> math.DVec3 { let id = g.who(of); g.scene.place(id).position }
+pub fn Game.set_local_position(mut g: Game, to: math.DVec3, of: GameObject = ME) { let id = g.who(of); if id != 0 && g.is_number(to) { g.scene.move_by(id, { mut p => p.position = to }) } }
+
+pub fn Game.rotation(mut g: Game, of: GameObject = ME) -> math.DQuat { let id = g.who(of); g.scene.turn(id) }
+pub fn Game.set_rotation(mut g: Game, to: math.DQuat, of: GameObject = ME) { let id = g.who(of); if id != 0 { g.scene.set_turn(id, to) } }
+pub fn Game.local_rotation(mut g: Game, of: GameObject = ME) -> math.DQuat { let id = g.who(of); g.scene.place(id).turn }
+pub fn Game.set_local_rotation(mut g: Game, to: math.DQuat, of: GameObject = ME) { let id = g.who(of); if id != 0 { g.scene.move_by(id, { mut p => p.set_turn(to) }) } }
+/// The rotation as three angles in degrees.
+pub fn Game.euler_angles(mut g: Game, of: GameObject = ME) -> math.DVec3 { scene.euler_of(g.rotation(of)) }
+pub fn Game.set_euler_angles(mut g: Game, to: math.DVec3, of: GameObject = ME) { if g.is_number(to) { g.set_rotation(scene.turn_of(to), of) } }
+pub fn Game.local_euler_angles(mut g: Game, of: GameObject = ME) -> math.DVec3 { let id = g.who(of); g.scene.place(id).euler }
+pub fn Game.set_local_euler_angles(mut g: Game, to: math.DVec3, of: GameObject = ME) { let id = g.who(of); if id != 0 && g.is_number(to) { g.scene.move_by(id, { mut p => p.set_euler(to) }) } }
+pub fn Game.local_scale(mut g: Game, of: GameObject = ME) -> math.DVec3 { let id = g.who(of); g.scene.place(id).scale }
+pub fn Game.set_local_scale(mut g: Game, to: math.DVec3, of: GameObject = ME) { let id = g.who(of); if id != 0 && g.is_number(to) { g.scene.move_by(id, { mut p => p.scale = to }) } }
+
+/// The direction that the blue, the green and the red arrow of the object point to.
+pub fn Game.forward(mut g: Game, of: GameObject = ME) -> math.DVec3 { g.rotation(of).mul_vec3(math.DVec3.Z) }
+pub fn Game.up(mut g: Game, of: GameObject = ME) -> math.DVec3 { g.rotation(of).mul_vec3(math.DVec3.Y) }
+pub fn Game.right(mut g: Game, of: GameObject = ME) -> math.DVec3 { g.rotation(of).mul_vec3(math.DVec3.X) }
+
+/// Moves the object along its own arrows.
+pub fn Game.translate(mut g: Game, way: math.DVec3, of: GameObject = ME) { let by = g.rotation(of).mul_vec3(way); g.translate_world(by, of) }
+/// Moves it along the axes of the world.
+pub fn Game.translate_world(mut g: Game, way: math.DVec3, of: GameObject = ME) { let at = g.position(of); g.set_position(at.add(way), of) }
+/// Turns the object around its own axes, by degrees.
+pub fn Game.rotate(mut g: Game, angles: math.DVec3, of: GameObject = ME) { let id = g.who(of); if id != 0 && g.is_number(angles) { let by = scene.turn_of(angles); g.scene.move_by(id, { mut p => let now = p.turn; p.set_turn(now.mul(by)) }) } }
+pub fn Game.rotate_world(mut g: Game, angles: math.DVec3, of: GameObject = ME) { let now = g.rotation(of); g.set_rotation(scene.turn_of(angles).mul(now), of) }
+/// Swings the object around a line through `point`.
+pub fn Game.rotate_around(mut g: Game, point: math.DVec3, axis: math.DVec3, angle: f64, of: GameObject = ME) {
+    let by = math.DQuat.from_axis_angle(axis.normalize_or_zero(), angle * DEGREE)
+    let (at, now) = (g.position(of), g.rotation(of))
+    g.set_position(point.add(by.mul_vec3(at.sub(point))), of)
+    g.set_rotation(by.mul(now), of)
+}
+/// Turns the blue arrow toward a point.
+pub fn Game.look_at(mut g: Game, point: math.DVec3, of: GameObject = ME) { let way = point.sub(g.position(of)); if way.length_sq() > 1.0e-18 { g.set_rotation(look_rotation(way), of) } }
+
+/// From a point seen by the object to the same point in the world, and back.
+pub fn Game.transform_point(mut g: Game, p: math.DVec3, of: GameObject = ME) -> math.DVec3 { let id = g.who(of); g.scene.matrix(id).transform_point3(p) }
+pub fn Game.inverse_transform_point(mut g: Game, p: math.DVec3, of: GameObject = ME) -> math.DVec3 { let id = g.who(of); (g.scene.matrix(id).try_inverse() ?? math.DMat4.IDENTITY).transform_point3(p) }
+pub fn Game.transform_direction(mut g: Game, v: math.DVec3, of: GameObject = ME) -> math.DVec3 { g.rotation(of).mul_vec3(v) }
+pub fn Game.inverse_transform_direction(mut g: Game, v: math.DVec3, of: GameObject = ME) -> math.DVec3 { g.rotation(of).inverse().mul_vec3(v) }
+
+/// The rotation that looks along `way`, with the head up.
+pub fn look_rotation(way: math.DVec3, up: math.DVec3 = math.DVec3.Y) -> math.DQuat {
+    let z = way.normalize_or_zero()
+    if z == math.DVec3.ZERO { return math.DQuat.IDENTITY }
+    let x = up.cross(z).normalize_or_zero()
+    // Straight up or down, any side is right.
+    if x == math.DVec3.ZERO { x = math.DVec3.X }
+    math.DQuat.from_mat3(math.DMat3.from_cols(x, z.cross(x), z)).normalize_or_identity()
+}
+/// The rotation for three angles in degrees.
+pub fn euler(x: f64, y: f64, z: f64) -> math.DQuat { scene.turn_of(math.DVec3 { x, y, z }) }
+/// Goes from `a` toward `b` by at most `most`.
+pub fn move_towards(a: math.DVec3, b: math.DVec3, most: f64) -> math.DVec3 { let way = b.sub(a); let far = way.length(); if far <= most || far == 0.0 { b } else { a.add(way.scale(most / far)) } }
+pub fn move_number(a: f64, b: f64, most: f64) -> f64 { if std.f64.abs(b - a) <= most { b } else if b > a { a + most } else { a - most } }
+/// Between `a` and `b`: 0 gives `a`, 1 gives `b`.
+pub fn lerp(a: f64, b: f64, part: f64) -> f64 { a + (b - a) * std.f64.clamp(part, 0.0, 1.0) }
+pub fn vec3(x: f64, y: f64, z: f64) -> math.DVec3 { math.DVec3 { x, y, z } }
+
+// Components
+
+pub fn Game.has_component(mut g: Game, name: str, of: GameObject = ME) -> bool { let id = g.who(of); let .Some(kind) = g.kinds.find(name) else { return false }; g.parts_of(id, kind) }
+pub fn Game.add_component(mut g: Game, name: str, of: GameObject = ME) {
+    let id = g.who(of)
+    let .Some(kind) = g.kinds.find(name) else { g.complain("There is no component \"$name\"."); return }
+    if id == 0 { return }
+    for other in g.kinds.list[kind].needs.clone() { if !g.has_component(other, GameObject { id }) { g.add_component(other, GameObject { id }) } }
+    let p = g.kinds.make_at(kind)
+    g.scene.change(id, { mut o => o.parts.push(p.clone()) })
+}
+pub fn Game.destroy_component(mut g: Game, name: str, of: GameObject = ME) { if g.component(name, of) is .Some((id, i)) { g.scene.change(id, { mut o => let _ = o.parts.try_remove(i) }) } }
+/// Turns a component on or off.
+pub fn Game.set_enabled(mut g: Game, name: str, on: bool, of: GameObject = ME) { if g.component(name, of) is .Some((id, i)) { g.scene.change(id, { mut o => o.parts[i].on = on }) } }
+pub fn Game.is_enabled(mut g: Game, name: str, of: GameObject = ME) -> bool { if g.component(name, of) is .Some((id, i)) { g.scene.copy_of(id).parts[i].on } else { false } }
+
+/// The object and the place of its first component with this name, after a warning when there is none.
+priv fn Game.component(mut g: Game, name: str, of: GameObject) -> Option<(u64, u64)> {
+    let id = g.who(of)
+    if id == 0 { return .None }
+    let kind = g.kinds.find(name) ?? 0
+    if g.scene.objects.get_view(id) is .Some(o) { if o.part(kind) is .Some(i) { if kind != 0 { return .Some((id, i)) } } }
+    g.complain("\"${g.scene.name(id)}\" has no component \"$name\".")
+    .None
+}
+/// Any field of any component, by the names that scene files use: `g.get("Light", "intensity")`.
+pub fn Game.get(mut g: Game, component: str, key: str, of: GameObject = ME) -> scene.Value {
+    let .Some((id, i)) = g.component(component, of) else { return .On(false) }
+    if g.scene.objects.get_view(id) is .Some(o) { let n = g.kinds.field(o.parts[i], key); if n < o.parts[i].values.len() { return o.parts[i].values[n].clone() } }
+    g.complain("$component has no field \"$key\".")
+    .On(false)
+}
+pub fn Game.set(mut g: Game, component: str, key: str, move value: scene.Value, of: GameObject = ME) {
+    let .Some((id, i)) = g.component(component, of) else { return }
+    let kind = g.kinds.find(component) ?? 0
+    let .Some(n) = g.kinds.list[kind].fields.find_index({ f => f.key == key }) else { g.complain("$component has no field \"$key\"."); return }
+    let .Some(fits) = fitting(g.kinds.list[kind].fields[n].type, value) else { g.complain("The field $key of $component must be ${g.kinds.list[kind].fields[n].type.says()}."); return }
+    if g.scene.objects.get_view(id) is .Some(o) { if o.parts[i].values[n] == fits { return } }
+    g.scene.change(id, { mut o => o.parts[i].values[n] = fits.clone() })
+}
+/// The value in the form that a field of this type holds, or `None` when it does not fit.
+priv fn fitting(t: scene.Type, v: scene.Value) -> Option<scene.Value> {
+    match t {
+        .On => if v is .On(_) { .Some(v.clone()) } else { .None }
+        .Number { low, high, whole, .. } => if v is .Number(x) { .Some(.Number(std.f64.clamp(if whole { std.f64.round(x) } else { x }, low, high))) } else { .None }
+        .Text | .Lines => if v is .Text(_) { .Some(v.clone()) } else { .None }
+        .Vector(_) => if v is .Vector(_) { .Some(v.clone()) } else { .None }
+        .Color => match v { .Color(_) => .Some(v.clone()), _ => .None }
+        // A choice is written by its name.
+        .Pick(names) => match v { .Pick(n) => if n < names.len() { .Some(v.clone()) } else { .None }, .Text(x) => if names.find_index({ n => n == x }) is .Some(i) { .Some(.Pick(i)) } else { .None }, _ => .None }
+        .Axes | .Layers => if v is .Bits(_) { .Some(v.clone()) } else { .None }
+        .Object(_) => if v is .Object(_) { .Some(v.clone()) } else { .None }
+        .Asset(_) => match v { .Asset(_) => .Some(v.clone()), .Text(x) => .Some(.Asset(x.clone())), _ => .None }
+        .List(_) => if v is .List(_) { .Some(v.clone()) } else { .None }
+    }
+}
+pub fn Game.get_number(mut g: Game, component: str, key: str, of: GameObject = ME) -> f64 { as_number(g.get(component, key, of)) }
+pub fn Game.set_number(mut g: Game, component: str, key: str, value: f64, of: GameObject = ME) { g.set(component, key, .Number(value), of) }
+pub fn Game.get_text(mut g: Game, component: str, key: str, of: GameObject = ME) -> str { as_text(g.get(component, key, of)) }
+pub fn Game.set_text(mut g: Game, component: str, key: str, value: str, of: GameObject = ME) { g.set(component, key, .Text(value.clone()), of) }
+pub fn Game.set_flag(mut g: Game, component: str, key: str, value: bool, of: GameObject = ME) { g.set(component, key, .On(value), of) }
+
+/// The color of what the object shows: its mesh, its picture or its light.
+pub fn Game.set_color(mut g: Game, c: Color, of: GameObject = ME) {
+    let id = g.who(of)
+    let .Some(o) = g.scene.objects.get_view(id) else { return }
+    for name in ["MeshRenderer", "SpriteRenderer", "Light", "Text", "Image"] { if g.kinds.find(name) is .Some(kind) { if o.parts.any({ p => p.kind == kind }) { g.set(name, "color", color_value(c), GameObject { id }); return } } }
+    g.complain("\"${g.scene.name(id)}\" shows nothing that could have a color.")
+}
+pub fn rgb(r: f64, g: f64, b: f64) -> Color { Color { r, g, b } }
+
+// Physics
+
+/// The body of an object, made at once when the object is new.
+priv fn Game.body_of(mut g: Game, of: GameObject) -> Option<u64> {
+    let id = g.who(of)
+    if id == 0 { return .None }
+    g.hear()
+    if !g.due.is_empty() { let list = std.mem.take(mut g.due); g.take_in(list) }
+    let owner = g.owner(id)
+    if g.bodies.get_cloned(owner) is .Some(h) { if h.moves == .Freely { return .Some(h.body) } }
+    g.complain(if g.has_body(owner) { "The Rigidbody of \"${g.scene.name(owner)}\" is kinematic or not active, so nothing can push it." } else { "\"${g.scene.name(id)}\" has no Rigidbody, so nothing can push it." })
+    .None
+}
+priv fn Game.has_body(g: Game, id: u64) -> bool { g.ids.rigid != 0 && g.parts_of(id, g.ids.rigid) }
+/// Pushes the object.
+pub fn Game.add_force(mut g: Game, force: math.DVec3, mode: ForceMode = .Force, of: GameObject = ME) {
+    if !g.is_number(force) { return }
+    let .Some(b) = g.body_of(of) else { return }
+    let mass = g.world.bodies[b].mass
+    match mode {
+        .Force => g.world.force(b, force)
+        .Acceleration => g.world.force(b, force.scale(mass))
+        .Impulse => { g.world.wake(b); g.world.bodies[b].speed = g.world.bodies[b].speed.add(force.scale(1.0 / mass)) }
+        .VelocityChange => { g.world.wake(b); g.world.bodies[b].speed = g.world.bodies[b].speed.add(force) }
+    }
+}
+/// The same along the object's own arrows.
+pub fn Game.add_relative_force(mut g: Game, force: math.DVec3, mode: ForceMode = .Force, of: GameObject = ME) { let way = g.transform_direction(force, of); g.add_force(way, mode, of) }
+/// Pushes at a point, which also turns the object.
+pub fn Game.add_force_at_position(mut g: Game, force: math.DVec3, position: math.DVec3, mode: ForceMode = .Force, of: GameObject = ME) {
+    if !g.is_number(force) || !g.is_number(position) { return }
+    let .Some(b) = g.body_of(of) else { return }
+    let mass = g.world.bodies[b].mass
+    if mode == .Impulse || mode == .VelocityChange { g.world.hit(b, if mode == .Impulse { force } else { force.scale(mass) }, position); return }
+    let push = if mode == .Force { force } else { force.scale(mass) }
+    g.world.force(b, push)
+    g.world.torque(b, position.sub(g.world.bodies[b].at).cross(push))
+}
+/// Pushes the object away from a point: with all of `force` there, and with nothing at `radius`.
+pub fn Game.add_explosion_force(mut g: Game, force: f64, center: math.DVec3, radius: f64, up: f64 = 0.0, mode: ForceMode = .Impulse, of: GameObject = ME) {
+    let .Some(b) = g.body_of(of) else { return }
+    let way = g.world.bodies[b].at.sub(math.DVec3 { y: center.y - up, ..center })
+    let far = g.world.bodies[b].at.distance(center)
+    if far >= radius || radius <= 0.0 { return }
+    g.add_force(way.normalize_or_zero().scale(force * (1.0 - far / radius)), mode, of)
+}
+/// Turns the object around an axis.
+pub fn Game.add_torque(mut g: Game, torque: math.DVec3, mode: ForceMode = .Force, of: GameObject = ME) {
+    if !g.is_number(torque) { return }
+    let .Some(b) = g.body_of(of) else { return }
+    match mode {
+        .Force => g.world.torque(b, torque)
+        .Impulse => g.world.twist(b, torque)
+        _ => { g.world.wake(b); g.world.bodies[b].spin = g.world.bodies[b].spin.add(if mode == .Acceleration { torque.scale(g.step) } else { torque }) }
+    }
+}
+/// Meters per second.
+pub fn Game.linear_velocity(mut g: Game, of: GameObject = ME) -> math.DVec3 { if g.body_of(of) is .Some(b) { g.world.bodies[b].speed } else { math.DVec3.ZERO } }
+pub fn Game.set_linear_velocity(mut g: Game, v: math.DVec3, of: GameObject = ME) { if !g.is_number(v) { return }; if g.body_of(of) is .Some(b) { g.world.wake(b); g.world.bodies[b].speed = v } }
+/// Radians per second around each axis.
+pub fn Game.angular_velocity(mut g: Game, of: GameObject = ME) -> math.DVec3 { if g.body_of(of) is .Some(b) { g.world.bodies[b].spin } else { math.DVec3.ZERO } }
+pub fn Game.set_angular_velocity(mut g: Game, v: math.DVec3, of: GameObject = ME) { if !g.is_number(v) { return }; if g.body_of(of) is .Some(b) { g.world.wake(b); g.world.bodies[b].spin = v } }
+pub fn Game.mass(mut g: Game, of: GameObject = ME) -> f64 { g.get_number("Rigidbody", "mass", of) }
+
+priv fn Game.hit_of(g: Game, h: physics.Hit) -> RaycastHit { RaycastHit { object: GameObject { id: g.world.shapes[h.shape].id >> 8 }, point: h.at, normal: h.normal, distance: h.far } }
+/// The first collider that a ray meets. `mask` holds the layers that count; see `layer_mask`.
+pub fn Game.raycast(g: Game, from: math.DVec3, way: math.DVec3, distance: f64 = 1000000.0, mask: u32 = ALL) -> Option<RaycastHit> {
+    let d = way.normalize_or_zero()
+    if d == math.DVec3.ZERO { return .None }
+    if g.world.ray(from, d, distance, physics.Sees { layers: mask }) is .Some(h) { .Some(g.hit_of(h)) } else { .None }
+}
+/// Everything that it meets, the nearest first.
+pub fn Game.raycast_all(g: Game, from: math.DVec3, way: math.DVec3, distance: f64 = 1000000.0, mask: u32 = ALL) -> Vec<RaycastHit> {
+    let d = way.normalize_or_zero()
+    if d == math.DVec3.ZERO { [] } else { [g.hit_of(h) for h in g.world.ray_all(from, d, distance, physics.Sees { layers: mask })] }
+}
+/// The first collider that a rolling ball would meet.
+pub fn Game.sphere_cast(g: Game, from: math.DVec3, radius: f64, way: math.DVec3, distance: f64 = 1000000.0, mask: u32 = ALL) -> Option<RaycastHit> {
+    let d = way.normalize_or_zero()
+    if d == math.DVec3.ZERO { return .None }
+    if g.world.roll(from, radius, d, distance, physics.Sees { layers: mask }) is .Some(h) { .Some(g.hit_of(h)) } else { .None }
+}
+/// Whether something is between two points.
+pub fn Game.linecast(g: Game, a: math.DVec3, b: math.DVec3, mask: u32 = ALL) -> bool { g.raycast(a, b.sub(a), a.distance(b), mask).is_some() }
+/// The objects with a collider that reaches into a ball.
+pub fn Game.overlap_sphere(g: Game, center: math.DVec3, radius: f64, mask: u32 = ALL) -> Vec<GameObject> {
+    let out: Vec<GameObject> = []
+    for s in g.world.around(center, radius, physics.Sees { layers: mask }) { let o = GameObject { id: g.world.shapes[s].id >> 8 }; if !out.contains(o) { out.push(o) } }
+    out
+}
+pub fn Game.check_sphere(g: Game, center: math.DVec3, radius: f64, mask: u32 = ALL) -> bool { !g.world.around(center, radius, physics.Sees { layers: mask }).is_empty() }
+
+/// The collision that `on_collision_enter` and its sisters tell about.
+pub fn Game.collision(g: Game) -> Collision { Collision { object: GameObject { id: g.met.two }, point: g.met.at, normal: g.met.normal, speed: g.met.speed } }
+
+// Somebody with a Character Controller
+
+/// Moves along `way`, in meters: along walls, over steps and up slopes that are not too steep.
+pub fn Game.move_character(mut g: Game, way: math.DVec3, of: GameObject = ME) -> Touches {
+    let .Some((id, i)) = g.component("CharacterController", of) else { return Touches {} }
+    if !g.is_number(way) { return Touches {} }
+    let o = g.scene.copy_of(id)
+    let m = g.scene.matrix(id)
+    let k = g.kinds
+    let p = o.parts[i]
+    let (x, y, z) = (m.x_axis.truncate().length(), m.y_axis.truncate().length(), m.z_axis.truncate().length())
+    let radius = k.number(p, "radius") * std.f64.max(x, z)
+    if radius <= 0.0 || !p.on { return Touches {} }
+    let at = m.transform_point3(k.vector(p, "center").vec3())
+    let layer = o.layer & 31
+    let own = if g.bodies.get_cloned(g.owner(id)) is .Some(h) { Option<u64>.Some(h.body) } else { Option<u64>.None }
+    let who = physics.Walker {
+        at, radius, half: std.f64.max(k.number(p, "height") * 0.5 * y - radius, 0.0), skin: std.f64.clamp(k.number(p, "skin_width"), 0.001, 0.02)
+        steep: std.f64.cos(std.f64.clamp(k.number(p, "slope_limit"), 0.0, 89.0) * DEGREE), step: k.number(p, "step_offset") * y
+    }
+    let got = g.world.walk(who, way, physics.Sees { layers: g.world.meets[layer], triggers: false, but: own })
+    let here = g.scene.position(id)
+    g.set_position(here.add(got.at.sub(at)), GameObject { id })
+    let touches = Touches { below: got.ground, sides: got.side, above: got.head }
+    let old = g.stands.get_cloned(id) ?? Stand {}
+    g.stands.insert(id, Stand { touches, speed: if g.step > 0.0 { got.at.sub(at).scale(1.0 / g.step) } else { old.speed }, fall: old.fall })
+    touches
+}
+/// Walks with a speed in meters per second, and falls by itself.
+pub fn Game.simple_move(mut g: Game, speed: math.DVec3, of: GameObject = ME) -> bool {
+    let id = g.who(of)
+    let s = g.stands.get_cloned(id) ?? Stand {}
+    let fall = if s.touches.below { -1.0 } else { s.fall + g.rules.pull.y * g.step }
+    let got = g.move_character(math.DVec3 { x: speed.x * g.step, y: fall * g.step, z: speed.z * g.step }, of)
+    if g.stands.get_cloned(id) is .Some(now) { g.stands.insert(id, Stand { fall, ..now }) }
+    got.below
+}
+/// Whether somebody with a Character Controller stood on something after the last move.
+pub fn Game.is_grounded(g: Game, of: GameObject = ME) -> bool { let id = if of == ME { g.me.id } else { of.id }; if g.stands.get_cloned(id) is .Some(s) { s.touches.below } else { false } }
+pub fn Game.character_velocity(g: Game, of: GameObject = ME) -> math.DVec3 { let id = if of == ME { g.me.id } else { of.id }; if g.stands.get_cloned(id) is .Some(s) { s.speed } else { math.DVec3.ZERO } }
+
+// The camera
+
+/// The first camera that is on and has the tag MainCamera.
+pub fn Game.main_camera(g: Game) -> GameObject {
+    for s in show.cameras(g.scene, g.kinds) { if g.has_tag(s.id, "MainCamera") { return GameObject { id: s.id } } }
+    NONE
+}
+priv fn Game.main_eye(g: Game) -> Option<render.Eye> {
+    for s in show.cameras(g.scene, g.kinds) { if g.has_tag(s.id, "MainCamera") { return .Some(s.eye) } }
+    .None
+}
+/// The ray from the main camera through a point of the picture, such as `mouse_position()`.
+pub fn Game.screen_point_to_ray(g: Game, point: math.DVec3) -> Option<Ray> {
+    let .Some(eye) = g.main_eye() else { return .None }
+    let (from, way) = eye.ray((point.x / g.wide).to_f32(), (1.0 - point.y / g.high).to_f32(), (g.wide / g.high).to_f32())
+    .Some(Ray { origin: math.DVec3.from_f32(from), direction: math.DVec3.from_f32(way) })
+}
+/// Where a point of the world is in the picture, in points from the bottom left; z is how far it is in
+/// front of the camera, and below 0 behind it.
+pub fn Game.world_to_screen_point(g: Game, p: math.DVec3) -> math.DVec3 {
+    let .Some(eye) = g.main_eye() else { return math.DVec3.ZERO }
+    let far = p.to_f32().sub(eye.position).dot(eye.ahead()).to_f64()
+    if eye.place(p.to_f32(), (g.wide / g.high).to_f32()) is .Some(at) { math.DVec3 { x: at.0.to_f64() * g.wide, y: (1.0 - at.1.to_f64()) * g.high, z: far } } else { math.DVec3 { x: 0.0, y: 0.0, z: far } }
+}
+
+// Later, and other scripts
+
+/// Calls a function of this script by its name after some seconds.
+pub fn Game.invoke(mut g: Game, function: str, seconds: f64) { g.set_timer(function, seconds, 0.0) }
+/// Calls it again and again: first after `seconds`, and then every `every` seconds.
+pub fn Game.invoke_repeating(mut g: Game, function: str, seconds: f64, every: f64) { g.set_timer(function, seconds, std.f64.max(every, 0.001)) }
+priv fn Game.set_timer(mut g: Game, function: str, seconds: f64, every: f64) {
+    if g.running >= g.runs.len() { return }
+    let type = g.runs[g.running].type
+    if !g.types[type].names.contains(function) { g.complain("${g.types[type].name} has no function \"$function\" that could be called later. It must be a pub fn ${g.types[type].name}.$function in the same file."); return }
+    g.timers.push(Timer { object: g.runs[g.running].object, type, name: function.clone(), at: g.time + std.f64.max(seconds, 0.0), every })
+}
+/// Forgets what `invoke` started: one function, or all of this script with an empty name.
+pub fn Game.cancel_invoke(mut g: Game, function: str = "") { if g.running >= g.runs.len() { return }; let (object, type) = (g.runs[g.running].object, g.runs[g.running].type); g.timers.retain({ t => t.object != object || t.type != type || !function.is_empty() && t.name != function }) }
+
+/// Calls a function with this name in every script on an object that has it, right after the running
+/// function ends. `value` goes to its last parameter.
+pub fn Game.send_message(mut g: Game, function: str, move value: scene.Value, of: GameObject = ME) {
+    let id = g.who(of)
+    let heard = false
+    for run in g.on_object.get_cloned(id) ?? [] { if g.types[g.runs[run].type].names.contains(function) { heard = true; g.letters.push(Letter { run, name: function.clone(), value: .Some(value.clone()) }) } }
+    if id != 0 && !heard { g.complain("Nobody on \"${g.scene.name(id)}\" has a function \"$function\" for this message.") }
+}
+/// The same for the object and everything inside it.
+pub fn Game.broadcast_message(mut g: Game, function: str, move value: scene.Value, of: GameObject = ME) {
+    let id = g.who(of)
+    if id == 0 { return }
+    for k in g.scene.family(id) { for run in g.on_object.get_cloned(k) ?? [] { if g.types[g.runs[run].type].names.contains(function) { g.letters.push(Letter { run, name: function.clone(), value: .Some(value.clone()) }) } } }
+}
+
+// Scenes, chance and what stays
+
+/// Opens another scene of the project at the end of this frame, by its name or path.
+pub fn Game.load_scene(mut g: Game, name: str) { g.wanted_scene = name.clone() }
+/// Ends the game. In the editor it stops playing.
+pub fn Game.quit_game(mut g: Game) { g.ends = true }
+
+/// A number from 0 up to, but not, 1.
+pub fn Game.random(mut g: Game) -> f64 { g.roll_dice().to_f64() / 18_446_744_073_709_551_616.0 }
+pub fn Game.random_range(mut g: Game, low: f64, high: f64) -> f64 { low + (high - low) * g.random() }
+/// A whole number from `low` up to, but not, `high`.
+pub fn Game.random_int(mut g: Game, low: i64, high: i64) -> i64 { if high <= low { low } else { low + (g.roll_dice() % (high - low).to_u64()).to_i64() } }
+/// A point inside a ball with the radius 1.
+pub fn Game.random_inside_sphere(mut g: Game) -> math.DVec3 { for _ in 0..64 { let p = vec3(g.random_range(-1.0, 1.0), g.random_range(-1.0, 1.0), g.random_range(-1.0, 1.0)); if p.length_sq() <= 1.0 { return p } }; math.DVec3.ZERO }
+/// The same seed gives the same numbers again.
+pub fn Game.random_seed(mut g: Game, seed: u64) { g.dice = std.u64.wrapping_mul(seed ^ 0x9e37_79b9_7f4a_7c15, 0xbf58_476d_1ce4_e5b9) | 1 }
+priv fn Game.roll_dice(mut g: Game) -> u64 {
+    let x = g.dice
+    x = x ^ x >> 12
+    x = x ^ x << 25
+    x = x ^ x >> 27
+    g.dice = x
+    std.u64.wrapping_mul(x, 0x2545_f491_4f6c_dd1d)
+}
+
+/// Keeps a number until the game is played again, such as a high score.
+pub fn Game.set_pref_number(mut g: Game, key: str, value: f64) { g.set_pref_text(key, scene.number_text(value)) }
+pub fn Game.pref_number(g: Game, key: str, start: f64 = 0.0) -> f64 { std.num.parse_f64(g.prefs.get_cloned_str(key) ?? "") ?? start }
+pub fn Game.set_pref_text(mut g: Game, key: str, value: str) { g.prefs.insert(key.clone(), value.clone()); g.prefs_changed = true }
+pub fn Game.pref_text(g: Game, key: str, start: str = "") -> str { g.prefs.get_cloned_str(key) ?? start.clone() }
+pub fn Game.delete_pref(mut g: Game, key: str) { let _ = g.prefs.shift_remove(key); g.prefs_changed = true }

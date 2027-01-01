@@ -1,14 +1,6 @@
-# A window as narrow as a tablet's: one column holds all docks, and the menus stand behind one button.
-click "Create"
-type My First Game
-key Enter
-wait 0.2
-click "icon.svg"
-wait 0.2
-click "Tabs further right"
-wait 0.2
-click "Inspector"
-wait 0.2
-click "Menu"
-click "Editor"
-wait 0.4
+# A window as narrow as a tablet's.
+click "New project"
+click "Create project"
+wait 0.3
+click "Main Camera"
+wait 1.6

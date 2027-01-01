@@ -2,7 +2,7 @@
 namespace editor
 
 /// What the chosen folder is for.
-@derive(Copy, Eq, Show) enum Wanted { Nothing, NewProject, Import, Scan, Setting }
+@derive(Copy, Eq, Show) enum Wanted { Nothing, NewProject, Import, Scan, Setting, Asset }
 
 struct Chooser {
     wanted: Wanted = .Nothing
@@ -11,6 +11,8 @@ struct Chooser {
     chosen: str = ""
     /// The folders inside, and whether each holds a project.
     folders: Vec<(str, bool)> = []
+    /// The files inside, when a file is wanted.
+    files: Vec<str> = []
     places: Vec<(str, str)> = []
     problem: str = ""
 }
@@ -31,15 +33,17 @@ priv fn Chooser.go(mut c: Chooser, path: str) needs { Desk } {
     c.chosen = ""
     c.problem = ""
     c.folders = []
+    c.files = []
     let inside = Desk.list(path) catch { e => { c.problem = e.why.clone(); return } }
     for e in inside { if e.folder && !e.name.starts_with(".") && !e.name.starts_with("$") { c.folders.push((e.name.clone(), Desk.exists(join(join(path, e.name), PROJECT_FILE)))) } }
     c.folders.sort_by_key({ f => sort_key(f.0) })
+    if c.wanted == .Asset { for e in inside { if !e.folder && !e.name.starts_with(".") { c.files.push(e.name.clone()) } }; c.files.sort_by_key({ f => sort_key(f) }) }
 }
 
 /// Shows the window while it is open. Returns the folder once it was chosen.
 fn Chooser.show(mut c: Chooser, mut ui: gui.Ui) -> Option<str> needs { Desk } {
     let t = ui.theme
-    let title = match c.wanted { .Nothing => return .None, .NewProject => "Choose Where the Project Goes", .Import => "Choose a Project's Folder", .Scan => "Choose a Folder to Search", .Setting => "Choose a Folder" }
+    let title = match c.wanted { .Nothing => return .None, .NewProject => "Choose Where the Project Goes", .Import => "Choose a Project's Folder", .Scan => "Choose a Folder to Search", .Setting => "Choose a Folder", .Asset => "Import New Asset" }
     let gone = ui.dialog("chooser", title, 760.0, .Px(540.0))
     let next: Option<str> = .None
     let done: Option<str> = .None
@@ -51,7 +55,7 @@ fn Chooser.show(mut c: Chooser, mut ui: gui.Ui) -> Option<str> needs { Desk } {
     ui.close()
 
     ui.group(w: gui.GROW, h: gui.GROW, gap: 8.0)
-    ui.group(w: .Px(170.0 * ui.text_size / 14.0), h: gui.GROW)
+    ui.group(w: .Px(170.0 * ui.text_size / 12.0), h: gui.GROW)
     let places = ui.area("places", gui.Style { fill: t.inner, pad: gui.edges(4.0), radius: gui.corners(t.radius) })
     for p in c.places {
         let id = ui.key(p.1)
@@ -61,11 +65,19 @@ fn Chooser.show(mut c: Chooser, mut ui: gui.Ui) -> Option<str> needs { Desk } {
     ui.end_area(places)
     ui.close()
     let row = ui.row_height()
-    let (list, first, last) = ui.rows("folders", gui.Style { fill: t.inner, pad: gui.edges(4.0), radius: gui.corners(t.radius) }, c.folders.len(), row)
+    let (list, first, last) = ui.rows("folders", gui.Style { fill: t.inner, pad: gui.edges(4.0), radius: gui.corners(t.radius) }, c.folders.len() + c.files.len(), row)
     for i in first..last {
+        if i >= c.folders.len() {
+            let name = c.files[i - c.folders.len()].clone()
+            let e = ui.row(ui.key("file $name"), name, icon: asset_icon(asset_kind(name)), plain: true, chosen: name == c.chosen)
+            if e.picked { c.chosen = name.clone() }
+            if e.double { done = .Some(join(c.path, name)) }
+            ui.close()
+            continue
+        }
         let name = c.folders[i].0.clone()
         let project = c.folders[i].1
-        let e = ui.row(ui.key(name), name, icon: if project { "logo" } else { "folder" }, color: if project { gui.WHITE } else { t.accent }, chosen: name == c.chosen)
+        let e = ui.row(ui.key(name), name, icon: if project { "logo" } else { "folder" }, color: if project { gui.WHITE } else { folder_color(t) }, plain: true, chosen: name == c.chosen)
         if e.picked { c.chosen = name.clone() }
         if e.double { next = .Some(join(c.path, name)) }
         ui.close()
@@ -76,11 +88,12 @@ fn Chooser.show(mut c: Chooser, mut ui: gui.Ui) -> Option<str> needs { Desk } {
     ui.group(w: gui.GROW, gap: 8.0, y: .Middle)
     let to = if c.chosen.is_empty() { c.path.clone() } else { join(c.path, c.chosen) }
     let is_project = c.chosen.is_empty() && Desk.exists(join(c.path, PROJECT_FILE)) || c.folders.any({ f => f.0 == c.chosen && f.1 })
-    let ready = c.problem.is_empty() && (c.wanted != .Import || is_project)
+    let file = c.files.contains(c.chosen)
+    let ready = c.problem.is_empty() && (c.wanted != .Import || is_project) && (c.wanted != .Asset || file)
     let note = if !c.problem.is_empty() { c.problem.clone() } else if c.wanted == .Import && !is_project { "Choose a folder that holds a project: it has the file $PROJECT_FILE." } else { to.clone() }
     ui.text(note, w: gui.GROW, color: .Some(if c.problem.is_empty() { t.text_dim } else { t.bad }))
     if ui.button("Cancel") { gone = true }
-    if ui.button(if c.chosen.is_empty() { "Choose Current Folder" } else { "Choose This Folder" }, main: true, off: !ready) { done = .Some(to) }
+    if ui.button(if c.wanted == .Asset { "Import" } else if c.chosen.is_empty() { "Choose Current Folder" } else { "Choose This Folder" }, face: .Main, off: !ready) { done = .Some(to) }
     ui.close()
     ui.end_dialog()
     if next is .Some(p) { c.go(p); ui.again = true }

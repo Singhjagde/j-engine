@@ -3,14 +3,13 @@ namespace editor
 
 /// A folder with this file in it is a project.
 pub const PROJECT_FILE: str = "jengine.json"
-pub const VERSION: str = "0.2.0"
+pub const VERSION: str = "0.3.0"
 
-/// One line in the project manager.
+/// One line in the list of projects.
 pub struct ProjectEntry {
     path: str
     name: str = ""
     about: str = ""
-    icon: str = ""
     engine: str = ""
     /// When it was last opened, in seconds since 1970.
     opened: i64 = 0
@@ -43,19 +42,18 @@ pub fn save_projects(home: str, list: Vec<ProjectEntry>) needs { Desk } fails { 
 pub fn look_at_project(path: str) -> ProjectEntry needs { Desk } {
     let e = ProjectEntry { path: path.clone(), name: base_name(path) }
     let text = read_text(join(path, PROJECT_FILE)) catch { _ => { e.missing = true; return e } }
-    let s = project_settings()
-    let _ = try s.load(text)
-    e.name = project_name(s, path)
-    e.about = s.text("application/config/description")
-    e.icon = join(path, s.text("application/config/icon"))
+    let b = Book.read(PROJECT_SETTINGS)
+    let _ = try load_project(mut b, text)
+    e.name = project_name(b, path)
+    e.about = b.text("Player", "description")
     e.engine = engine_of(text)
     e
 }
 
 /// What people call the project: its name, or that of its folder while it has none.
-pub fn project_name(s: Settings, path: str) -> str {
-    let name = s.text("application/config/name").trim().clone()
-    if name.is_empty() || name == "New game" { base_name(path) } else { name }
+pub fn project_name(b: Book, path: str) -> str {
+    let name = b.text("Player", "product_name").trim().clone()
+    if name.is_empty() { base_name(path) } else { name }
 }
 
 /// The engine version that a project file names.
@@ -65,15 +63,32 @@ priv fn engine_of(text: str) -> str {
     (c.opt_str("engine") ?? .None) ?? ""
 }
 
-@derive(Copy, Eq, Show) pub enum Template { Empty, Game3D, Game2D }
+/// Reads a project file. Version 0.2.0 had other names for a few settings, whose values are taken over.
+pub fn load_project(mut b: Book, text: str) -> Vec<str> fails { Trouble } {
+    let problems = b.load(text)?
+    let old = std.mem.take(mut b.rest)
+    for (key, raw) in move old {
+        match key {
+            "application/config/name" => b.set("Player", "product_name", .Text(std.json.decode<str>(raw) ?? ""))
+            "application/config/description" => b.set("Player", "description", .Text(std.json.decode<str>(raw) ?? ""))
+            "application/config/version" => b.set("Player", "version", .Text(std.json.decode<str>(raw) ?? ""))
+            "physics/3d/gravity" => b.set("Physics", "gravity", .Vector(scene.Four { y: -(std.json.decode<f64>(raw) ?? 9.81) }))
+            "physics/common/ticks_per_second" => b.set("Time", "fixed_timestep", .Number(scene.tidy(1.0 / std.f64.max(std.json.decode<f64>(raw) ?? 50.0, 1.0))))
+            _ => b.rest.push((key, raw))
+        }
+    }
+    problems
+}
+
+@derive(Copy, Eq, Show) pub enum Template { Scene3D, Scene2D, Blocks }
 
 pub struct TemplateCard { template: Template, name: str, icon: str, about: str }
 
 pub fn templates() -> Vec<TemplateCard> {
     [
-        TemplateCard { template: .Empty, name: "Empty", icon: "file", about: "Only the project file and an icon." }
-        TemplateCard { template: .Game3D, name: "3D game", icon: "node-3d", about: "Folders for scenes, scripts, models, textures and sounds. Opens in the 3D view." }
-        TemplateCard { template: .Game2D, name: "2D game", icon: "node-2d", about: "Folders for scenes, scripts, sprites and sounds. Opens in the 2D view." }
+        TemplateCard { template: .Scene3D, name: "3D", icon: "object", about: "A scene with a camera and the sun. The right start for most games." }
+        TemplateCard { template: .Scene2D, name: "2D", icon: "c-sprite", about: "A camera that sees everything flat, for games made from pictures." }
+        TemplateCard { template: .Blocks, name: "3D Physics Sample", icon: "c-rigidbody", about: "A heavy ball rolls into a tower of blocks. Press Play and watch." }
     ]
 }
 
@@ -82,44 +97,112 @@ pub fn new_project_problem(name: str, path: str) -> str needs { Desk } {
     if name.trim().is_empty() { return "Give the project a name." }
     let p = clean_path(path)
     if !(p.starts_with("/") || p.len() > 2 && p.byte(1) == ':') { return "Choose a folder for the project." }
-    if Desk.exists(join(p, PROJECT_FILE)) { return "There is a project in this folder already. Use Import to open it." }
+    if Desk.exists(join(p, PROJECT_FILE)) { return "There is a project in this folder already. Use Add to open it." }
     let inside = Desk.list(p) ?? []
     for e in inside { if !e.name.starts_with(".") { return "This folder is not empty. Choose a new or an empty one." } }
     ""
 }
 
 /// Makes a new project and returns its entry for the list.
-pub fn create_project(name: str, path: str, template: Template) -> ProjectEntry needs { Desk } fails { Trouble } {
+pub fn create_project(k: scene.Kinds, name: str, path: str, template: Template) -> ProjectEntry needs { Desk } fails { Trouble } {
     let problem = new_project_problem(name, path)
     if !problem.is_empty() { fail Trouble { why: problem } }
     let p = clean_path(path)
     Desk.make_folder(p)?
-    let folders: Vec<str> = match template {
-        .Empty => []
-        .Game3D => ["scenes", "scripts", "models", "textures", "sounds"]
-        .Game2D => ["scenes", "scripts", "sprites", "sounds"]
-    }
-    for f in folders { Desk.make_folder(join(p, f))? }
-    write_text(join(p, "icon.svg"), ICON)?
+    Desk.make_folder(join(p, "$ASSETS/Scenes"))?
     write_text(join(p, ".gitignore"), "# Made by the editor on each computer\n.jengine/\n")?
-    write_text(join(p, "AGENTS.md"), "# ${name.trim()}\n\nA game made with J Engine $VERSION.\n\n- `jengine.json` holds the project's settings. Settings that are not in it have their start values.\n- `icon.svg` is the game's icon.\n- `.jengine/` is the editor's own folder: which docks and views are open here. Leave it out of version control.\n")?
-    let s = project_settings()
-    s.set("application/config/name", .Text(name.trim().clone()))
-    save_project(p, s)?
-    let view = if template == .Game2D { View.D2 } else { View.D3 }
-    save_state(p, ProjectState { view })?
+    write_text(join(p, "AGENTS.md"), about_project(name.trim()))?
+    let b = Book.read(PROJECT_SETTINGS)
+    b.set("Player", "product_name", .Text(name.trim().clone()))
+    save_project(p, b)?
+    let file = "$ASSETS/Scenes/SampleScene$SCENE_END"
+    if template == .Blocks { for (name, color, metal, smooth) in [("Ground", "#7d8a70", 0.0f64, 0.15f64), ("Block", "#d9822b", 0.0, 0.35), ("Ball", "#3a6fd8", 0.6, 0.75)] {
+        let m = k.make("Material")
+        k.set(mut m, "base_color", .Color(scene.color_from(color) ?? scene.Four {}))
+        k.set(mut m, "metallic", .Number(metal))
+        k.set(mut m, "smoothness", .Number(smooth))
+        Desk.make_folder(join(p, "$ASSETS/Materials"))?
+        write_text(join(p, "$ASSETS/Materials/$name.mat"), write_asset(k, m))?
+    } }
+    write_text(join(p, file), first_scene(k, template).save(k, VERSION))?
+    save_state(p, ProjectState { scene: file.clone(), recent: [file] })?
     look_at_project(p)
 }
 
-pub fn save_project(path: str, s: Settings) needs { Desk } fails { Trouble } {
-    write_text(join(path, PROJECT_FILE), s.save([("engine", std.json.encode(VERSION))]))?
+/// The scene that a new project starts with.
+pub fn first_scene(k: scene.Kinds, template: Template) -> scene.Scene {
+    let s = scene.Scene.start(k)
+    let camera = s.find("Main Camera")
+    match template {
+        .Scene3D => {}
+        .Scene2D => {
+            let sun = s.find("Directional Light")
+            s.remove(sun)
+            s.change(camera) { mut o => o.place.position = math.DVec3 { x: 0.0, y: 0.0, z: -10.0 }; o.place.set_euler(math.DVec3 { x: 0.0, y: 0.0, z: 0.0 }) }
+            let at = s.copy_of(camera).part(k.find("Camera") ?? 0) ?? 0
+            s.change(camera) { mut o => k.set(mut o.parts[at], "projection", .Pick(1)); k.set(mut o.parts[at], "background_type", .Pick(1)) }
+        }
+        .Blocks => {
+            s.change(camera) { mut o => o.place.position = math.DVec3 { x: 0.5, y: 4.5, z: -12.0 }; o.place.set_euler(math.DVec3 { x: 12.0, y: -10.0, z: 0.0 }) }
+            let one = math.DVec3 { x: 1.0, y: 1.0, z: 1.0 }
+            let _ = s.add(sample(k, "Ground", .Plane, math.DVec3 { x: 0.0, y: 0.0, z: 0.0 }, math.DVec3 { x: 3.0, y: 1.0, z: 3.0 }, "Ground"))
+            let tower = s.add(scene.Object { name: "Tower" })
+            let n: u64 = 0
+            for (row, count) in [(0u64, 4u64), (1, 3), (2, 2), (3, 1)] { for i in 0..count {
+                let x = (i.to_f64() - (count - 1).to_f64() * 0.5) * 1.05
+                let o = sample(k, "Block ($n)", .Cube, math.DVec3 { x: scene.tidy(x), y: 0.5 + row.to_f64(), z: 0.0 }, one, "Block")
+                o.parts.push(k.make("Rigidbody"))
+                let _ = s.add(o, tower)
+                n += 1
+            } }
+            let ramp = sample(k, "Ramp", .Cube, math.DVec3 { x: -7.0, y: 1.9, z: 0.0 }, math.DVec3 { x: 8.0, y: 0.3, z: 2.5 }, "Ground")
+            ramp.place.set_euler(math.DVec3 { x: 0.0, y: 0.0, z: -27.0 })
+            let _ = s.add(ramp)
+            let ball = sample(k, "Ball", .Sphere, math.DVec3 { x: -9.9, y: 4.8, z: 0.0 }, math.DVec3 { x: 1.4, y: 1.4, z: 1.4 }, "Ball")
+            let body = k.make("Rigidbody")
+            k.set(mut body, "mass", .Number(40.0))
+            ball.parts.push(body)
+            let _ = s.add(ball)
+        }
+    }
+    s.forget()
+    s
 }
 
-/// Which part of the editor the middle shows.
-@derive(Copy, Eq, Show, std.Json) pub enum View { D2, D3, Script, Game, Assets }
+/// An object of a sample scene, with a material of the project.
+priv fn sample(k: scene.Kinds, name: str, kind: New, at: math.DVec3, size: math.DVec3, material: str) -> scene.Object {
+    let o = new_object(k, kind)
+    o.name = name.clone()
+    o.place.position = at
+    o.place.scale = size
+    let i = o.part(k.find("MeshRenderer") ?? 0) ?? 0
+    k.set(mut o.parts[i], "materials", .List([.Asset("$ASSETS/Materials/$material.mat")]))
+    o
+}
+
+priv fn about_project(name: str) -> str {
+    "# $name\n\nA game made with J Engine $VERSION.\n\n- `Assets/` holds everything that belongs to the game.\n- `.scene` files hold scenes as JSON: a list of objects with their place and their components. Only what differs from the start is written.\n- `.mat` files hold materials the same way.\n- `jengine.json` holds the project's settings, grouped as in Edit, Project Settings.\n- `.jengine/` is the editor's own folder on this computer. Leave it out of version control.\n"
+}
+
+pub fn save_project(path: str, b: Book) needs { Desk } fails { Trouble } {
+    write_text(join(path, PROJECT_FILE), b.save([("engine", std.json.encode(VERSION))]))?
+}
+
+/// Where a Scene view looked.
+@derive(Copy, std.Json) pub struct SavedLook { x: f64 = 0.0, y: f64 = 0.0, z: f64 = 0.0, yaw: f64 = 32.0, pitch: f64 = 25.0, size: f64 = 5.0, flat: bool = false, two_d: bool = false }
 
 /// What the editor remembers about a project on this computer.
-@derive(std.Json) pub struct ProjectState { view: View = .D3, open_folders: Vec<str> = [], stars: Vec<str> = [] }
+@derive(std.Json) pub struct ProjectState {
+    scene: str = ""
+    recent: Vec<str> = []
+    folder: str = "Assets"
+    open: Vec<str> = ["Assets"]
+    icons: f64 = 0.5
+    /// The Project window has a tree and the files beside it.
+    two: bool = true
+    tools: Tools = Tools {}
+    looks: Vec<SavedLook> = []
+}
 
 pub fn save_state(path: str, s: ProjectState) needs { Desk } fails { Trouble } {
     // A project that somebody deleted meanwhile must not come back as an empty folder.
@@ -133,13 +216,13 @@ pub fn load_state(path: str) -> ProjectState needs { Desk } {
 
 /// A search for projects in a folder and in the folders inside it, a few levels deep. It goes on a
 /// little in every frame, so that the window stays alive.
-@derive(std.Default) pub struct Search { folder: str = "", look: Vec<(str, u64)> = [], at: u64 = 0, found: Vec<str> = [] }
+@derive(std.Default) pub struct Scan { folder: str = "", look: Vec<(str, u64)> = [], at: u64 = 0, found: Vec<str> = [] }
 
-pub fn Search.start(folder: str) -> Search { let f = clean_path(folder); Search { look: [(f.clone(), 0)], folder: f } }
-pub fn Search.is_done(s: Search) -> bool { s.at >= s.look.len() }
+pub fn Scan.start(folder: str) -> Scan { let f = clean_path(folder); Scan { look: [(f.clone(), 0)], folder: f } }
+pub fn Scan.is_done(s: Scan) -> bool { s.at >= s.look.len() }
 
 /// Looks into some more folders.
-pub fn Search.go_on(mut s: Search, folders: u64) needs { Desk } {
+pub fn Scan.go_on(mut s: Scan, folders: u64) needs { Desk } {
     for _ in 0..folders {
         if s.is_done() { return }
         let (path, depth) = s.look[s.at].clone()
@@ -151,7 +234,3 @@ pub fn Search.go_on(mut s: Search, folders: u64) needs { Desk } {
         for e in inside { if e.folder && !e.name.starts_with(".") && e.name != "node_modules" { s.look.push((join(path, e.name), depth + 1)) } }
     }
 }
-
-/// The icon that new games start with.
-priv const ICON: str = r##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 128 128"><rect x="4" y="4" width="120" height="120" rx="22" fill="#2f5f9e"/><path d="M4 84l34-26 26 20 30-34 30 24v34a22 22 0 0 1-22 22H26A22 22 0 0 1 4 102z" fill="#3f86d6"/><circle cx="42" cy="38" r="13" fill="#ffd166"/></svg>
-"##

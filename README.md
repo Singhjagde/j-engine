@@ -2,25 +2,21 @@
 
 A free game engine with an editor modeled on the layout and way of working of [Unity](https://unity.com), written in the [Blood](https://github.com/anomalyco/blood) language. The editor runs as a program on a computer and as a page in a browser. Everything can also be done from a terminal, so that Claude Code and other AI coding tools can work with it.
 
-![The new editor with a physics scene open](docs/editor-scene.png)
-
-*This is the new editor, which is still being built in the [`unity-way` branch](https://github.com/Singhjagde/j-engine/tree/unity-way). This main branch still holds version 0.2.0, whose window looks different and cannot build scenes yet.*
-
-**Version 0.2.0 is an early version.** The engine is built in nine stages, and the first is done.
+![The editor with the physics sample open: a ramp, a heavy ball and a tower of blocks](docs/plan/editor-0.3.0.png)
 
 | Stage | What you can do after it | |
 | --- | --- | --- |
 | 1. The editor window | Open it, look around and make a project | done |
-| 2. Building a scene | Put a scene together with the mouse, and play it | next |
-| 3. Code in Blood | Write a script and see the change at once | |
-| 4. 3D | Models, materials, lights, shadows, physics | |
+| 2. Building a scene | Put a scene together with the mouse, and play it | done |
+| 3. Scripts in Blood | Write a script and see the change at once | next |
+| 4. 3D worlds | Models, sky, effects and better light. Materials, lights, shadows and physics work already | begun |
 | 5. 2D | Sprites, tile maps, 2D physics and lights | |
 | 6. Animation, sound and game menus | | |
 | 7. Easy mode | Make a game from ready-made parts, without code | |
-| 8. Export and share | Web, Windows, Linux, Mac, Android, iPhone | |
+| 8. Build and share | Web, Windows, Linux, Mac, Android, iPhone | |
 | 9. Prove it | Whole games, a manual, version 1.0 | |
 
-The full list is in [docs/plan](docs/plan/index.html). You cannot build a scene in the editor yet: buttons that belong to a later stage are gray and say so. Until then, the command-line tool `bengine` [makes web games from text files](#make-a-web-game-today).
+The full list is in [docs/plan](docs/plan/index.html). What belongs to a later stage is gray in the editor and says so. Scripts do not run in the editor yet, and it cannot export games yet. Until then, the command-line tool `bengine` [makes web games from text files](#make-a-web-game-today).
 
 J Engine has its own code, name and icons. It is not made by or connected with Unity Technologies, and it does not open Unity projects.
 
@@ -52,13 +48,18 @@ In the browser, projects stay inside the browser on your computer. They cannot b
 
 ## What the editor does now
 
-- **Projects:** make, open, import, rename, copy, search, sort and remove them. New ones start empty, for 3D or for 2D.
-- **3D view:** fly with the right mouse button and WASD, turn with the middle one, zoom with the wheel, jump to a side with the keys of the number pad or the axes in the corner.
-- **2D view:** rulers, grid, and the frame that the game's window will show.
-- **Files:** a tree with search, sorting and favorites. Make, rename, move, copy and delete; on a computer, deleted files go to the recycle bin.
-- **Inspector:** shows the chosen file, with a preview of pictures.
-- **Settings:** dark and light themes, colors, text size, every shortcut, and the project's settings.
-- **Window:** docks that you drag to another place and size, saved layouts, a command palette (Ctrl+Shift+P), full screen, and narrow windows down to the width of a phone.
+- **Projects:** make, open, rename, copy, search and mark them. New ones start with a 3D scene, a 2D scene or a physics sample.
+- **Scenes:** objects with components, kept in order in the Hierarchy. Make cubes, balls, lights, cameras and more from the GameObject menu, and put objects inside others.
+- **Scene view:** move, turn, scale and stretch with the mouse, with snapping to a grid. Fly with the right button and WASD, press F to look at what you chose, and switch to 2D.
+- **Inspector:** every value of an object and its components. Change several objects at once, copy components, and type sums such as `2*3`.
+- **Prefabs:** drag an object into the Project window to keep it as a prefab. Copies follow their prefab, and what a copy has of its own is bold and can be applied or taken back. Prefabs can hold other prefabs.
+- **Play:** the Game window shows what the cameras see, while physics moves things. When you stop, the scene is as before.
+- **Materials, lights and shadows:** sun, lamps and spotlights with soft shadows; materials with color, pictures, metal and glow.
+- **Project window:** folders and files with search. Files that get another name or place keep their links.
+- **Undo** for everything in a scene, with a list of steps.
+- **Window:** tabs that you drag to another place or let float, saved layouts, a dark and a light theme, every shortcut can change, and windows down to the width of a phone.
+
+Not there yet: scripts, 3D models from files, terrain, sound, animation, menus for games, and building games. Buttons for them are gray.
 
 ## Where it was tested
 

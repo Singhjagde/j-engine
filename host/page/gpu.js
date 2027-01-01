@@ -31,7 +31,12 @@ export async function openGpu (canvas, trouble) {
       ? 'J Engine draws with WebGPU, which this browser does not have or has turned off. Use a current version of Chrome or Edge.'
       : 'Browsers allow WebGPU only on safe pages. Open this page with https, or on this computer as localhost.')
   }
-  const adapter = await navigator.gpu.requestAdapter({ powerPreference: 'high-performance' })
+  // A browser that has just started, or whose graphics part starts again, may find no card at first.
+  let adapter = null
+  for (let tries = 0; !adapter && tries < 5; tries++) {
+    if (tries > 0) await new Promise(done => setTimeout(done, 500))
+    adapter = await navigator.gpu.requestAdapter({ powerPreference: 'high-performance' })
+  }
   if (!adapter) throw Error('This browser found no graphics card that it can use. Update the driver of the graphics card, or turn on "hardware acceleration" in the browser\'s settings.')
   const device = await adapter.requestDevice()
   device.addEventListener('uncapturederror', e => trouble(e.error.message))

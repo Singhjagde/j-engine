@@ -1,0 +1,213 @@
+/// Meshes, and the ones that come with the engine.
+///
+/// x points to the right, y up and z ahead. Seen from its front, a triangle goes around counterclockwise
+/// on the screen.
+namespace render
+
+/// A stretch of a mesh with a material of its own: its first corner and how many it has.
+@derive(Copy, Eq, Show) pub struct Span { first: u32, count: u32 }
+
+@derive(std.Default)
+pub struct Shape {
+    points: Vec<math.Vec3> = []
+    normals: Vec<math.Vec3> = []
+    uvs: Vec<math.Vec2> = []
+    /// Three numbers of points for each triangle.
+    corners: Vec<u32> = []
+    spans: Vec<Span> = []
+    /// The box around it.
+    low: math.Vec3 = math.Vec3 { x: 0.0, y: 0.0, z: 0.0 }
+    high: math.Vec3 = math.Vec3 { x: 0.0, y: 0.0, z: 0.0 }
+}
+
+priv const TURN: f32 = 6.283_185_5
+
+pub fn Shape.add_point(mut s: Shape, p: math.Vec3, n: math.Vec3, u: f32, v: f32) -> u32 {
+    s.points.push(p)
+    s.normals.push(n)
+    s.uvs.push(math.Vec2 { x: u, y: v })
+    s.points.len().to_u32() - 1
+}
+
+/// Adds a triangle and turns it so that its front is where the normals point.
+pub fn Shape.add_triangle(mut s: Shape, a: u32, b: u32, c: u32) {
+    let (p, q, r) = (s.points[a.to_u64()], s.points[b.to_u64()], s.points[c.to_u64()])
+    let out = s.normals[a.to_u64()].add(s.normals[b.to_u64()]).add(s.normals[c.to_u64()])
+    let front = r.sub(p).cross(q.sub(p))
+    // A triangle without any size shows nowhere.
+    if front.length_sq() < 0.000000000001 { return }
+    if front.dot(out) >= 0.0 { s.corners.push(a); s.corners.push(b); s.corners.push(c) } else { s.corners.push(a); s.corners.push(c); s.corners.push(b) }
+}
+pub fn Shape.add_square(mut s: Shape, a: u32, b: u32, c: u32, d: u32) { s.add_triangle(a, b, c); s.add_triangle(a, c, d) }
+
+/// Measures the box around the mesh, and makes one span of it when it has none.
+pub fn Shape.finish(mut s: Shape) {
+    if s.spans.is_empty() { s.spans.push(Span { first: 0, count: s.corners.len().to_u32() }) }
+    if s.points.is_empty() { return }
+    s.low = s.points[0]
+    s.high = s.points[0]
+    for p in s.points { s.low = s.low.min(p); s.high = s.high.max(p) }
+}
+
+/// The names of the built-in meshes, as the Inspector lists them.
+pub fn shape_names() -> Vec<str> { ["Cube", "Sphere", "Capsule", "Cylinder", "Plane", "Quad"] }
+
+/// A mesh that comes with the engine.
+pub fn named_shape(name: str) -> Option<Shape> {
+    match name {
+        "Cube" => .Some(cube())
+        "Sphere" => .Some(round(0.0))
+        "Capsule" => .Some(round(0.5))
+        "Cylinder" => .Some(cylinder(0.5, 0.5, -1.0, 1.0, 32))
+        "Plane" => .Some(plane())
+        "Quad" => .Some(quad())
+        _ => .None
+    }
+}
+
+priv fn v3(x: f32, y: f32, z: f32) -> math.Vec3 { math.Vec3 { x, y, z } }
+
+/// One meter in every direction.
+pub fn cube() -> Shape {
+    let s = Shape {}
+    for (n, across, up) in [
+        (v3(0.0, 0.0, -1.0), v3(1.0, 0.0, 0.0), v3(0.0, 1.0, 0.0)), (v3(0.0, 0.0, 1.0), v3(-1.0, 0.0, 0.0), v3(0.0, 1.0, 0.0))
+        (v3(1.0, 0.0, 0.0), v3(0.0, 0.0, 1.0), v3(0.0, 1.0, 0.0)), (v3(-1.0, 0.0, 0.0), v3(0.0, 0.0, -1.0), v3(0.0, 1.0, 0.0))
+        (v3(0.0, 1.0, 0.0), v3(1.0, 0.0, 0.0), v3(0.0, 0.0, 1.0)), (v3(0.0, -1.0, 0.0), v3(1.0, 0.0, 0.0), v3(0.0, 0.0, -1.0))
+    ] {
+        let at: Vec<u32> = []
+        for (x, y) in [(-0.5f32, -0.5f32), (0.5f32, -0.5f32), (0.5f32, 0.5f32), (-0.5f32, 0.5f32)] { at.push(s.add_point(n.scale(0.5).add(across.scale(x)).add(up.scale(y)), n, x + 0.5, 0.5 - y)) }
+        s.add_square(at[0], at[1], at[2], at[3])
+    }
+    s.finish()
+    s
+}
+
+/// A ball with a diameter of one meter, pulled apart by `longer` up and down for a capsule.
+pub fn round(longer: f32) -> Shape {
+    let s = Shape {}
+    let (around, rings) = (40u32, 24u32)
+    for j in 0..rings + 2 {
+        // The ring in the middle comes twice, above and below the straight part.
+        let low = j > rings / 2
+        let k = (if low { j - 1 } else { j }).to_f32() / rings.to_f32()
+        let (y, r) = (std.f32.cos(k * TURN * 0.5), std.f32.sin(k * TURN * 0.5))
+        for i in 0..around + 1 {
+            let u = i.to_f32() / around.to_f32()
+            let n = v3(std.f32.cos(u * TURN) * r, y, std.f32.sin(u * TURN) * r)
+            let _ = s.add_point(n.scale(0.5).add(v3(0.0, if low { -longer } else { longer }, 0.0)), n, u, (if longer == 0.0 { k } else { (0.5 - (y * 0.5 + if low { -longer } else { longer }) * 0.5) }))
+        }
+    }
+    let wide = around + 1
+    for j in 0..rings + 1 {
+        if j == rings / 2 && longer == 0.0 { continue }
+        for i in 0..around { let a = j * wide + i; s.add_square(a, a + 1, a + wide + 1, a + wide) }
+    }
+    s.finish()
+    s
+}
+
+/// A tube along y with a radius at each end and a lid on both. A radius of 0 makes a cone.
+pub fn cylinder(low_radius: f32, high_radius: f32, low: f32, high: f32, around: u32) -> Shape {
+    let s = Shape {}
+    let lean = (low_radius - high_radius) / std.f32.max(high - low, 0.0001)
+    for i in 0..around + 1 {
+        let u = i.to_f32() / around.to_f32()
+        let (x, z) = (std.f32.cos(u * TURN), std.f32.sin(u * TURN))
+        let n = v3(x, lean, z).normalize_or_zero()
+        let _ = s.add_point(v3(x * low_radius, low, z * low_radius), n, u, 1.0)
+        let _ = s.add_point(v3(x * high_radius, high, z * high_radius), n, u, 0.0)
+    }
+    for i in 0..around { let a = i * 2; s.add_square(a, a + 2, a + 3, a + 1) }
+    for (y, r, n) in [(low, low_radius, v3(0.0, -1.0, 0.0)), (high, high_radius, v3(0.0, 1.0, 0.0))] {
+        if r <= 0.0 { continue }
+        let middle = s.add_point(v3(0.0, y, 0.0), n, 0.5, 0.5)
+        for i in 0..around {
+            let (a, b) = (i.to_f32() / around.to_f32() * TURN, (i + 1).to_f32() / around.to_f32() * TURN)
+            let p = s.add_point(v3(std.f32.cos(a) * r, y, std.f32.sin(a) * r), n, 0.5 + std.f32.cos(a) * 0.5, 0.5 + std.f32.sin(a) * 0.5)
+            let q = s.add_point(v3(std.f32.cos(b) * r, y, std.f32.sin(b) * r), n, 0.5 + std.f32.cos(b) * 0.5, 0.5 + std.f32.sin(b) * 0.5)
+            s.add_triangle(middle, p, q)
+        }
+    }
+    s.finish()
+    s
+}
+
+/// Ten by ten meters, lying flat.
+pub fn plane() -> Shape {
+    let s = Shape {}
+    for j in 0..11 { for i in 0..11 { let (u, v) = (i.to_f32() / 10.0, j.to_f32() / 10.0); let _ = s.add_point(v3(5.0 - u * 10.0, 0.0, 5.0 - v * 10.0), v3(0.0, 1.0, 0.0), u, 1.0 - v) } }
+    for j in 0..10u32 { for i in 0..10u32 { let a = j * 11 + i; s.add_square(a, a + 1, a + 12, a + 11) } }
+    s.finish()
+    s
+}
+
+/// One by one meter, facing somebody who looks ahead.
+pub fn quad() -> Shape {
+    let s = Shape {}
+    let at: Vec<u32> = []
+    for (x, y) in [(-0.5f32, -0.5f32), (0.5f32, -0.5f32), (0.5f32, 0.5f32), (-0.5f32, 0.5f32)] { at.push(s.add_point(v3(x, y, 0.0), v3(0.0, 0.0, -1.0), x + 0.5, 0.5 - y)) }
+    s.add_square(at[0], at[1], at[2], at[3])
+    s.finish()
+    s
+}
+
+/// A ring around y with a radius of one meter, as thick as `tube` says.
+pub fn ring(tube: f32, around: u32) -> Shape {
+    let s = Shape {}
+    let sides: u32 = 10
+    for i in 0..around + 1 {
+        let a = i.to_f32() / around.to_f32() * TURN
+        for j in 0..sides + 1 {
+            let b = j.to_f32() / sides.to_f32() * TURN
+            let out = v3(std.f32.cos(a), 0.0, std.f32.sin(a))
+            let n = out.scale(std.f32.cos(b)).add(v3(0.0, std.f32.sin(b), 0.0))
+            let _ = s.add_point(out.add(n.scale(tube)), n, 0.0, 0.0)
+        }
+    }
+    for i in 0..around { for j in 0..sides { let a = i * (sides + 1) + j; s.add_square(a, a + sides + 1, a + sides + 2, a + 1) } }
+    s.finish()
+    s
+}
+
+/// Where a ray meets the mesh: how many times `way` it is from `from`. Both sides of a triangle count.
+pub fn Shape.hit(s: Shape, from: math.Vec3, way: math.Vec3, span: Option<Span> = .None) -> Option<f32> {
+    if !meets_box(s.low, s.high, from, way) { return .None }
+    let best: Option<f32> = .None
+    let (first, count) = if span is .Some(x) { (x.first.to_u64(), x.count.to_u64()) } else { (0u64, s.corners.len()) }
+    let i = first
+    while i + 2 < first + count {
+        let (a, b, c) = (s.points[s.corners[i].to_u64()], s.points[s.corners[i + 1].to_u64()], s.points[s.corners[i + 2].to_u64()])
+        if meets_triangle(a, b, c, from, way) is .Some(t) { if best is .Some(old) { if t < old { best = .Some(t) } } else { best = .Some(t) } }
+        i += 3
+    }
+    best
+}
+
+/// Where a ray meets a triangle, in lengths of `way`.
+pub fn meets_triangle(a: math.Vec3, b: math.Vec3, c: math.Vec3, from: math.Vec3, way: math.Vec3) -> Option<f32> {
+    let (e, f) = (b.sub(a), c.sub(a))
+    let p = way.cross(f)
+    let size = e.dot(p)
+    if std.f32.abs(size) < 0.000000000001 { return .None }
+    let to = from.sub(a)
+    let u = to.dot(p) / size
+    if u < 0.0 || u > 1.0 { return .None }
+    let q = to.cross(e)
+    let v = way.dot(q) / size
+    if v < 0.0 || u + v > 1.0 { return .None }
+    let t = f.dot(q) / size
+    if t > 0.0 { .Some(t) } else { .None }
+}
+
+/// Whether a ray comes through a box at all.
+pub fn meets_box(low: math.Vec3, high: math.Vec3, from: math.Vec3, way: math.Vec3) -> bool {
+    let (near, far) = (0.0f32, 3.0e38f32)
+    for (a, b, o, d) in [(low.x, high.x, from.x, way.x), (low.y, high.y, from.y, way.y), (low.z, high.z, from.z, way.z)] {
+        if std.f32.abs(d) < 0.000000000001 { if o < a - 0.00001 || o > b + 0.00001 { return false }; continue }
+        let (t, u) = ((a - 0.00001 - o) / d, (b + 0.00001 - o) / d)
+        near = std.f32.max(near, std.f32.min(t, u))
+        far = std.f32.min(far, std.f32.max(t, u))
+    }
+    near <= far
+}

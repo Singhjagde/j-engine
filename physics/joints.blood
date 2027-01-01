@@ -1,0 +1,244 @@
+/// Joints: what holds two bodies together, or one to the world.
+namespace physics
+
+/// `Fixed` glues, `Ball` turns in all directions around a point, `Hinge` only around one axis like a
+/// door, and `Spring` pulls while its ends are too far apart or too near.
+@derive(Copy, Eq, Show) pub enum Holds { Fixed, Ball, Hinge, Spring }
+
+@derive(Copy) pub struct Joint {
+    holds: Holds = .Fixed
+    /// The two bodies. `None` is the world itself.
+    a: Option<u64> = .None
+    b: Option<u64> = .None
+    /// The point that is held, seen from the origin of each body, or a place of the world.
+    on_a: math.DVec3 = math.DVec3.ZERO
+    on_b: math.DVec3 = math.DVec3.ZERO
+    /// The axis of a hinge, seen from both.
+    axis_a: math.DVec3 = math.DVec3.X
+    axis_b: math.DVec3 = math.DVec3.X
+    /// How `b` was turned when the joint was made, seen from `a`.
+    start: math.DQuat = math.DQuat.IDENTITY
+    /// Whether the two bodies bump into each other.
+    meets: bool = false
+    /// A hinge: how far it turns, in radians, and what drives it.
+    limits: bool = false
+    low: f64 = 0.0
+    high: f64 = 0.0
+    motor: bool = false
+    motor_speed: f64 = 0.0
+    motor_force: f64 = 0.0
+    /// What pulls it back to an angle.
+    springy: bool = false
+    target: f64 = 0.0
+    /// A spring, and how long it may be without pulling.
+    stiff: f64 = 10.0
+    damping: f64 = 0.2
+    shortest: f64 = 0.0
+    longest: f64 = 0.0
+    /// It breaks when more than this pulls or twists it.
+    breaks_at: f64 = 1.0e300
+    breaks_turning: f64 = 1.0e300
+    broken: bool = false
+    /// What the owner calls it.
+    id: u64 = 0
+    push: math.DVec3 = math.DVec3.ZERO
+    twist: math.DVec3 = math.DVec3.ZERO
+    drive: f64 = 0.0
+    stop_low: f64 = 0.0
+    stop_high: f64 = 0.0
+    back: f64 = 0.0
+    /// The points and the axis where the bodies stand when the step begins.
+    from_a: math.DVec3 = math.DVec3.ZERO
+    from_b: math.DVec3 = math.DVec3.ZERO
+    apart: math.DVec3 = math.DVec3.ZERO
+    way_a: math.DVec3 = math.DVec3.X
+    way_b: math.DVec3 = math.DVec3.X
+    lie_a: math.DQuat = math.DQuat.IDENTITY
+    lie_b: math.DQuat = math.DQuat.IDENTITY
+}
+
+/// Adds a joint between bodies as they stand now.
+pub fn World.hold(mut w: World, joint: Joint) -> u64 {
+    let (q, p) = (w.lie(joint.a), w.lie(joint.b))
+    w.joints.push(Joint { start: q.inverse().mul(p), broken: false, ..joint })
+    for x in [joint.a, joint.b] { if x is .Some(i) { w.wake(i) } }
+    w.joints.len() - 1
+}
+priv fn World.lie(w: World, body: Option<u64>) -> math.DQuat { if body is .Some(i) { w.bodies[i].turn } else { math.DQuat.IDENTITY } }
+
+/// Where a point of a body is in the world, seen from the middle of its mass.
+priv fn World.from_middle(w: World, body: Option<u64>, on: math.DVec3) -> math.DVec3 { if body is .Some(i) { w.bodies[i].turn.mul_vec3(on.sub(w.bodies[i].middle)) } else { on } }
+priv fn World.middle_of(w: World, body: Option<u64>) -> math.DVec3 { if body is .Some(i) { w.bodies[i].at } else { math.DVec3.ZERO } }
+
+/// The angle whose sine and cosine are `y` and `x`, without a function that differs between computers.
+fn angle_of(y: f64, x: f64) -> f64 {
+    let (a, b) = (std.f64.abs(y), std.f64.abs(x))
+    if a + b == 0.0 { return 0.0 }
+    let t = if a > b { b / a } else { a / b }
+    let more: f64 = 0.0
+    if t > 0.414_213_562_373_095 { t = (t - 1.0) / (t + 1.0); more = 0.785_398_163_397_448_3 }
+    let s = t * t
+    let sum: f64 = 0.0
+    for k in 0u64..12u64 { let n = 23.0 - 2.0 * k.to_f64(); sum = 1.0 / n - s * sum }
+    let angle = more + t * sum
+    if a > b { angle = 1.570_796_326_794_896_6 - angle }
+    if x < 0.0 { angle = 3.141_592_653_589_793 - angle }
+    if y < 0.0 { -angle } else { angle }
+}
+
+fn World.prepare_joints(mut w: World, m: Vec<Motion>, e: Vec<Ease>, h: f64) {
+    let _ = (m.len(), e.len(), h)
+    for i in 0..w.joints.len() {
+        let j = w.joints[i]
+        j.from_a = w.from_middle(j.a, j.on_a)
+        j.from_b = w.from_middle(j.b, j.on_b)
+        j.apart = w.middle_of(j.b).sub(w.middle_of(j.a))
+        j.lie_a = w.lie(j.a)
+        j.lie_b = w.lie(j.b)
+        j.way_a = j.lie_a.mul_vec3(j.axis_a)
+        j.way_b = j.lie_b.mul_vec3(j.axis_b)
+        w.joints[i] = j
+    }
+}
+
+/// The matrix that turns a speed between two points into the push that stops it.
+priv fn point_hardness(a: Ease, b: Ease, from_a: math.DVec3, from_b: math.DVec3) -> Sym {
+    let all = Sym { xx: a.light.x + b.light.x, yy: a.light.y + b.light.y, zz: a.light.z + b.light.z }
+    for (e, r) in [(a.easy, from_a), (b.easy, from_b)] {
+        let (x, y, z) = (v(0.0, -r.z, r.y), v(r.z, 0.0, -r.x), v(-r.y, r.x, 0.0))
+        let (p, q, o) = (e.mul(x), e.mul(y), e.mul(z))
+        all = all.add(Sym { xx: x.dot(p), yy: y.dot(q), zz: z.dot(o), xy: x.dot(q), xz: x.dot(o), yz: y.dot(o) })
+    }
+    all.inverse()
+}
+
+priv const STILL: Motion = Motion { speed: math.DVec3 { x: 0.0, y: 0.0, z: 0.0 }, spin: math.DVec3 { x: 0.0, y: 0.0, z: 0.0 }, shift: math.DVec3 { x: 0.0, y: 0.0, z: 0.0 }, turn: math.DQuat { x: 0.0, y: 0.0, z: 0.0, w: 1.0 } }
+
+/// One round over all joints. In the first round of a part, they also pull their bodies together.
+fn World.solve_joints(mut w: World, mut m: Vec<Motion>, e: Vec<Ease>, pulls: bool, h: f64) {
+    let soft = Soft.of(std.f64.min(60.0, 0.25 / h), 2.0, h)
+    for i in 0..w.joints.len() {
+        let j = w.joints[i]
+        if j.broken { continue }
+        if (if j.a is .Some(k) { w.sleeps_now(k) } else { true }) && (if j.b is .Some(k) { w.sleeps_now(k) } else { true }) { continue }
+        let (a, b) = (if j.a is .Some(k) { m[k] } else { STILL }, if j.b is .Some(k) { m[k] } else { STILL })
+        let (x, y) = (if j.a is .Some(k) { e[k] } else { Ease {} }, if j.b is .Some(k) { e[k] } else { Ease {} })
+        let (p, q) = (a.turn.mul_vec3(j.from_a), b.turn.mul_vec3(j.from_b))
+        if pulls {
+            // Warm: what was needed in the last part.
+            a.kick(x, j.push.neg(), p)
+            b.kick(y, j.push, q)
+            let twist = j.twist.add(j.way_a.scale(j.drive + j.stop_low - j.stop_high + j.back))
+            a.spin = a.spin.sub(x.easy.mul(twist))
+            b.spin = b.spin.add(y.easy.mul(twist))
+        }
+        if j.holds != .Spring { j.solve_turning(mut a, mut b, x, y, pulls, h, soft) }
+        let way = j.apart.add(b.shift).sub(a.shift).add(q).sub(p)
+        if j.holds == .Spring {
+            let far = way.length()
+            let normal = if far > 1.0e-9 { way.scale(1.0 / far) } else { math.DVec3.Y }
+            let long = if far > j.longest { far - j.longest } else if far < j.shortest { far - j.shortest } else { 0.0 }
+            let old = j.push.dot(normal)
+            let new = 0.0
+            if long != 0.0 {
+                let k = h * (j.damping + h * j.stiff)
+                let loose = if k > 0.0 { 1.0 / k } else { 0.0 }
+                let speed = b.at(q).sub(a.at(p)).dot(normal)
+                let hard = hardness(x, y, p, q, normal)
+                if loose > 0.0 && hard > 0.0 { new = old - (speed + long * h * j.stiff * loose + loose * old) / (1.0 / hard + loose) }
+            }
+            let more = normal.scale(new - old)
+            a.kick(x, more.neg(), p)
+            b.kick(y, more, q)
+            j.push = normal.scale(new)
+        } else {
+            let (pull, weight, give) = if pulls { (soft.pull, soft.weight, soft.give) } else { (0.0f64, 1.0f64, 0.0f64) }
+            let speed = b.at(q).sub(a.at(p)).add(way.scale(pull))
+            let more = point_hardness(x, y, p, q).mul(speed).scale(-weight).sub(j.push.scale(give))
+            a.kick(x, more.neg(), p)
+            b.kick(y, more, q)
+            j.push = j.push.add(more)
+        }
+        if j.a is .Some(k) { m[k] = a }
+        if j.b is .Some(k) { m[k] = b }
+        w.joints[i] = j
+    }
+}
+priv fn World.sleeps_now(w: World, body: u64) -> bool { let b = w.bodies[body]; b.moves != .Freely || b.asleep }
+
+/// Keeps two bodies turned the way the joint wants.
+priv fn Joint.solve_turning(mut j: Joint, mut a: Motion, mut b: Motion, x: Ease, y: Ease, pulls: bool, h: f64, soft: Soft) {
+    if j.holds == .Ball { return }
+    let both = x.easy.add(y.easy)
+    let (pull, weight, give) = if pulls { (soft.pull, soft.weight, soft.give) } else { (0.0f64, 1.0f64, 0.0f64) }
+    let (lie_a, lie_b) = (a.turn.mul(j.lie_a), b.turn.mul(j.lie_b))
+    if j.holds == .Fixed {
+        let off = lie_b.mul(lie_a.mul(j.start).inverse())
+        let s = if off.w < 0.0 { -2.0 } else { 2.0 }
+        let wrong = v(off.x * s, off.y * s, off.z * s)
+        let more = both.inverse().mul(b.spin.sub(a.spin).add(wrong.scale(pull))).scale(-weight).sub(j.twist.scale(give))
+        a.spin = a.spin.sub(x.easy.mul(more))
+        b.spin = b.spin.add(y.easy.mul(more))
+        j.twist = j.twist.add(more)
+        return
+    }
+    let (way, other) = (lie_a.mul_vec3(j.axis_a), lie_b.mul_vec3(j.axis_b))
+    // What is driven, stopped or pulled back turns around the axis.
+    let hard = { let all = way.dot(both.mul(way)); if all > 0.0 { 1.0 / all } else { 0.0 } }
+    if j.limits || j.springy {
+        let off = lie_a.mul(j.start).inverse().mul(lie_b)
+        let sine = off.x * j.axis_b.x + off.y * j.axis_b.y + off.z * j.axis_b.z
+        let angle = 2.0 * angle_of(if off.w < 0.0 { -sine } else { sine }, std.f64.abs(off.w))
+        if j.springy {
+            let k = h * (j.damping + h * j.stiff)
+            if k > 0.0 && hard > 0.0 {
+                let loose = 1.0 / k
+                let speed = b.spin.sub(a.spin).dot(way)
+                let more = -(speed + (angle - j.target) * h * j.stiff * loose + loose * j.back) / (1.0 / hard + loose)
+                j.back += more
+                a.spin = a.spin.sub(x.easy.mul(way.scale(more)))
+                b.spin = b.spin.add(y.easy.mul(way.scale(more)))
+            }
+        }
+        if j.limits {
+            for low in [true, false] {
+                let room = if low { angle - j.low } else { j.high - angle }
+                let (back, heavy, loose) = if room > 0.0 { (room / h, 1.0f64, 0.0f64) } else { (room * pull, weight, give) }
+                let sign = if low { 1.0 } else { -1.0 }
+                let speed = b.spin.sub(a.spin).dot(way) * sign
+                let old = if low { j.stop_low } else { j.stop_high }
+                let new = std.f64.max(old - hard * heavy * (speed + back) - loose * old, 0.0)
+                if low { j.stop_low = new } else { j.stop_high = new }
+                let more = way.scale((new - old) * sign)
+                a.spin = a.spin.sub(x.easy.mul(more))
+                b.spin = b.spin.add(y.easy.mul(more))
+            }
+        }
+    }
+    if j.motor {
+        let most = j.motor_force * h
+        let new = std.f64.clamp(j.drive - hard * (b.spin.sub(a.spin).dot(way) - j.motor_speed), -most, most)
+        let more = way.scale(new - j.drive)
+        j.drive = new
+        a.spin = a.spin.sub(x.easy.mul(more))
+        b.spin = b.spin.add(y.easy.mul(more))
+    }
+    // The axes of both bodies stay in one line.
+    let wrong = way.cross(other)
+    let side = across(way)
+    for t in [side, way.cross(side)] {
+        let all = t.dot(both.mul(t))
+        if all <= 0.0 { continue }
+        let old = j.twist.dot(t)
+        let more = t.scale(-(b.spin.sub(a.spin).dot(t) + wrong.dot(t) * pull) * weight / all - give * old)
+        j.twist = j.twist.add(more)
+        a.spin = a.spin.sub(x.easy.mul(more))
+        b.spin = b.spin.add(y.easy.mul(more))
+    }
+}
+
+/// Lets go where more was needed than a joint can bear.
+fn World.break_joints(mut w: World, step: f64) {
+    let h = step / std.num.max(w.parts, 1).to_f64()
+    for j in mut w.joints { if !j.broken && (j.push.length() / h > j.breaks_at || j.twist.length() / h > j.breaks_turning) { j.broken = true } }
+}

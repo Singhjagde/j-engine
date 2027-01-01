@@ -1,0 +1,134 @@
+namespace scene_tests
+
+priv fn part(k: scene.Kinds, kind: str, key: str, value: f64) -> scene.Part { let p = k.make(kind); k.set(mut p, key, .Number(value)); p }
+
+/// A cart with two wheels. The second wheel's joint points to the cart.
+priv fn cart(k: scene.Kinds) -> scene.Scene {
+    let s = scene.Scene { light: k.make("Lighting") }
+    let top = s.add(scene.Object { name: "Cart", parts: [part(k, "Rigidbody", "mass", 5.0)] })
+    let _ = s.add(scene.Object { name: "Left", place: scene.Place.at(-1.0, 0.0, 0.0), parts: [k.make("SphereCollider")] }, top)
+    let joint = k.make("HingeJoint")
+    k.set(mut joint, "connected_body", .Object(top))
+    let _ = s.add(scene.Object { name: "Right", place: scene.Place.at(1.0, 0.0, 0.0), parts: [k.make("SphereCollider"), joint] }, top)
+    s.forget()
+    s
+}
+priv fn kid(s: scene.Scene, top: u64, name: str) -> u64 { for id in s.family(top) { if s.name(id) == name { return id } }; 0 }
+priv fn mass(k: scene.Kinds, s: scene.Scene, id: u64) -> f64 { let o = s.copy_of(id); k.number(o.parts[o.part(k.find("Rigidbody") ?? 0) ?? 0], "mass") }
+
+test "copies of a prefab are written by what differs, and follow the prefab when they are read" {
+    let k = scene.Kinds.standard()?
+    let shelf = scene.Shelf {}
+    shelf.at.insert("Cart.prefab", cart(k))
+    let s = scene.Scene { light: k.make("Lighting") }
+    let _ = s.add(scene.Object { name: "Ground" })
+    let a = s.add_prefab(cart(k), "Cart.prefab")
+    let b = s.add_prefab(cart(k), "Cart.prefab")
+    s.forget()
+    assert s.overrides(a, cart(k)).is_empty() && s.top_of(kid(s, b, "Left")) == b
+    // The joint points to its own cart, not to the one in the file.
+    let right = s.copy_of(kid(s, b, "Right"))
+    assert k.object(right.parts[1], "connected_body") == b
+    // The second one is heavier, has one wheel less, another one more, and its right wheel stands elsewhere.
+    s.change(b) { mut o => o.name = "Heavy"; o.place.position.x = 7.0; o.parts[0] = part(k, "Rigidbody", "mass", 50.0) }
+    s.remove(kid(s, b, "Left"))
+    let extra = s.add(scene.Object { name: "Flag", parts: [k.make("Light")] }, b)
+    let wheel = kid(s, b, "Right")
+    s.change(wheel) { mut o => o.place.position.z = 3.0; let _ = o.parts.try_remove(0) }
+    let own = [x.own for x in s.overrides(b, cart(k))]
+    assert own == [scene.Own.Part(0), .LostObject(2), .Values, .LostPart(0), .NewObject]
+    let text = s.save(k, "1", shelf)
+    assert text.contains("\"without\": [2]") && text.contains("\"removed\": true") && !text.contains("HingeJoint") && scene.prefabs_in(text) == ["Cart.prefab"]
+    let problems: Vec<str> = []
+    let t = scene.Scene.load(k, text, mut problems, shelf)?
+    assert problems.is_empty() && t.save(k, "1", shelf) == text && t.copy_of(wheel) == s.copy_of(wheel) && t.copy_of(b) == s.copy_of(b) && t.copy_of(extra) == s.copy_of(extra)
+    // The prefab changes while nobody has the scene open.
+    let new = cart(k)
+    new.change(1) { mut o => o.parts[0] = part(k, "Rigidbody", "mass", 8.0); o.tag = "Player" }
+    let _ = new.add(scene.Object { name: "Horn" }, 1)
+    shelf.at.insert("Cart.prefab", new)
+    let u = scene.Scene.load(k, text, mut problems, shelf)?
+    assert problems.is_empty() && mass(k, u, a) == 8.0 && mass(k, u, b) == 50.0 && u.copy_of(b).tag == "Player" && kid(u, a, "Horn") != 0 && kid(u, b, "Horn") != 0 && u.name(b) == "Heavy"
+    assert u.has(extra) && u.parent(extra) == b && kid(u, b, "Left") == 0
+    // Without the prefab the file keeps what it says.
+    let lost = scene.Scene.load(k, text, mut problems)?
+    assert problems.len() == 2 && lost.save(k, "1", scene.Shelf {}) == text
+    // The clipboard holds whole objects.
+    let copied = s.save_some(k, [b])
+    let c = s.load_some(k, copied, 0, mut problems)?
+    assert problems.len() == 2 && s.overrides(c[0], cart(k)).len() == 5 && mass(k, s, c[0]) == 50.0
+}
+
+test "an open scene follows its prefabs, and what a copy has of its own stays" {
+    let k = scene.Kinds.standard()?
+    let shelf = scene.Shelf {}
+    let s = scene.Scene { light: k.make("Lighting") }
+    let first = s.add_copy(cart(k), 1)
+    s.change(first) { mut o => o.place.position = math.DVec3 { x: 4.0, y: 0.0, z: 0.0 } }
+    // The object becomes the first copy.
+    let _ = shelf.put("Cart.prefab", s.make_prefab(k, first, "Cart.prefab", shelf))
+    let made = shelf.at.get_cloned_str("Cart.prefab") ?? scene.Scene {}
+    assert s.link(first) == .Some(scene.Link { file: "Cart.prefab", id: 0 }) && made.place(1).position == math.DVec3.ZERO && s.place(first).position.x == 4.0 && s.overrides(first, made).is_empty()
+    let second = s.add_prefab(made, "Cart.prefab")
+    s.change(second) { mut o => o.parts[0] = part(k, "Rigidbody", "mass", 9.0) }
+    // Applied, the change reaches the prefab and the other copy.
+    let light = s.add(scene.Object { name: "Lamp", parts: [k.make("Light")] }, second)
+    let now = made.clone()
+    for _ in 0..2 { let list = s.overrides(second, now); s.apply(second, mut now, list[0]) }
+    assert s.overrides(second, now).is_empty() && s.link(light).is_some()
+    for (f, old, new) in shelf.put("Cart.prefab", now.clone()) { assert s.follow(f, old, new) }
+    assert mass(k, s, first) == 9.0 && kid(s, first, "Lamp") != 0 && s.overrides(first, now).is_empty() && s.place(first).position.x == 4.0
+    // Taken back, one thing after the other.
+    s.change(first) { mut o => o.parts.clear(); o.layer = 3 }
+    s.remove(kid(s, first, "Right"))
+    let _ = s.add(scene.Object { name: "Own" }, kid(s, first, "Left"))
+    let list = s.overrides(first, now)
+    assert list.len() == 4
+    for _ in list { let left = s.overrides(first, now); s.revert(first, now, left[0]) }
+    assert s.overrides(first, now).is_empty() && mass(k, s, first) == 9.0
+    let wheel = s.copy_of(kid(s, first, "Right"))
+    assert k.object(wheel.parts[1], "connected_body") == first
+    // Cut loose, nothing changes any more.
+    s.unpack(first, shelf, false)
+    let other = now.clone()
+    other.change(1) { mut o => o.parts[0] = part(k, "Rigidbody", "mass", 1.0) }
+    other.remove(2)
+    for (f, old, new) in shelf.put("Cart.prefab", other.clone()) { let _ = s.follow(f, old, new) }
+    assert mass(k, s, first) == 9.0 && mass(k, s, second) == 1.0 && kid(s, second, "Left") == 0 && kid(s, first, "Left") != 0
+}
+
+test "prefabs inside prefabs, and variants" {
+    let k = scene.Kinds.standard()?
+    let shelf = scene.Shelf {}
+    let _ = shelf.put("Cart.prefab", cart(k))
+    // A train of two carts, and a red cart that is a cart with another tag.
+    let train = scene.Scene { light: k.make("Lighting") }
+    let top = train.add(scene.Object { name: "Train" })
+    for _ in 0..2 { let _ = train.add_prefab(cart(k), "Cart.prefab", top) }
+    let _ = shelf.put("Train.prefab", train)
+    let s = scene.Scene { light: k.make("Lighting") }
+    let red = s.add_prefab(cart(k), "Cart.prefab")
+    s.change(red) { mut o => o.tag = "Red" }
+    let _ = shelf.put("Red.prefab", s.make_prefab(k, red, "Red.prefab", shelf))
+    let one = s.add_prefab(shelf.at.get_cloned_str("Train.prefab") ?? scene.Scene {}, "Train.prefab")
+    assert s.family(one).len() == 7 && shelf.holds("Train.prefab", "Cart.prefab") && !shelf.holds("Cart.prefab", "Train.prefab")
+    let heavy = cart(k)
+    heavy.change(1) { mut o => o.parts[0] = part(k, "Rigidbody", "mass", 77.0); o.tag = "Blue" }
+    let news = shelf.put("Cart.prefab", heavy.clone())
+    assert news.len() == 3
+    for (f, old, new) in news { let _ = s.follow(f, old, new) }
+    assert mass(k, s, s.kids(one)[0]) == 77.0 && mass(k, s, s.kids(one)[1]) == 77.0 && mass(k, s, red) == 77.0 && s.copy_of(red).tag == "Red"
+    // All of it survives a file, and so do the prefabs themselves.
+    let text = s.save(k, "1", shelf)
+    let problems: Vec<str> = []
+    assert scene.Scene.load(k, text, mut problems, shelf)?.save(k, "1", shelf) == text && problems.is_empty()
+    let own = (shelf.at.get_cloned_str("Train.prefab") ?? scene.Scene {}).save(k, "1", shelf)
+    assert !own.contains("Rigidbody") && scene.Scene.load(k, own, mut problems, shelf)?.save(k, "1", shelf) == own
+    // Unpacked once, the train is gone and its carts are copies of the cart.
+    s.unpack(one, shelf, false)
+    assert s.link(one).is_none() && s.link(s.kids(one)[0]) == .Some(scene.Link { file: "Cart.prefab", id: 0 }) && s.overrides(s.kids(one)[0], heavy).is_empty()
+    // A wheel that is copied is a wheel of its own.
+    let wheel = s.add_copy(s.clone(), kid(s, red, "Left"))
+    s.loosen(wheel, shelf)
+    assert s.link(wheel).is_none() && s.top_of(wheel) == 0
+}

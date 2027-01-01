@@ -9,8 +9,10 @@ pub struct Ui {
     /// Pixels in a point.
     scale: f32 = 1.0
     /// Size of normal text and of code, in points.
-    text_size: f32 = 14.0
-    code_size: f32 = 13.0
+    text_size: f32 = 12.0
+    code_size: f32 = 12.0
+    /// Room for the names in `prop`, in points.
+    label_width: f32 = 120.0
     /// Size of the window in points.
     width: f32 = 0.0
     height: f32 = 0.0
@@ -97,7 +99,7 @@ enum Shape {
     Checker { place: Rect, radius: Corners }
 }
 
-pub fn Ui.new(p: pack.Pack, look: Look) -> Ui fails { MissingAsset } { Ui { paint: Paint.open(p)?, theme: Theme.make(look) } }
+pub fn Ui.new(p: pack.Pack, theme: Theme) -> Ui fails { MissingAsset } { Ui { paint: Paint.open(p)?, theme } }
 
 /// Mixes a name into a number, so that boxes keep their identity from frame to frame.
 @overflow(wrap)
@@ -303,13 +305,16 @@ pub fn Ui.find(ui: Ui, text: str, n: u64 = 1, covered: bool = false) -> Option<(
         left -= 1
         if left == 0 { return .Some(ui.seen[i].rect.middle()) }
     }
-    let k = ui.names.len()
+    // A whole name comes before one that only starts like this.
+    let k = ui.names.len() * 2
     while k > 0 {
         k -= 1
-        if !ui.names[k].text.starts_with(text) { continue }
+        let whole = k >= ui.names.len()
+        let name = ui.names[k % ui.names.len()]
+        if (name.text == text) != whole || !name.text.starts_with(text) { continue }
         for j in 0..ui.hits.len() {
             let h = ui.hits[j]
-            if h.id != ui.names[k].id || !covered && ui.is_behind(h.rect, j.to_u32()) { continue }
+            if h.id != name.id || !covered && ui.is_behind(h.rect, j.to_u32()) { continue }
             left -= 1
             if left == 0 { return .Some(h.rect.middle()) }
         }
@@ -417,7 +422,10 @@ pub fn Ui.text(mut ui: Ui, s: str, look: TextLook = TextLook {}) {
 pub fn Ui.icon(mut ui: Ui, name: str, color: gfx.Color, size: f32 = 16.0) {
     let (from, to) = ui.keep(name)
     let px = std.f32.round(size * ui.scale)
-    let _ = ui.add_node(Node { id: 0, parent: NONE, style: Style {}, want: [.Px(px), .Px(px)], content: .Icon { from, to, size: px, color } })
+    // Icons with colors of their own are drawn for a dark ground. On a light one they are darker.
+    let part: f32 = if ui.theme.dark || size >= 30.0 { 1.0 } else if name.starts_with("c-") || name == "transform" || name == "prefab" || name == "material" || name == "model" || name == "variant" { 0.62 } else { 1.0 }
+    let tone = gfx.Color { r: color.r * part, g: color.g * part, b: color.b * part, a: color.a }
+    let _ = ui.add_node(Node { id: 0, parent: NONE, style: Style {}, want: [.Px(px), .Px(px)], content: .Icon { from, to, size: px, color: tone } })
 }
 
 /// Empty room.
@@ -698,7 +706,7 @@ pub fn Ui.tip(mut ui: Ui, id: u64, text: str) {
     ui.name(id, text)
     if text.is_empty() || !ui.touch(id).over || ui.input.down[0] { return }
     if ui.tip_id != id { ui.tip_id = id; ui.tip_since = ui.input.time }
-    let left = ui.tip_since + 0.45 - ui.input.time
+    let left = ui.tip_since + 0.5 - ui.input.time
     if left > 0.0 { ui.wake_in(left) } else { ui.tip_text.clear(); ui.tip_text.push(text) }
 }
 
@@ -708,7 +716,7 @@ priv fn Ui.show_tip(mut ui: Ui) {
     let (x, y) = ui.mouse()
     let t = ui.theme
     let text = std.mem.take(mut ui.tip_text)
-    ui.group(max_w: 420.0, pad: sides(8.0, 5.0), fill: t.popup, border: t.line, radius: corners(t.radius), shadow: 10.0, float: .Some(Float { dx: x + 12.0, dy: y + 20.0, layer: 9000, window: true }))
+    ui.group(max_w: 420.0, pad: sides(8.0, 5.0), fill: t.popup, border: t.popup_line, radius: corners(t.radius), shadow: 8.0, float: .Some(Float { dx: x + 12.0, dy: y + 20.0, layer: 9000, window: true }))
     ui.text(text, wrap: true)
     ui.close()
 }
