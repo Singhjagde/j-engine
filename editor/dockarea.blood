@@ -140,6 +140,8 @@ priv fn App.show_group(mut a: App, mut g: gfx.Gpu, i: u64, only: Option<Tab>, fl
     if tab.win == .Inspector { if a.ui.button("lock", face: .Flat, tight: true, icon: if a.look.locked { "lock" } else { "unlock" }, small: true, on: a.look.locked, tip: if a.look.locked { "Follow what is chosen again" } else { "Keep showing this, whatever is chosen" }) { a.lock_inspector() } }
     let menu = a.ui.key("window menu")
     if a.ui.button("window", face: .Flat, tight: true, icon: "more", small: true, tip: "Options of this window") { let r = a.ui.rect(a.ui.button_id("window", "more")); a.ui.show_popup(menu, r.x - 120.0, r.bottom() + 2.0) }
+    // A floating window goes away as a whole, like other windows on the screen.
+    let gone = float.is_some() && a.ui.button("close window", face: .Flat, tight: true, icon: "close", small: true, tip: "Close")
     a.ui.close()
     a.ui.close()
     if e.picked is .Some(k) { if only.is_none() { a.layout.nodes[i].front = k }; a.focus_win(tabs[k]); a.changed() }
@@ -156,6 +158,7 @@ priv fn App.show_group(mut a: App, mut g: gfx.Gpu, i: u64, only: Option<Tab>, fl
     let picked = { a.ui.open(id + 0x8_0000); let p = a.window_menu(menu, tab); a.ui.close(); p }
     if picked is .Some(x) { closed = x }
     if closed is .Some(x) { if only.is_none() || a.layout.big == .Some(x) { a.layout.close(x); a.focused = .None; a.changed(); a.ui.again = true } }
+    if gone { for x in tabs { a.layout.close(x) }; a.focused = .None; a.changed(); a.ui.again = true }
 }
 
 @derive(Copy, Eq, Show) enum TabAct { Close, Maximize, Add(Win), AddScene, Own(u64) }

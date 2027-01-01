@@ -25,6 +25,8 @@ struct GameView {
     screens: Vec<render.Screen> = []
     shots: Vec<show.Shot> = []
     drawn: Vec<(u64, show.Shot)> = []
+    /// What drawing them took, for the statistics.
+    counts: render.Counts = render.Counts {}
 }
 
 /// The shapes that the picture of the game can have: a name, and the width and height. 0 fills the
@@ -149,7 +151,7 @@ priv fn App.game_bar(mut a: App) {
 
 priv fn App.game_stats(mut a: App, wide: u32, high: u32) {
     let t = a.ui.theme
-    let c = a.draw.drawn
+    let c = a.game.counts
     a.ui.group(w: gui.GROW, h: gui.GROW, x: .End, pad: gui.edges(8.0))
     a.ui.open(a.ui.key("stats"), dir: .Column, solid: true, w: .Px(230.0 * a.text_part()), pad: gui.edges(9.0), gap: 2.0, radius: gui.corners(3.0), fill: gui.fade(if t.dark { gui.hex(0x282828) } else { gui.hex(0xe0e0e0) }, 0.92))
     a.ui.text("Statistics", font: .Strong, w: gui.GROW, align: .Middle)
@@ -173,12 +175,16 @@ fn App.draw_game(mut a: App, mut g: gfx.Gpu) {
     if !a.game.shown { return }
     let now = [(a.stage.stamp, s) for s in a.game.shots]
     if now == a.game.drawn { return }
+    let sum = render.Counts {}
     for i in 0..a.game.shots.len() {
         if i >= a.game.screens.len() { break }
         let eye = a.game.shots[i].eye
         let help = render.Helpers {}
         if a.game.gizmos { let s = a.game.screens[i]; let _ = a.gizmos(eye, Frame { eye, w: s.width.to_f32(), h: s.height.to_f32(), at: math.Vec3.ZERO, turn: math.Quat.IDENTITY }, mut help) }
         a.draw.draw(mut g, mut a.game.screens[i], eye, a.stage.world, help)
+        let c = a.draw.drawn
+        sum = render.Counts { calls: sum.calls + c.calls, triangles: sum.triangles + c.triangles, points: sum.points + c.points, shadow_calls: sum.shadow_calls + c.shadow_calls, things: sum.things + c.things }
     }
+    a.game.counts = sum
     a.game.drawn = now
 }

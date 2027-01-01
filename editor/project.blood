@@ -88,7 +88,7 @@ pub fn templates() -> Vec<TemplateCard> {
     [
         TemplateCard { template: .Scene3D, name: "3D", icon: "object", about: "A scene with a camera and the sun. The right start for most games." }
         TemplateCard { template: .Scene2D, name: "2D", icon: "c-sprite", about: "A camera that sees everything flat, for games made from pictures." }
-        TemplateCard { template: .Blocks, name: "3D Physics Sample", icon: "c-rigidbody", about: "A tower of blocks and a heavy ball. Press Play and watch." }
+        TemplateCard { template: .Blocks, name: "3D Physics Sample", icon: "c-rigidbody", about: "A heavy ball rolls into a tower of blocks. Press Play and watch." }
     ]
 }
 
@@ -143,7 +143,7 @@ pub fn first_scene(k: scene.Kinds, template: Template) -> scene.Scene {
             s.change(camera) { mut o => k.set(mut o.parts[at], "projection", .Pick(1)); k.set(mut o.parts[at], "background_type", .Pick(1)) }
         }
         .Blocks => {
-            s.change(camera) { mut o => o.place.position = math.DVec3 { x: 5.5, y: 4.0, z: -8.5 }; o.place.set_euler(math.DVec3 { x: 17.0, y: -32.0, z: 0.0 }) }
+            s.change(camera) { mut o => o.place.position = math.DVec3 { x: 0.5, y: 4.5, z: -12.0 }; o.place.set_euler(math.DVec3 { x: 12.0, y: -10.0, z: 0.0 }) }
             let one = math.DVec3 { x: 1.0, y: 1.0, z: 1.0 }
             let _ = s.add(sample(k, "Ground", .Plane, math.DVec3 { x: 0.0, y: 0.0, z: 0.0 }, math.DVec3 { x: 3.0, y: 1.0, z: 3.0 }, "Ground"))
             let tower = s.add(scene.Object { name: "Tower" })
@@ -155,9 +155,12 @@ pub fn first_scene(k: scene.Kinds, template: Template) -> scene.Scene {
                 let _ = s.add(o, tower)
                 n += 1
             } }
-            let ball = sample(k, "Ball", .Sphere, math.DVec3 { x: -0.4, y: 7.0, z: 0.0 }, math.DVec3 { x: 1.4, y: 1.4, z: 1.4 }, "Ball")
+            let ramp = sample(k, "Ramp", .Cube, math.DVec3 { x: -7.0, y: 1.9, z: 0.0 }, math.DVec3 { x: 8.0, y: 0.3, z: 2.5 }, "Ground")
+            ramp.place.set_euler(math.DVec3 { x: 0.0, y: 0.0, z: -27.0 })
+            let _ = s.add(ramp)
+            let ball = sample(k, "Ball", .Sphere, math.DVec3 { x: -9.9, y: 4.8, z: 0.0 }, math.DVec3 { x: 1.4, y: 1.4, z: 1.4 }, "Ball")
             let body = k.make("Rigidbody")
-            k.set(mut body, "mass", .Number(6.0))
+            k.set(mut body, "mass", .Number(40.0))
             ball.parts.push(body)
             let _ = s.add(ball)
         }

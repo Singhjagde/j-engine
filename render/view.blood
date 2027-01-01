@@ -133,6 +133,8 @@ pub fn Air.at(a: Air, dir: math.Vec3) -> math.Vec3 {
     if dir.y >= 0.0 { edge.lerp(top, 1.0 - std.f32.exp(-dir.y * 3.2)).scale(a.sky_strength) } else { edge.scale(0.72).lerp(ground, 1.0 - std.f32.exp(dir.y * 14.0)).scale(a.sky_strength) }
 }
 
+priv fn softened(c: math.Vec3) -> math.Vec3 { math.Vec3.splat(c.dot(math.Vec3 { x: 0.2126, y: 0.7152, z: 0.0722 })).lerp(c, 0.3) }
+
 /// The light that reaches a surface which looks up, to the side and down.
 pub fn Air.around(a: Air) -> (math.Vec3, math.Vec3, math.Vec3) {
     let (up, side, down) = match a.from {
@@ -147,7 +149,9 @@ pub fn Air.around(a: Air) -> (math.Vec3, math.Vec3, math.Vec3) {
                 if y > 0.0 { sum_up = sum_up.add(c.scale(y)) } else { sum_down = sum_down.add(c.scale(-y)) }
                 sum_side = sum_side.add(c.scale(std.f32.sqrt(1.0 - y * y)))
             }
-            (sum_up.scale(0.125), sum_side.scale(1.0 / 25.15), sum_down.scale(0.125))
+            // A blue sky would color every shadow strongly. Light that bounces between things makes it
+            // grayer, which nobody works out here, so this stands in for it.
+            (softened(sum_up.scale(0.125)), softened(sum_side.scale(1.0 / 25.15)), softened(sum_down.scale(0.125)))
         }
     }
     (up.scale(a.strength), side.scale(a.strength), down.scale(a.strength))
