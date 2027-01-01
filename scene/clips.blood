@@ -1,0 +1,20 @@
+/// Animation clips: pictures that follow each other.
+namespace scene
+
+@derive(Eq, Show) pub struct Clip { samples: f64 = 12.0, loops: bool = true, sprites: Vec<str> = [] }
+
+pub fn Kinds.clip(k: Kinds, p: Part) -> Clip { Clip { samples: std.f64.max(k.number(p, "samples"), 0.01), loops: k.on(p, "loop_time"), sprites: k.assets(p, "sprites") } }
+
+/// How many seconds it lasts.
+pub fn Clip.length(c: Clip) -> f64 { c.sprites.len().to_f64() / c.samples }
+/// The place of the picture that shows at a time. Before the start and after the end, a clip that loops
+/// goes on, and any other stands still.
+pub fn Clip.at(c: Clip, time: f64) -> Option<u64> {
+    if c.sprites.is_empty() { return .None }
+    let n = c.sprites.len().to_f64()
+    // A little more, so that 0.1 x 10 is surely the second picture.
+    let i = std.f64.floor(time * c.samples + 0.000001)
+    .Some((if c.loops { i - std.f64.floor(i / n) * n } else { std.f64.clamp(i, 0.0, n - 1.0) }).to_u64())
+}
+/// Whether the time lies beyond its end, when it runs at this speed.
+pub fn Clip.is_over(c: Clip, time: f64, speed: f64) -> bool { !c.loops && (if speed < 0.0 { time <= 0.0 } else { time >= c.length() }) }

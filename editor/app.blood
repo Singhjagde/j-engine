@@ -70,6 +70,7 @@ pub struct App {
     editing: Editing = Editing {}
     tools: Tools = Tools {}
     painter: Painter = Painter {}
+    clipper: Clipper = Clipper {}
     /// What the chosen camera sees, shown small in the Scene view.
     preview: render.Screen = render.Screen {}
     preview_eye: Option<render.Eye> = .None
@@ -303,6 +304,7 @@ priv fn App.draw_pictures(mut a: App, mut g: gfx.Gpu) needs { Desk } {
         a.stage.hear(a.doc.scene.touched, a.doc.scene.moved)
     } else { let (touched, moved) = a.doc.scene.take_news(); a.stage.hear(touched, moved) }
     a.show_ghost()
+    a.wear_clip()
     a.build_stage(mut g)
     if a.frame_soon { a.frame_soon = false; a.frame_chosen() }
     // The window was described with what the scene looked like before.

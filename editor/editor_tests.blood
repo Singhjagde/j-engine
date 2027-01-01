@@ -1071,3 +1071,91 @@ test "the palette itself is laid out with the same tools, and its grid fits" {
         assert l.layout == .Isometric && l.size.x == 2.0 && l.size.y == 1.0
     }
 }
+
+/// The pictures of the clip that the Animation window shows, each by the end of its name.
+priv fn clip_of(s: Session) -> str { std.text.join(["#${scene.sprite_name(x)}" for x in s.app.clip_now().sprites], " ") }
+
+/// The place of a picture in the row.
+priv fn spot(r: gui.Rect, i: f32) -> str { "${r.x + 12.0 + 52.0 * i} ${r.y + 30.0}" }
+
+test "the Animation window makes a clip and changes its pictures" {
+    provide { std.sys.Host, editor.Desk.InMemory } {
+        let s = started()?
+        s.paints("Assets/Two.png", TWO.to_vec())
+        s.puts("Assets/Two.png.meta", TWO_CUT)
+        s.app.make(.Sprite, 0)
+        let id = s.app.doc.active()
+        assert s.does("key Enter\nkey Ctrl+6\nwait 0.1\nclick \"Create\"\nwait 0.1\ntype Walk\nkey Enter\nwait 0.2")
+        assert s.app.clipper.path == "Assets/Walk.anim" && s.app.clipper.object == id
+        let kind = s.app.kinds.find("Animation") ?? 0
+        let o = s.app.doc.scene.copy_of(id)
+        assert o.part(kind) is .Some(i) && s.app.kinds.text(o.parts[i], "animation") == "Assets/Walk.anim"
+        // Pictures go where they are dropped.
+        s.app.add_pictures(["Assets/Two.png"], 0)
+        s.app.add_pictures(["Assets/Two.png#Right"], 0)
+        assert s.does("wait 0.1") && clip_of(s) == "#Right #Left #Right"
+        let row = s.app.ui.names.find_index({ n => n.text == "Pictures of the clip" }) ?? 0
+        let r = s.app.ui.rect(s.app.ui.names[row].id)
+        // The first one goes to the end, and stays chosen.
+        assert s.does("click ${spot(r, 0.5)}\ndrag ${spot(r, 0.5)} to ${spot(r, 2.8)}\nwait 0.1") && clip_of(s) == "#Left #Right #Right" && s.app.clipper.chosen == [2]
+        assert s.does("key Ctrl+D\nwait 0.1") && clip_of(s) == "#Left #Right #Right #Right"
+        assert s.does("click ${spot(r, 1.5)}\nkey Delete\nwait 0.1") && clip_of(s) == "#Left #Right #Right"
+        s.app.reverse_pictures()
+        assert s.does("wait 0.1") && clip_of(s) == "#Right #Right #Left"
+        assert s.does("key Ctrl+Z\nkey Ctrl+Z\nwait 0.1") && clip_of(s) == "#Left #Right #Right #Right"
+        // The line of time shows a picture in the scene, without changing the scene.
+        let before = s.app.doc.scene.copy_of(id)
+        s.app.scrub_to(1)
+        assert s.does("wait 0.1") && s.app.stage.previews.get_cloned_str("$id") == .Some("Assets/Two.png#Right")
+        s.app.scrub_to(0)
+        s.app.play_clip()
+        assert s.does("wait 0.1") && s.app.clipper.plays.is_some() && s.app.clipper.at == 1
+        assert s.app.doc.scene.copy_of(id) == before
+        // Once the window is closed, the object looks as it did.
+        s.app.layout.close(editor.Tab { win: .Animation })
+        assert s.does("wait 0.1") && s.app.stage.previews.len() == 0
+    }
+}
+
+test "several pictures become an animated object, which plays in the game" {
+    provide { std.sys.Host, editor.Desk.InMemory } {
+        let s = started()?
+        s.paints("Assets/Two.png", TWO.to_vec())
+        s.puts("Assets/Two.png.meta", TWO_CUT)
+        for _ in 0..3 { s.show([]) }
+        let id = s.app.animate_files(["Assets/Two.png#Right", "Assets/Two.png#Left"], 0, v(1.0, 2.0, 0.0))
+        for _ in 0..3 { s.show([]) }
+        let k = s.app.kinds.clone()
+        assert s.gets("Assets/Two.anim").contains("Assets/Two.png#Left")
+        let sprite = k.find("SpriteRenderer") ?? 0
+        let o = s.app.doc.scene.copy_of(id)
+        assert o.name == "Two" && o.place.position == v(1.0, 2.0, 0.0) && k.text(o.parts[o.part(sprite) ?? 9], "sprite") == "Assets/Two.png#Left"
+        // A second clip stands behind the first.
+        let more = s.app.make_clip("Assets", "Jump", ["Assets/Two.png#Right"])
+        s.app.give_file(id, more)
+        assert s.app.clips_on(id) == ["Assets/Two.anim", "Assets/Jump.anim"]
+        s.app.undo()
+        assert s.app.clips_on(id) == ["Assets/Two.anim"]
+        // In a game, the pictures follow each other at the speed of the clip.
+        s.app.run(.Play)
+        let seen: Vec<str> = []
+        for _ in 0..30 {
+            s.show([])
+            let o = s.app.doc.scene.copy_of(id)
+            let now = k.text(o.parts[o.part(sprite) ?? 9], "sprite")
+            if seen.is_empty() || seen[seen.len() - 1] != now { seen.push(now) }
+        }
+        assert seen.len() >= 3 && seen[0] == "Assets/Two.png#Left" && seen[1] == "Assets/Two.png#Right"
+        s.app.run(.Play)
+        for _ in 0..3 { s.show([]) }
+        let o = s.app.doc.scene.copy_of(id)
+        assert k.text(o.parts[o.part(sprite) ?? 9], "sprite") == "Assets/Two.png#Left"
+    }
+}
+
+test "names with numbers are sorted as people do it" {
+    let names: Vec<str> = ["Run_10", "Run_9", "Jump_1", "Run_1", "Run"]
+    names.sort_by({ x, y => editor.by_numbers(x, y) })
+    assert names == ["Jump_1", "Run", "Run_1", "Run_9", "Run_10"]
+    assert editor.trim_number("Run_01") == "Run" && editor.trim_number("42") == "42"
+}

@@ -15,6 +15,9 @@ pub const ME: GameObject = GameObject { id: 0xffff_ffff_ffff_ffff }
 @derive(Copy, Eq, Show) pub struct Color { r: f64 = 1.0, g: f64 = 1.0, b: f64 = 1.0, a: f64 = 1.0 }
 @derive(Eq, Show) pub struct Prefab { path: str = "" }
 @derive(Eq, Show) pub struct Texture { path: str = "" }
+@derive(Eq, Show) pub struct Sprite { path: str = "" }
+@derive(Eq, Show) pub struct AnimationClip { path: str = "" }
+@derive(Eq, Show) pub struct Tile { path: str = "" }
 @derive(Eq, Show) pub struct AudioClip { path: str = "" }
 @derive(Eq, Show) pub struct Material { path: str = "" }
 @derive(Eq, Show) pub struct Mesh { path: str = "" }
@@ -238,7 +241,9 @@ priv fn names_any(v: scene.Value, paths: Vec<str>) -> bool { match v { .Asset(p)
 /// Takes over what a file of data says. Scripts that use it get the new values in the next frame.
 pub fn Game.take_data(mut g: Game, path: str, text: str) {
     let problems: Vec<str> = []
-    let .Ok(part) = try g.kinds.load_part(scene.data_type(text), text, mut problems) else { return }
+    let clip = path.ends_with(".anim")
+    let .Ok(part) = try g.kinds.load_part(if clip { "AnimationClip" } else { scene.data_type(text) }, text, mut problems) else { return }
+    if clip { g.clips.insert(path.clone(), g.kinds.clip(part)) }
     g.data.insert(path.clone(), part)
     // Files that name this one have changed as well.
     let news: Vec<str> = [path.clone()]

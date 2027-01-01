@@ -1,0 +1,289 @@
+/// Animation clips in the editor: which one the Animation window shows, what people change in it, and how
+/// it shows on an object before the game runs. The window itself is in `clipwin.blood`.
+namespace editor
+
+pub struct Clipper {
+    /// The file of the clip, and the object that it shows on.
+    path: str = ""
+    object: u64 = 0
+    /// The picture that stands in the line, whether it shows in the scene, and since when it plays.
+    at: u64 = 0
+    shows: bool = false
+    plays: Option<f64> = .None
+    chosen: Vec<u64> = []
+    last: u64 = 0
+    /// The pictures are dragged to another place, or the line is.
+    going: bool = false
+    scrub: bool = false
+    pan: bool = false
+    /// How wide a picture is, and how far the row is moved to the left, in points.
+    wide: f32 = 52.0
+    left: f32 = 0.0
+    /// The name of a new clip, and whether its field waits for the keyboard.
+    name: str = ""
+    names: bool = false
+    /// The object that wears a picture of the clip now.
+    worn: u64 = 0
+    /// What was chosen when the window looked last: an object and a file.
+    seen_object: u64 = 0
+    seen_file: str = ""
+}
+
+/// Follows what is chosen: an object that can be animated, or the file of a clip. Anything else leaves the
+/// window as it is, so that people can go and fetch pictures.
+fn App.check_clip(mut a: App) {
+    let (object, file) = (a.doc.active(), a.chosen_file())
+    if a.clipper.seen_object != object || a.clipper.seen_file != file {
+        a.clipper.seen_object = object
+        a.clipper.seen_file = file.clone()
+        if asset_kind(file) == "animation" { a.clipper.object = 0; a.open_clip(file) } else if object != 0 {
+            let id = a.animated(object)
+            if id != a.clipper.object { a.clipper.object = id; let list = a.clips_on(id); a.open_clip(if list.is_empty() { "" } else { list[0].clone() }) }
+        }
+    }
+    if a.clipper.object != 0 && !a.doc.scene.has(a.clipper.object) { a.clipper.object = 0; a.open_clip("") }
+    if !a.clipper.path.is_empty() {
+        if !a.work.files.all.contains(a.clipper.path) { a.open_clip("") } else { let path = a.clipper.path.clone(); a.want_asset(path) }
+    }
+    // A component that got its first clip a moment ago.
+    if a.clipper.path.is_empty() && a.clipper.object != 0 { let list = a.clips_on(a.clipper.object); if !list.is_empty() { a.open_clip(list[0]) } }
+    let n = if a.clip_part() is .Some(p) { a.kinds.clip(p).sprites.len() } else { 0 }
+    a.clipper.chosen.retain({ i => i < n })
+    a.clipper.at = std.num.min(a.clipper.at, std.num.max(n, 1) - 1)
+}
+
+/// The object that the clips of another one belong to: itself, or the nearest one above it that has any.
+priv fn App.animated(a: App, id: u64) -> u64 {
+    let kind = a.kinds.find("Animation") ?? 0
+    let at = id
+    while at != 0 { if a.doc.scene.copy_of(at).part(kind).is_some() { return at }; at = a.doc.scene.parent(at) }
+    id
+}
+/// The clips that an object can play.
+fn App.clips_on(a: App, id: u64) -> Vec<str> {
+    let out: Vec<str> = []
+    if id == 0 { return out }
+    let o = a.doc.scene.copy_of(id)
+    let .Some(i) = o.part(a.kinds.find("Animation") ?? 0) else { return out }
+    let all: Vec<str> = [a.kinds.text(o.parts[i], "animation")]
+    all.append_cloned(a.kinds.assets(o.parts[i], "animations"))
+    for c in all { if !c.is_empty() && !out.contains(c) && a.work.files.all.contains(c) { out.push(c.clone()) } }
+    out
+}
+
+fn App.open_clip(mut a: App, path: str) {
+    if a.clipper.path == path { return }
+    a.clipper.path = path.clone()
+    a.clipper.at = 0
+    a.clipper.left = 0.0
+    a.clipper.chosen = []
+    a.clipper.going = false
+    a.clipper.plays = .None
+    a.ui.again = true
+}
+
+/// What the file of the clip says, as far as it is read.
+fn App.clip_part(a: App) -> Option<scene.Part> { if a.stage.assets.get_view(a.clipper.path) is .Some(x) { if a.kinds.of(x.part).name == "AnimationClip" { return .Some(x.part.clone()) } }; .None }
+fn App.clip_now(a: App) -> scene.Clip { if a.clip_part() is .Some(p) { a.kinds.clip(p) } else { scene.Clip {} } }
+
+fn App.put_pictures(mut a: App, sprites: Vec<str>, title: str) {
+    let .Some(p) = a.clip_part() else { return }
+    a.kinds.set(mut p, "sprites", .List([scene.Value.Asset(s.clone()) for s in sprites]))
+    let path = a.clipper.path.clone()
+    a.change_asset(path, p, title)
+    a.ui.again = true
+}
+
+/// Puts pictures into the clip, the first one at `at`. They are chosen then.
+fn App.add_pictures(mut a: App, files: Vec<str>, at: u64) {
+    let new = a.pictures_in(files)
+    if new.is_empty() || a.clip_part().is_none() { return }
+    let all = a.clip_now().sprites
+    let at = std.num.min(at, all.len())
+    let out = [all[i].clone() for i in 0..at]
+    out.append_cloned(new)
+    for i in at..all.len() { out.push(all[i].clone()) }
+    a.clipper.chosen = [i for i in at..at + new.len()]
+    a.clipper.last = at
+    a.focus_win(Tab { win: .Animation })
+    a.put_pictures(out, if new.len() == 1 { "Add Picture" } else { "Add Pictures" })
+}
+/// The sprites in files: a sheet stands for all that were cut out of it. They come in the order of their
+/// names, where 10 follows 9.
+fn App.pictures_in(a: App, files: Vec<str>) -> Vec<str> {
+    let out: Vec<str> = []
+    for f in files {
+        let kind = asset_kind(f)
+        if kind == "sprite" { out.push(f.clone()) } else if kind == "texture" { let all = a.work.files.sprites_of(f); if all.is_empty() { out.push(f.clone()) } else { out.append_cloned(all) } }
+    }
+    out.sort_by({ x, y => by_numbers(x, y) })
+    out
+}
+/// Compares names as people sort them: numbers count by their size.
+fn by_numbers(x: str, y: str) -> std.Ordering {
+    let (i, j) = (0u64, 0u64)
+    while i < x.len() && j < y.len() {
+        let (p, q) = (x.byte(i), y.byte(j))
+        if is_digit(p) && is_digit(q) {
+            let (m, n) = (0u64, 0u64)
+            while i < x.len() && is_digit(x.byte(i)) { m = std.num.min(m, 1_000_000_000_000) * 10 + (x.byte(i) - '0').to_u64(); i += 1 }
+            while j < y.len() && is_digit(y.byte(j)) { n = std.num.min(n, 1_000_000_000_000) * 10 + (y.byte(j) - '0').to_u64(); j += 1 }
+            if m != n { return m.cmp(n) }
+            continue
+        }
+        if p != q { return p.cmp(q) }
+        i += 1
+        j += 1
+    }
+    (x.len() - i).cmp(y.len() - j)
+}
+priv fn is_digit(c: u8) -> bool { c >= '0' && c <= '9' }
+
+/// Whether all of them are pictures.
+fn are_pictures(files: Vec<str>) -> bool { !files.is_empty() && files.all({ f => asset_kind(f) == "sprite" || asset_kind(f) == "texture" }) }
+
+fn App.has_pictures(a: App) -> bool { a.has_focus(.Animation) && !a.clipper.chosen.is_empty() && !a.clipper.going }
+fn App.delete_pictures(mut a: App) {
+    let all = a.clip_now().sprites
+    let left = [all[i].clone() for i in 0..all.len() if !a.clipper.chosen.contains(i)]
+    a.clipper.chosen = []
+    a.put_pictures(left, "Delete Pictures")
+}
+/// Shows each of the chosen pictures for longer: a second one follows it.
+fn App.repeat_pictures(mut a: App) {
+    let all = a.clip_now().sprites
+    let (out, chosen): (Vec<str>, Vec<u64>) = ([], [])
+    for i in 0..all.len() { out.push(all[i].clone()); if a.clipper.chosen.contains(i) { chosen.push(out.len()); out.push(all[i].clone()) } }
+    a.clipper.chosen = chosen
+    a.put_pictures(out, "Duplicate Pictures")
+}
+/// Turns the order of the chosen pictures around, or of all when less than two are chosen.
+fn App.reverse_pictures(mut a: App) {
+    let all = a.clip_now().sprites
+    let which = if a.clipper.chosen.len() > 1 { a.clipper.chosen.clone() } else { [i for i in 0..all.len()] }
+    which.sort()
+    let out = all.clone()
+    for i in 0..which.len() { out[which[i]] = all[which[which.len() - 1 - i]].clone() }
+    a.put_pictures(out, "Reverse Pictures")
+}
+/// Moves the chosen pictures before the one that stands at `to` now.
+fn App.move_pictures(mut a: App, to: u64) {
+    let all = a.clip_now().sprites
+    let chosen = a.clipper.chosen.clone()
+    chosen.sort()
+    let first = [i for i in 0..std.num.min(to, all.len()) if !chosen.contains(i)]
+    let rest = [i for i in std.num.min(to, all.len())..all.len() if !chosen.contains(i)]
+    let order = first.clone()
+    for i in chosen { order.push(i) }
+    for i in rest { order.push(i) }
+    let out = [all[i].clone() for i in order]
+    a.clipper.chosen = [i for i in first.len()..first.len() + chosen.len()]
+    a.clipper.last = first.len()
+    if out != all { a.put_pictures(out, "Move Pictures") }
+}
+/// Changes how many pictures show in a second.
+fn App.set_samples(mut a: App, samples: f64) {
+    let .Some(p) = a.clip_part() else { return }
+    a.kinds.set(mut p, "samples", .Number(samples))
+    let path = a.clipper.path.clone()
+    a.change_asset(path, p, "Change Samples")
+}
+
+/// Makes the file of a clip and returns its path, or nothing after a message.
+fn App.make_clip(mut a: App, folder: str, name: str, sprites: Vec<str>) -> str needs { Desk } {
+    let p = a.kinds.make("AnimationClip")
+    a.kinds.set(mut p, "sprites", .List([scene.Value.Asset(s.clone()) for s in sprites]))
+    let clean = tidy_name(name)
+    let path = a.free_path(folder, if clean.is_empty() { "New Animation" } else { clean }, ".anim")
+    if (try write_text(join(a.work.path, path), write_asset(a.kinds, p))) is .Err(e) { a.say(.Error, "${base_name(path)} could not be made: ${e.why}"); return "" }
+    let root = a.work.path.clone()
+    a.work.files.look(a.kinds, root)
+    a.want_asset(path)
+    path
+}
+/// Gives an object a clip: into the component that it has, or into a new one. Without a picture so far, it
+/// gets a Sprite Renderer too.
+fn App.give_clip(mut a: App, id: u64, path: str) {
+    for name in ["SpriteRenderer", "Animation"] {
+        let kind = a.kinds.find(name) ?? 0
+        if a.doc.scene.copy_of(id).part(kind).is_none() { let p = a.kinds.make_at(kind); a.doc.scene.change(id) { mut o => o.parts.push(p.clone()) } }
+    }
+    let kind = a.kinds.find("Animation") ?? 0
+    let o = a.doc.scene.copy_of(id)
+    let i = o.part(kind) ?? 0
+    let p = o.parts[i].clone()
+    let first = a.kinds.text(p, "animation")
+    if first == path { return }
+    if first.is_empty() { a.kinds.set(mut p, "animation", .Asset(path.clone())) } else {
+        let more = a.kinds.assets(p, "animations")
+        if more.contains(path) { return }
+        more.push(path.clone())
+        a.kinds.set(mut p, "animations", .List([scene.Value.Asset(x.clone()) for x in more]))
+    }
+    a.doc.scene.change(id) { mut o => o.parts[i] = p.clone() }
+}
+
+/// Makes an animated object out of several pictures, with a clip that lies beside them. Returns the object.
+fn App.animate_files(mut a: App, files: Vec<str>, above: u64, at: math.DVec3) -> u64 needs { Desk } {
+    let all = a.pictures_in(files)
+    if all.is_empty() { return 0 }
+    let file = scene.file_of(all[0])
+    let name = trim_number(asset_name(if all[0] == file { file } else { file }))
+    let path = a.make_clip(parent(file), name, all)
+    if path.is_empty() { return 0 }
+    let o = new_object(a.kinds, .Sprite)
+    o.name = a.doc.scene.free_name(asset_name(path), above)
+    o.place.position = at
+    let id = if above == 0 { a.doc.scene.add(o) } else { a.doc.scene.add(o, above) }
+    a.give_file(id, all[0])
+    a.give_clip(id, path)
+    a.choose([id])
+    a.acting("Create ${asset_name(path)}")
+    a.tell(.Message, "${asset_name(path)}.anim holds the ${all.len()} pictures. The Animation window changes it.")
+    id
+}
+/// "Run_01" is called "Run".
+fn trim_number(name: str) -> str {
+    let end = name.len()
+    while end > 0 && (is_digit(name.byte(end - 1)) || name.byte(end - 1) == '_' || name.byte(end - 1) == '-' || name.byte(end - 1) == ' ') { end -= 1 }
+    if end == 0 { name.clone() } else { name[0..end].clone() }
+}
+
+/// Starts the clip in the scene, or lets it stand.
+fn App.play_clip(mut a: App) {
+    if a.clipper.plays.is_some() { a.clipper.plays = .None; a.ui.again = true; return }
+    let c = a.clip_now()
+    if c.sprites.is_empty() { return }
+    // One that ended begins again.
+    let from = if !c.loops && a.clipper.at + 1 >= c.sprites.len() { 0 } else { a.clipper.at }
+    a.clipper.plays = .Some(a.time - from.to_f64() / c.samples)
+    a.clipper.shows = true
+    a.ui.again = true
+}
+/// Puts the line at a picture and shows it in the scene.
+fn App.scrub_to(mut a: App, at: u64) {
+    a.clipper.at = std.num.min(at, std.num.max(a.clip_now().sprites.len(), 1) - 1)
+    a.clipper.plays = .None
+    a.clipper.shows = true
+    a.ui.again = true
+}
+
+/// Lets the object wear the picture of the clip while the window shows it, and its own one otherwise.
+fn App.wear_clip(mut a: App) {
+    if a.clipper.worn == 0 && !a.clipper.shows { return }
+    let open = a.layout.shows(Tab { win: .Animation }) && !a.playing() && a.clipper.object != 0 && a.doc.scene.has(a.clipper.object)
+    let c = a.clip_now()
+    if open && a.clipper.plays is .Some(since) {
+        let gone = a.time - since
+        a.clipper.at = c.at(gone) ?? 0
+        if c.sprites.is_empty() || c.is_over(gone, 1.0) { a.clipper.plays = .None } else { a.ui.wake_in((std.f64.floor(gone * c.samples + 0.000001) + 1.0) / c.samples - gone + 0.001) }
+    } else if !open { a.clipper.plays = .None; a.clipper.shows = false }
+    let id = if open && a.clipper.shows && a.clipper.at < c.sprites.len() { a.clipper.object } else { 0 }
+    if a.clipper.worn != 0 && a.clipper.worn != id { let old = a.clipper.worn; let _ = a.stage.previews.shift_remove("$old"); a.stage.hear([old], []); a.clipper.worn = 0 }
+    if id == 0 { return }
+    let face = c.sprites[a.clipper.at].clone()
+    if a.stage.previews.get_cloned_str("$id") == .Some(face.clone()) { return }
+    a.stage.previews.insert("$id", face)
+    a.stage.hear([id], [])
+    a.clipper.worn = id
+}

@@ -456,7 +456,7 @@ fn App.change_asset(mut a: App, path: str, part: scene.Part, name: str) {
     let .Some(x) = a.stage.assets.get_cloned_str(path) else { return }
     if !a.playing() { a.doc.history.keep_file(path, x.part, part) }
     // A game that runs hears of it in its next frame.
-    if a.playing() && a.kinds.of(part).data { a.run.take_data(path, write_asset(a.kinds, part)) }
+    if a.playing() && (a.kinds.of(part).data || a.kinds.of(part).name == "AnimationClip") { a.run.take_data(path, write_asset(a.kinds, part)) }
     x.part = part.clone()
     x.changed = true
     x.stale = true

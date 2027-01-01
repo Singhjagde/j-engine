@@ -1,0 +1,274 @@
+/// The Animation window: the pictures of a clip on a line of time.
+namespace editor
+
+@derive(Copy, Eq) priv enum ClipLine { Show(u64), New, Reveal }
+@derive(Copy, Eq) priv enum PictureLine { Repeat, Delete, All, Reverse }
+
+priv const PAD: f32 = 12.0
+
+fn App.show_animation(mut a: App) needs { Desk } {
+    let t = a.ui.theme
+    let z = a.text_part()
+    a.check_clip()
+    let making = a.ui.key("new clip")
+    let whole = a.ui.key("animation")
+    let room = a.ui.rect(whole)
+    a.ui.open(whole, w: gui.GROW, h: gui.GROW)
+    a.clip_keys()
+    if a.clipper.path.is_empty() {
+        a.ui.open(a.ui.key("no clip"), dir: .Column, w: gui.GROW, h: gui.GROW, x: .Middle, solid: true, fill: t.inner)
+        if a.clipper.object == 0 { a.ui.notice("c-animation", "Nothing to animate is chosen", "Choose an object of the scene, or an animation in the Project window.") } else {
+            a.ui.notice("c-animation", "To begin animating ${a.doc.scene.name(a.clipper.object)}, create an animation clip", "Pictures that are dropped here make one too.")
+            a.ui.group(pad: gui.Edges { b: 24.0 })
+            let button = a.ui.button_id("Create")
+            if a.ui.button("Create", face: .Main, off: a.playing()) { a.ask_clip(making, button) }
+            a.ui.close()
+            if are_pictures(a.carry.files) && a.ui.within(whole) && !a.playing() {
+                a.carry.fits = true
+                if a.carry.dropped { let files = a.carry.files.clone(); let first = a.pictures_in(files); let id = a.clipper.object; let path = a.make_clip(parent(scene.file_of(first[0])), trim_number(asset_name(scene.file_of(first[0]))), first); if !path.is_empty() { a.give_clip(id, path); a.acting("Create ${asset_name(path)}"); a.open_clip(path) } }
+            }
+        }
+        a.ui.close()
+    } else {
+        a.ui.group(dir: .Column, w: .Px(std.f32.min(250.0 * z, std.f32.max(room.w * 0.5, 150.0))), h: gui.GROW)
+        a.clip_side(making)
+        a.ui.close()
+        a.ui.group(w: .Px(1.0), h: gui.GROW, fill: t.line)
+        a.ui.close()
+        a.ui.group(dir: .Column, w: gui.GROW, h: gui.GROW)
+        a.clip_line()
+        a.ui.close()
+    }
+    a.ui.close()
+    a.new_clip_window(making)
+}
+
+priv fn App.ask_clip(mut a: App, window: u64, button: u64) { a.clipper.name = "New Animation"; a.clipper.names = true; a.below(window, button) }
+priv fn App.new_clip_window(mut a: App, id: u64) needs { Desk } {
+    if !a.ui.popup(id, gui.Style { dir: .Column, w: .Px(270.0 * a.text_part()), pad: gui.edges(8.0), gap: 4.0 }) { return }
+    let wide = a.ui.label_width
+    a.ui.label_width = 70.0 * a.text_part()
+    let _ = a.ui.prop("Name", tip: "Scripts play it by this name: g.play_animation(\"Run\")")
+    if a.clipper.names { a.clipper.names = false; let field = a.ui.key("clip name"); a.ui.focus_on(field) }
+    let e = a.ui.field("clip name", mut a.clipper.name)
+    a.ui.close()
+    a.ui.group(w: gui.GROW, pad: gui.Edges { t: 4.0 })
+    a.ui.fill()
+    let go = a.ui.button("Create", face: .Main) || e.entered
+    a.ui.close()
+    a.ui.label_width = wide
+    a.ui.close()
+    if !go { return }
+    let (name, folder, object) = (a.clipper.name.clone(), a.folder_here(), a.clipper.object)
+    let path = a.make_clip(folder, name, [])
+    if !path.is_empty() { if object != 0 { a.give_clip(object, path); a.acting("Create ${asset_name(path)}") }; a.open_clip(path) }
+    a.ui.hide_popups()
+}
+
+/// The left side: what plays, which clip it is, and what it changes.
+priv fn App.clip_side(mut a: App, making: u64) needs { Desk } {
+    let t = a.ui.theme
+    let c = a.clip_now()
+    let none = c.sprites.is_empty()
+    let still = a.clipper.object == 0 || a.playing()
+    a.ui.bar(a.ui.key("clip play"), 3.0, 1.0)
+    if a.ui.button("Preview", face: .Bar, on: a.clipper.shows, off: none || still, tip: if still { "Choose the object that plays this clip to see it there" } else { "Shows the clip in the scene. Nothing in the scene changes." }) { a.clipper.shows = !a.clipper.shows; if !a.clipper.shows { a.clipper.plays = .None }; a.ui.again = true }
+    if a.ui.button("Record", face: .Bar, icon: "record", tight: true, off: true, tip: later(6)) {}
+    let at = a.clipper.at
+    if a.ui.button("First Picture", face: .Bar, icon: "to-start", tight: true, off: none, tip: "First picture") { a.scrub_to(0) }
+    if a.ui.button("Previous Picture", face: .Bar, icon: "step-back", tight: true, off: none, tip: "Previous picture (,)") { a.scrub_to(if at == 0 { c.sprites.len() - 1 } else { at - 1 }) }
+    if a.ui.button("Play Clip", face: .Bar, icon: if a.clipper.plays.is_some() { "pause" } else { "play" }, tight: true, on: a.clipper.plays.is_some(), off: none, tip: "Plays the clip (Space)") { a.play_clip() }
+    if a.ui.button("Next Picture", face: .Bar, icon: "step", tight: true, off: none, tip: "Next picture (.)") { a.scrub_to((at + 1) % c.sprites.len()) }
+    if a.ui.button("Last Picture", face: .Bar, icon: "to-end", tight: true, off: none, tip: "Last picture") { a.scrub_to(c.sprites.len() - 1) }
+    a.ui.fill()
+    a.ui.group(w: .Px(42.0 * a.text_part()), pad: gui.Edges { r: 3.0 })
+    let now = at.to_f64()
+    if a.ui.number("picture number", mut now, low: 0.0, high: std.num.max(c.sprites.len(), 1).to_f64() - 1.0, step: 1.0, off: none) { a.scrub_to(std.f64.round(std.f64.max(now, 0.0)).to_u64()) }
+    a.ui.close()
+    a.ui.end_bar()
+
+    a.ui.bar(a.ui.key("clip bar"), 3.0, 2.0)
+    let list = a.ui.key("clips")
+    let clips = a.clips_on(a.clipper.object)
+    if !clips.contains(a.clipper.path) { clips.push(a.clipper.path.clone()) }
+    let title = asset_name(a.clipper.path)
+    let button = a.ui.button_id(title)
+    if a.ui.button(title, face: .Bar, arrow: true, tip: "Choose another clip of the object, or make a new one") { a.below(list, button) }
+    let lines: Vec<gui.Item<ClipLine>> = []
+    for i in 0..clips.len() { lines.push(gui.Item { text: asset_name(clips[i]), act: .Some(.Show(i)), on: .Some(clips[i] == a.clipper.path) }) }
+    lines.push(gui.Item { line: true })
+    lines.push(gui.Item { text: "Create New Clip…", icon: "plus", act: .Some(.New) })
+    lines.push(gui.Item { text: "Show in Project", act: .Some(.Reveal) })
+    if a.ui.menu(list, move lines) is .Some(x) {
+        match x {
+            .Show(i) => { let p = clips[i].clone(); a.open_clip(p) }
+            .New => a.ask_clip(making, button)
+            .Reveal => { let p = a.clipper.path.clone(); a.show_file(p) }
+        }
+    }
+    a.ui.fill()
+    a.ui.text("Samples", color: .Some(t.text_dim))
+    a.ui.group(w: .Px(42.0 * a.text_part()), pad: gui.Edges { l: 3.0, r: 3.0 })
+    let samples = c.samples
+    if a.ui.number("samples", mut samples, low: 0.01, high: 1000.0, step: 1.0) { a.set_samples(samples) }
+    a.ui.close()
+    a.ui.end_bar()
+
+    a.ui.group(dir: .Column, w: gui.GROW, h: gui.GROW, pad: gui.edges(6.0), gap: 6.0, clip: true)
+    a.ui.group(w: gui.GROW, gap: 5.0, y: .Middle)
+    a.ui.icon("c-sprite", gui.WHITE, a.ui.icon_size())
+    let who = if a.clipper.object == 0 { asset_name(a.clipper.path) } else { a.doc.scene.name(a.clipper.object) }
+    a.ui.text("$who : Sprite", w: gui.GROW)
+    a.ui.close()
+    a.ui.group(w: gui.GROW, x: .Middle, pad: gui.Edges { t: 4.0 })
+    let _ = a.ui.button("Add Property", off: true, tip: later(6))
+    a.ui.close()
+    if !none { a.ui.text("${c.sprites.len()} pictures, ${scene.number_text(std.f64.round(c.length() * 100.0) / 100.0)} s${if c.loops { ", again and again" } else { ", once" }}", color: .Some(t.text_dim), wrap: true, w: gui.GROW) }
+    a.ui.close()
+    a.ui.bar(a.ui.key("clip foot"), 4.0, 2.0)
+    a.ui.fill()
+    let _ = a.ui.button("Dopesheet", face: .Bar, on: true, tip: "The pictures on a line of time")
+    let _ = a.ui.button("Curves", face: .Bar, off: true, tip: later(6))
+    a.ui.end_bar()
+}
+
+/// The seconds and the picture within its second, such as 1:05.
+priv fn sample_text(i: u64, samples: f64) -> str {
+    let whole = std.num.max(std.f64.round(samples).to_u64(), 1)
+    let rest = i % whole
+    "${i / whole}:${if rest < 10 { "0" } else { "" }}$rest"
+}
+
+/// The right side: the time above, and the pictures below it.
+priv fn App.clip_line(mut a: App) needs { Desk } {
+    let t = a.ui.theme
+    let c = a.clip_now()
+    let n = c.sprites.len()
+    let id = a.ui.key("pictures")
+    let top = a.ui.key("time")
+    let r = a.ui.rect(id)
+    let z = a.text_part()
+    let free = !a.ui.is_covered()
+    let (mx, my) = { let (x, y) = a.ui.mouse(); (x - r.x, y - r.y) }
+
+    // The wheel zooms around the mouse. The middle button, or Alt with the left one, moves the row.
+    let m = a.ui.touch(id)
+    let high = a.ui.touch(top)
+    let turned = a.ui.input.scroll_y
+    if (m.over || high.over) && turned != 0.0 && free {
+        let new = std.f32.clamp(a.clipper.wide * std.f32.pow(1.15, std.f32.clamp(turned, -5.0, 5.0)), 6.0, 160.0)
+        let under = (mx + a.clipper.left - PAD) / a.clipper.wide
+        a.clipper.left = under * new + PAD - mx
+        a.clipper.wide = new
+        a.ui.input.scroll_y = 0.0
+        a.ui.again = true
+    }
+    if m.over && free && (a.ui.input.pressed[2] || m.pressed && a.ui.input.mods.alt) { a.clipper.pan = true }
+    if !(a.ui.input.down[0] || a.ui.input.down[2]) { a.clipper.pan = false }
+    if a.clipper.pan { a.ui.cursor = .Hand; a.clipper.left -= a.ui.input.dx / a.ui.scale }
+    let wide = a.clipper.wide
+    a.clipper.left = std.f32.clamp(a.clipper.left, 0.0, std.f32.max(n.to_f32() * wide + PAD * 2.0 - std.f32.max(r.w * 0.6, 40.0), 0.0))
+    // While it plays, the row follows the line.
+    if a.clipper.plays.is_some() && r.w > 60.0 { let x = a.clipper.at.to_f32() * wide + PAD - a.clipper.left; if x < 0.0 || x + wide > r.w { a.clipper.left = std.f32.max(a.clipper.at.to_f32() * wide, 0.0) } }
+    let left = PAD - a.clipper.left
+    let under = std.f32.max((mx - left) / wide, 0.0)
+
+    // The time. A click or a drag moves the line.
+    a.ui.open(top, dir: .Stack, w: gui.GROW, h: .Px(std.f32.round(20.0 * z)), solid: true, clip: true, fill: t.bar)
+    a.ui.name(top, "Time of the clip")
+    if high.pressed && free && n > 0 { a.clipper.scrub = true; a.ui.take_keys(id) }
+    if !a.ui.input.down[0] { a.clipper.scrub = false }
+    if a.clipper.scrub { let to = std.f32.floor(under).to_u64(); if to != a.clipper.at || !a.clipper.shows { a.scrub_to(to) } }
+    let tall = std.f32.round(20.0 * z)
+    let whole = std.num.max(std.f64.round(c.samples).to_u64(), 1)
+    let steps = [1u64, 2, 5, 10, 20, 50, 100, 200, 500, 1000, 5000]
+    let every = 10000u64
+    for s in steps { if s.to_f32() * wide >= 42.0 * z { every = s; break } }
+    // Whole seconds are where people look first.
+    if every > 1 && whole % every != 0 { let k = whole; while k.to_f32() * wide < 42.0 * z { k *= 2 }; if wide * (whole / 2).to_f32() >= 42.0 * z && whole % 2 == 0 { every = whole / 2 } else { every = k } }
+    let from = std.f32.floor(std.f32.max(-left / wide, 0.0)).to_u64()
+    for i in from..from + std.f32.ceil(std.f32.max(r.w, 0.0) / wide).to_u64() + 2 {
+        let x = std.f32.round(left + i.to_f32() * wide)
+        let main = i % every == 0
+        if !main && wide < 7.0 { continue }
+        a.ui.draw_line(x, if main { tall * 0.35 } else { tall * 0.72 }, x, tall, 1.0, gui.fade(t.text, if main { 0.45 } else { 0.22 }))
+        if main { a.ui.draw_text(sample_text(i, c.samples), x + 3.0, tall * 0.42, 0.0, a.ui.text_size * 0.86, t.text_dim) }
+    }
+    let line = left + a.clipper.at.to_f32() * wide
+    let color = if a.clipper.shows { t.accent } else { gui.fade(t.text, 0.7) }
+    if n > 0 { a.ui.draw_box(gui.Rect { x: line, y: 0.0, w: std.f32.max(wide, 2.0), h: tall }, gui.fade(color, 0.28)) }
+    a.ui.close()
+
+    // The pictures.
+    a.ui.open(id, dir: .Stack, w: gui.GROW, h: gui.GROW, solid: true, clip: true, fill: t.inner)
+    a.ui.name(id, "Pictures of the clip")
+    let side = std.f32.min(56.0 * z, std.f32.max(r.h - 16.0, 16.0))
+    let y = 8.0f32
+    a.ui.draw_box(gui.Rect { x: 0.0, y, w: std.f32.max(r.w, 0.0), h: side }, gui.fade(t.text, 0.04))
+    let on: Option<u64> = if m.over && free && my >= y && my < y + side && mx >= left && under.to_u64() < n { .Some(under.to_u64()) } else { .None }
+    for i in from..std.num.min(n, from + std.f32.ceil(std.f32.max(r.w, 0.0) / wide).to_u64() + 2) {
+        let x = left + i.to_f32() * wide
+        let chosen = a.clipper.chosen.contains(i)
+        let box = gui.Rect { x: x + 1.0, y, w: std.f32.max(wide - 2.0, 2.0), h: side }
+        a.ui.draw_box(box, if chosen { gui.fade(t.accent, 0.45) } else if on == .Some(i) { gui.fade(t.text, 0.16) } else { gui.fade(t.text, 0.09) }, radius: 3.0)
+        if wide >= 12.0 {
+            let (w, h) = (box.w - 6.0, side - 6.0)
+            if !a.draw_face(c.sprites[i], gui.Rect { x: box.x + 3.0, y: y + 3.0, w, h }) { a.ui.draw_icon("c-sprite", box.x + box.w * 0.5 - 8.0, y + side * 0.5 - 8.0, 16.0, gui.fade(gui.WHITE, 0.4)) }
+        }
+    }
+    if n > 0 { let x = std.f32.round(line); a.ui.draw_line(x, 0.0, x, std.f32.max(r.h, 0.0), 1.0, color) } else { a.ui.draw_text("Drag sprites here. Each one shows for one sample.", std.f32.max(r.w, 0.0) * 0.5, y + side + 24.0, 0.5, a.ui.text_size, t.text_dim) }
+    if on is .Some(i) { if a.carry.files.is_empty() { a.ui.tip(id, "${asset_name(c.sprites[i])}\n${sample_text(i, c.samples)}") } }
+
+    // Pictures that are dropped or moved go where the light line is.
+    let to = std.num.min(std.f32.floor(under + 0.5).to_u64(), n)
+    let brings = are_pictures(a.carry.files) && a.ui.within(id) && free
+    if brings { a.carry.fits = true; if a.carry.dropped { let files = a.carry.files.clone(); a.add_pictures(files, to) } }
+    a.pick_pictures(id, m, on, to)
+    if brings || a.clipper.going { let x = std.f32.round(left + to.to_f32() * wide); a.ui.draw_line(x, y - 3.0, x, y + side + 3.0, 2.0, t.accent) }
+    a.ui.close()
+
+    let menu = a.ui.key("picture menu")
+    if m.right && free {
+        if on is .Some(i) { if !a.clipper.chosen.contains(i) { a.clipper.chosen = [i]; a.clipper.last = i } }
+        let (x, y) = a.ui.mouse()
+        a.ui.take_keys(id)
+        a.ui.show_popup(menu, x, y)
+    }
+    let some = !a.clipper.chosen.is_empty()
+    let lines: Vec<gui.Item<PictureLine>> = [
+        gui.Item { text: "Duplicate", act: .Some(.Repeat), off: !some, tip: "The same picture shows for longer" }, gui.Item { text: "Delete", act: .Some(.Delete), off: !some }, gui.Item { line: true }
+        gui.Item { text: "Select All", act: .Some(.All), off: n == 0 }, gui.Item { text: "Reverse Order", act: .Some(.Reverse), off: n < 2 }
+    ]
+    if a.ui.menu(menu, move lines) is .Some(x) { match x { .Repeat => a.repeat_pictures(), .Delete => a.delete_pictures(), .All => a.clipper.chosen = [i for i in 0..n], .Reverse => a.reverse_pictures() } }
+}
+
+/// Clicks choose pictures, and drags move what is chosen. `on` is the picture under the mouse, and `to`
+/// the gap that is nearest.
+priv fn App.pick_pictures(mut a: App, id: u64, m: gui.Touch, on: Option<u64>, to: u64) {
+    let mods = a.ui.input.mods
+    if m.pressed && !a.clipper.pan {
+        a.ui.take_keys(id)
+        if on is .Some(i) {
+            if mods.shift { let (p, q) = (std.num.min(i, a.clipper.last), std.num.max(i, a.clipper.last)); a.clipper.chosen = [i for i in p..q + 1] } else if mods.ctrl || mods.cmd {
+                if a.clipper.chosen.contains(i) { a.clipper.chosen.retain({ x => x != i }) } else { a.clipper.chosen.push(i) }
+                a.clipper.last = i
+            } else { if !a.clipper.chosen.contains(i) { a.clipper.chosen = [i] }; a.clipper.last = i }
+        } else { a.clipper.chosen = [] }
+        a.ui.again = true
+    }
+    if m.held && m.dragged && !a.clipper.chosen.is_empty() && !a.clipper.pan { a.clipper.going = true }
+    if a.clipper.going && a.ui.input.take_key(gui.ESCAPE).is_some() { a.clipper.going = false; a.ui.again = true }
+    if m.clicked && !a.clipper.going && !mods.shift && !mods.ctrl && !mods.cmd { if on is .Some(i) { a.clipper.chosen = [i] } }
+    if m.double { if on is .Some(i) { a.scrub_to(i) } }
+    if !a.ui.input.down[0] && a.clipper.going { a.clipper.going = false; a.move_pictures(to) }
+}
+
+/// Space plays, and the comma and the period go from picture to picture.
+priv fn App.clip_keys(mut a: App) {
+    if !a.has_focus(.Animation) || a.ui.focus != 0 || a.ui.is_covered() || a.clipper.path.is_empty() { return }
+    let n = a.clip_now().sprites.len()
+    if n == 0 { return }
+    if a.ui.input.take_key(' ').is_some() { a.play_clip() }
+    if a.ui.input.take_key(',').is_some() { a.scrub_to(if a.clipper.at == 0 { n - 1 } else { a.clipper.at - 1 }) }
+    if a.ui.input.take_key('.').is_some() { a.scrub_to((a.clipper.at + 1) % n) }
+}

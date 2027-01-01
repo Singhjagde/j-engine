@@ -49,6 +49,16 @@ fn App.palette_button(mut a: App, path: str) {
     a.ui.close()
 }
 
+/// The Inspector of a clip shows its first picture and leads to the window where all of them are.
+fn App.clip_button(mut a: App, path: str) {
+    let first = if a.stage.assets.get_view(path) is .Some(x) { a.kinds.clip(x.part).sprites.get_cloned(0) ?? "" } else { "" }
+    a.ui.group(w: gui.GROW, pad: gui.edges(8.0), y: .Middle, gap: 8.0)
+    if !first.is_empty() { a.sprite_picture(first, 48.0) }
+    a.ui.fill()
+    if a.ui.button("Open Animation") { a.clipper.object = 0; a.open_clip(path); a.open_win(.Animation) }
+    a.ui.close()
+}
+
 /// How the three signs of a rule show: anything, the same tile, and no such tile.
 priv fn next_sign(s: u8) -> u8 { if s == '.' { '#' } else if s == '#' { 'x' } else { '.' } }
 

@@ -19,7 +19,7 @@ fn App.run(mut a: App, act: Act) needs { Desk } {
 
         .Undo => if a.edits_sprites() { a.sprites.undo(); a.ui.again = true } else { a.undo() }
         .Redo => if a.edits_sprites() { a.sprites.redo(); a.ui.again = true } else { a.redo() }
-        .SelectAll => { if a.has_focus(.Project) { let all = [r.path.clone() for r in a.work.files.rows]; a.choose_files(all) } else { let all = [x.0 for x in a.doc.scene.order({ _ => true })]; a.choose(all) } }
+        .SelectAll => { if a.has_focus(.Animation) { a.clipper.chosen = [i for i in 0..a.clip_now().sprites.len()]; a.ui.again = true } else if a.has_focus(.Project) { let all = [r.path.clone() for r in a.work.files.rows]; a.choose_files(all) } else { let all = [x.0 for x in a.doc.scene.order({ _ => true })]; a.choose(all) } }
         .DeselectAll => a.choose([])
         .SelectChildren => { let all: Vec<u64> = []; for id in a.doc.chosen { for k in a.doc.scene.family(id) { if !all.contains(k) { all.push(k) } } }; a.choose(all) }
         .SelectRoot => { let id = a.active_copy(); a.choose([id]) }
@@ -33,9 +33,9 @@ fn App.run(mut a: App, act: Act) needs { Desk } {
         .Copy => { let _ = a.copy_objects() }
         .Paste => { let text = a.clip.clone(); a.paste_objects(text, false) }
         .PasteInside => { let text = a.clip.clone(); a.paste_objects(text, true) }
-        .Duplicate => { if files { a.duplicate_files() } else { a.duplicate_objects() } }
+        .Duplicate => { if a.has_pictures() { a.repeat_pictures() } else if files { a.duplicate_files() } else { a.duplicate_objects() } }
         .Rename => { if files { let path = a.chosen_file(); a.layout.open(.Project, a.dock_room()); a.start_file_name(path) } else { let id = a.doc.active(); a.layout.open(.Hierarchy, a.dock_room()); a.rename_object(id) } }
-        .Delete => { if a.has_cells() { a.delete_cells() } else if files { a.ask_trash() } else { a.delete_objects() } }
+        .Delete => { if a.has_cells() { a.delete_cells() } else if a.has_pictures() { a.delete_pictures() } else if files { a.ask_trash() } else { a.delete_objects() } }
         .Frame => a.frame_chosen()
         .LockView => { let n = a.view_at(); a.frame_chosen(); a.views[n].follow = if a.views[n].follow == a.doc.active() { 0 } else { a.doc.active() } }
         .Search => a.show(.Search)

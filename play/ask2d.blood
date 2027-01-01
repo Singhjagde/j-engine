@@ -108,3 +108,85 @@ fn Game.flat_under(g: Game, ray: Ray) -> Option<(u64, f64)> {
     }
     best
 }
+
+// Sprites and animation
+
+/// The picture that the object shows.
+pub fn Game.sprite(mut g: Game, of: GameObject = ME) -> Sprite { Sprite { path: as_text(g.get("SpriteRenderer", "sprite", of)) } }
+/// Shows another picture. Give the script a field of the type `play.Sprite` to choose it in the Inspector.
+pub fn Game.set_sprite(mut g: Game, sprite: Sprite, of: GameObject = ME) { g.set("SpriteRenderer", "sprite", .Asset(sprite.path.clone()), of) }
+/// Mirrors the picture from left to right, and with `y` upside down. Somebody who walks to the left is
+/// `g.set_flip(true)`.
+pub fn Game.set_flip(mut g: Game, x: bool, y: bool = false, of: GameObject = ME) { g.set_flag("SpriteRenderer", "flip_x", x, of); g.set_flag("SpriteRenderer", "flip_y", y, of) }
+
+/// Plays a clip of the object's Animation component, by its name: `g.play_animation("Run")`. Without a
+/// name it plays the first one. A clip that plays already just goes on, so this may be called in every
+/// frame.
+pub fn Game.play_animation(mut g: Game, name: str = "", of: GameObject = ME) {
+    let id = g.who(of)
+    if id == 0 { return }
+    g.look_for_clips([id])
+    let now = g.plays.get_cloned(id)
+    if now.is_none() { g.complain("\"${g.scene.name(id)}\" has no component \"Animation\"."); return }
+    let all = g.clips_of(id)
+    let at = if name.is_empty() { 0 } else { all.find_index({ c => c == name || clip_name(c) == name }) ?? all.len() }
+    if at >= all.len() || all[at].is_empty() {
+        g.complain("The Animation of \"${g.scene.name(id)}\" has no clip \"$name\". It has: ${std.text.join([clip_name(c) for c in all], ", ")}.")
+        return
+    }
+    if now is .Some(p) { if p.on && p.clip == all[at] { return } }
+    g.begin_clip(id, all[at])
+}
+/// Stops the animation. The picture that shows stays.
+pub fn Game.stop_animation(mut g: Game, of: GameObject = ME) { let id = g.who(of); if g.plays.get_cloned(id) is .Some(p) { p.on = false; g.plays.insert(id, p) } }
+/// Whether an animation plays, or the one with this name. One that does not loop ends by itself.
+pub fn Game.is_animation_playing(mut g: Game, name: str = "", of: GameObject = ME) -> bool { let id = g.who(of); if g.plays.get_cloned(id) is .Some(p) { p.on && (name.is_empty() || p.clip == name || clip_name(p.clip) == name) } else { false } }
+/// How fast animations of the object run: 2 is twice as fast, and below zero they run backward.
+pub fn Game.set_animation_speed(mut g: Game, speed: f64, of: GameObject = ME) { g.set_number("Animation", "speed", speed, of) }
+
+// Tilemaps
+
+priv fn Game.tiles_of(mut g: Game, of: GameObject) -> Option<(u64, Tiles)> {
+    let id = g.who(of)
+    if id == 0 { return .None }
+    if g.boards.get_cloned(id) is .Some(t) { return .Some((id, t)) }
+    let o = g.scene.copy_of(id)
+    let .Some(i) = o.part(g.kinds.find("Tilemap") ?? 0) else { g.complain("\"${g.scene.name(id)}\" has no component \"Tilemap\"."); return .None }
+    let t = Tiles { board: g.kinds.board(o.parts[i]) }
+    g.boards.insert(id, t.clone())
+    .Some((id, t))
+}
+/// The cell of a tilemap at a place of the scene. `of` is the object with the Tilemap.
+pub fn Game.world_to_cell(mut g: Game, at: math.DVec3, of: GameObject = ME) -> Cell {
+    let id = g.who(of)
+    let l = g.scene.lattice(g.kinds, id)
+    let p = (g.scene.matrix(id).mul(l.lies()).try_inverse() ?? math.DMat4.IDENTITY).transform_point3(at)
+    let c = l.cell(math.DVec2 { x: p.x, y: p.y })
+    Cell { x: c.0.to_i64(), y: c.1.to_i64() }
+}
+/// The place of the middle of a cell.
+pub fn Game.cell_to_world(mut g: Game, cell: Cell, of: GameObject = ME) -> math.DVec3 {
+    let id = g.who(of)
+    let l = g.scene.lattice(g.kinds, id)
+    let (x, y) = cell_numbers(cell)
+    g.scene.matrix(id).mul(l.lies()).transform_point3(l.middle(x, y).extend(0.0))
+}
+priv fn cell_numbers(c: Cell) -> (i32, i32) { (std.num.clamp(c.x, -1_000_000, 1_000_000).to_i32(), std.num.clamp(c.y, -1_000_000, 1_000_000).to_i32()) }
+/// Whether a cell has a tile.
+pub fn Game.has_tile(mut g: Game, cell: Cell, of: GameObject = ME) -> bool { !g.get_tile(cell, of).path.is_empty() }
+/// The tile in a cell. Its `path` is empty where there is none.
+pub fn Game.get_tile(mut g: Game, cell: Cell, of: GameObject = ME) -> Tile {
+    let id = g.who(of)
+    if !g.boards.contains(id) && g.tiles_of(of).is_none() { return Tile {} }
+    let (x, y) = cell_numbers(cell)
+    if g.boards.get_view(id) is .Some(t) { if t.board.at(x, y) is .Some(q) { return Tile { path: q.0.clone() } } }
+    Tile {}
+}
+/// Puts a tile into a cell, or takes it away with `play.Tile {}`. Others bump into the new tiles from the
+/// next step of physics on.
+pub fn Game.set_tile(mut g: Game, cell: Cell, tile: Tile, of: GameObject = ME) {
+    let id = g.who(of)
+    if !g.boards.contains(id) && g.tiles_of(of).is_none() { return }
+    let (x, y) = cell_numbers(cell)
+    if g.boards.shift_remove(id) is .Some(t) { t.board.put(x, y, tile.path); t.changed = true; g.boards.insert(id, t) }
+}

@@ -7,7 +7,7 @@ import { fileURLToPath } from 'node:url'
 const home = path.dirname(path.dirname(fileURLToPath(import.meta.url)))
 const guide = path.join(home, 'docs', 'SCRIPTING.md')
 const MARK = '## Everything that scripts can do\n'
-const types = ['GameObject', 'Prefab', 'Ray', 'RaycastHit', 'Collision', 'ForceMode', 'Touches', 'Color', 'TextAsset', 'ME', 'NONE']
+const types = ['GameObject', 'Prefab', 'Ray', 'RaycastHit', 'Collision', 'ForceMode', 'Touches', 'Color', 'Cell', 'Sprite', 'Tile', 'TextAsset', 'ME', 'NONE']
 const named = text => text.replace(new RegExp(`(?<![.\\w])(${types.join('|')})(?!\\w)`, 'g'), 'play.$1')
 
 /** A function as scripts write it: `g.find(name: str) -> play.GameObject`. */

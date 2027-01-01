@@ -23,15 +23,16 @@ fn flat_rough_of(k: scene.Kinds, p: scene.Part) -> physics2d.Rough {
     physics2d.Rough { rub: k.number(p, "friction"), bounce: k.number(p, "bounciness"), rub_by: flat_mix_of(k.picked(p, "friction_combine")), bounce_by: flat_mix_of(k.picked(p, "bounce_combine")) }
 }
 
-/// Gives a game what 2D physics reads from files: its materials, the tiles, and the outlines of the
-/// pictures on them.
+/// Gives a game what it reads from files besides scripts: animations, the materials of 2D physics, the
+/// tiles, and the outlines of the pictures on them.
 fn App.hand_flat_files(mut a: App) needs { Desk } {
     // Many sprites lie on one sheet, which is read only once.
     let last = ReadSheet {}
     for path in a.work.files.all.clone() {
         let kind = asset_kind(path)
-        if kind != "physics 2d" && kind != "tile" && kind != "rule tile" && kind != "animated tile" { continue }
+        if kind != "physics 2d" && kind != "tile" && kind != "rule tile" && kind != "animated tile" && kind != "animation" { continue }
         let .Some(part) = a.part_now(path, kind) else { continue }
+        if kind == "animation" { a.run.take_data(path, write_asset(a.kinds, part)); continue }
         if kind == "physics 2d" { a.run.flat.surfaces.insert(path.clone(), flat_rough_of(a.kinds, part)); continue }
         let .Some(look) = a.kinds.tile_look(part) else { continue }
         a.run.flat.tiles.insert(path.clone(), part)

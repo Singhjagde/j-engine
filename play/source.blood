@@ -264,6 +264,9 @@ priv fn Script.shown_as(s: Script, f: Field, type: str) -> str {
         "play.GameObject" => "object GameObject"
         "play.Prefab" => "asset prefab"
         "play.Texture" => "asset texture"
+        "play.Sprite" => "asset sprite"
+        "play.AnimationClip" => "asset animation"
+        "play.Tile" => "asset tile"
         "play.AudioClip" => "asset sound"
         "play.Material" => "asset material"
         "play.Mesh" => "asset mesh"
@@ -336,7 +339,7 @@ priv fn take_code(type: str, x: str) -> str {
     match type {
         "f64" => "play.as_number($x)", "f32" | "i64" | "i32" | "i16" | "i8" | "u64" | "u32" | "u16" | "u8" => "play.as_number($x).to_$type()"
         "bool" => "play.as_flag($x)", "str" => "play.as_text($x)", "math.DVec3" => "play.as_vector($x)", "math.Vec3" => "play.as_vector($x).to_f32()", "play.Color" => "play.as_color($x)"
-        "play.GameObject" => "play.as_object($x)", "play.Prefab" | "play.Texture" | "play.AudioClip" | "play.Material" | "play.Mesh" | "play.TextAsset" => "$type { path: play.as_text($x) }"
+        "play.GameObject" => "play.as_object($x)", "play.Prefab" | "play.Texture" | "play.Sprite" | "play.AnimationClip" | "play.Tile" | "play.AudioClip" | "play.Material" | "play.Mesh" | "play.TextAsset" => "$type { path: play.as_text($x) }"
         _ => ""
     }
 }
@@ -344,7 +347,7 @@ priv fn show_code(type: str, x: str) -> str {
     match type {
         "f64" => "scene.Value.Number($x)", "f32" | "i64" | "i32" | "i16" | "i8" | "u64" | "u32" | "u16" | "u8" => "scene.Value.Number($x.to_f64())"
         "bool" => "scene.Value.On($x)", "str" => "scene.Value.Text($x.clone())", "math.DVec3" => "scene.Value.Vector(scene.four($x))", "math.Vec3" => "scene.Value.Vector(scene.four(math.DVec3.from_f32($x)))", "play.Color" => "play.color_value($x)"
-        "play.GameObject" => "scene.Value.Object($x.id)", "play.Prefab" | "play.Texture" | "play.AudioClip" | "play.Material" | "play.Mesh" | "play.TextAsset" => "scene.Value.Asset($x.path.clone())"
+        "play.GameObject" => "scene.Value.Object($x.id)", "play.Prefab" | "play.Texture" | "play.Sprite" | "play.AnimationClip" | "play.Tile" | "play.AudioClip" | "play.Material" | "play.Mesh" | "play.TextAsset" => "scene.Value.Asset($x.path.clone())"
         _ => ""
     }
 }

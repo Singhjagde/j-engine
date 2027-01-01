@@ -148,7 +148,7 @@ pub fn all_acts() -> Vec<ActInfo> {
 
     row(mut a, .NextWin, "next_window", "Window", "Next Window", "", 0, ctrl(gui.TAB))
     row(mut a, .LastWin, "previous_window", "Window", "Previous Window", "", 0, ctrl_shift(gui.TAB))
-    for (w, keys) in [(Win.Scene, ctrl('1')), (.Game, ctrl('2')), (.Inspector, ctrl('3')), (.Hierarchy, ctrl('4')), (.Project, ctrl('5')), (.Console, ctrl_shift('C')), (.Lighting, ctrl('9')), (.Profiler, ctrl('7')), (.Statistics, .None), (.SpriteEditor, .None), (.TilePalette, .None)] {
+    for (w, keys) in [(Win.Scene, ctrl('1')), (.Game, ctrl('2')), (.Inspector, ctrl('3')), (.Hierarchy, ctrl('4')), (.Project, ctrl('5')), (.Console, ctrl_shift('C')), (.Lighting, ctrl('9')), (.Profiler, ctrl('7')), (.Statistics, .None), (.SpriteEditor, .None), (.TilePalette, .None), (.Animation, ctrl('6'))] {
         row(mut a, .Show(w), "window_${w.title()}", "Window", w.title(), w.icon(), 0, keys)
     }
     let names = layout_names()

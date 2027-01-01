@@ -121,7 +121,7 @@ fn App.show_scene(mut a: App, mut g: gfx.Gpu, n: u64) needs { Desk } {
         let angle = a.prefs.number("Scene View", "field_of_view")
         let f = Frame { eye: a.views[n].eye_now(angle, a.tools.layers), w: r.w, h: r.h, at: math.Vec3.ZERO, turn: math.Quat.IDENTITY }
         a.steer(n, id, r, f)
-        if a.carry.files.len() == 1 && a.ui.within(id) && !a.playing() { a.drop_on_view(n, r, f) }
+        if (a.carry.files.len() == 1 || are_pictures(a.carry.files)) && a.ui.within(id) && !a.playing() { a.drop_on_view(n, r, f) }
         a.glide(n)
         a.look_for_view(n, r)
         a.show_signs(n)
@@ -496,11 +496,16 @@ priv fn App.drop_on_view(mut a: App, n: u64, r: gui.Rect, f: Frame) needs { Desk
     let (x, y) = (wx - r.x, wy - r.y)
     let path = a.carry.files[0].clone()
     let kind = asset_kind(path)
-    if kind != "prefab" && kind != "material" && kind != "texture" && kind != "sprite" && kind != "script" { return }
+    if kind != "prefab" && kind != "material" && kind != "texture" && kind != "sprite" && kind != "script" && kind != "animation" { return }
+    if a.carry.files.len() > 1 {
+        a.carry.fits = true
+        if a.carry.dropped { let files = a.carry.files.clone(); let at = a.ground_under(n, f, x, y); let _ = a.animate_files(files, 0, at) }
+        return
+    }
     let hit = a.objects_at(n, f, x, y)
     let on = if hit.is_empty() { 0 } else { hit[0] }
     if on != 0 && a.takes_file(on, path) { a.carry.fits = true; if a.carry.dropped { a.give_file(on, path) }; return }
-    if kind == "material" || kind == "script" { return }
+    if kind == "material" || kind == "script" || kind == "animation" { return }
     a.carry.fits = true
     if !a.carry.dropped { return }
     a.last_view = n

@@ -171,7 +171,7 @@ fn App.make_palette(mut a: App, name: str, grid: u64) needs { Desk } {
     a.open_palette(path)
 }
 /// A name that a file can have.
-priv fn tidy_name(name: str) -> str { let out = name.trim().clone(); for c in ["/", "\\", ":", "*", "?", "\"", "<", ">", "|", "#"] { out = out.replace(c, "") }; out.trim().clone() }
+fn tidy_name(name: str) -> str { let out = name.trim().clone(); for c in ["/", "\\", ":", "*", "?", "\"", "<", ">", "|", "#"] { out = out.replace(c, "") }; out.trim().clone() }
 
 // The cells.
 

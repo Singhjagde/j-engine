@@ -58,6 +58,10 @@ pub struct Game {
     data: Map<str, scene.Part> = Map.new()
     texts: Map<str, str> = Map.new()
     stale_data: Vec<str> = []
+    /// Animation clips by their files, what each object plays, and tilemaps that scripts work on now.
+    clips: Map<str, scene.Clip> = Map.new()
+    plays: Map<u64, Playing> = Map.new()
+    boards: Map<u64, Tiles> = Map.new()
     /// Whether somebody wants to know what frames cost, what this one cost so far, and when physics began.
     counts: bool = false
     costs: Costs = Costs {}
@@ -153,6 +157,8 @@ pub fn Game.begin(mut g: Game, move s: scene.Scene) {
     g.notes.clear()
     g.touched.clear()
     g.moved.clear()
+    g.plays.clear()
+    g.boards.clear()
     g.due.clear()
     g.due_moved.clear()
     g.runs.clear()
@@ -191,6 +197,7 @@ pub fn Game.begin(mut g: Game, move s: scene.Scene) {
     let all = [x.0 for x in g.scene.order({ _ => true })]
     g.take_in(all)
     g.take_in_flat(all)
+    g.look_for_clips(all)
     g.fresh = all
 }
 
@@ -218,6 +225,7 @@ pub fn Game.frame(mut g: Game, time: f64, f: (mut Game, Call) -> ()) {
     g.ring_timers(f)
     // What scripts look at after everybody moved is already between two steps of physics.
     g.hear()
+    g.animate(step)
     g.smooth(g.rest / every)
     g.smooth_flat(g.rest / every)
     g.hand_over()
@@ -251,13 +259,16 @@ pub fn Game.fixed(mut g: Game, every: f64, f: (mut Game, Call) -> ()) {
 /// Keeps what changed in the scene for whoever draws it.
 fn Game.hand_over(mut g: Game) {
     let (touched, moved) = g.scene.take_news()
+    g.look_for_clips(touched)
     for id in touched { g.touched.push(id); if !g.types.is_empty() { g.fresh.push(id) } }
     for id in moved { g.moved.push(id) }
 }
 
 /// Notes what scripts and the Inspector changed, for the next step and for whoever draws the scene.
 fn Game.hear(mut g: Game) {
+    g.settle_tiles()
     let (touched, moved) = g.scene.take_news()
+    g.look_for_clips(touched)
     for id in touched { g.touched.push(id); g.due.push(id); if !g.types.is_empty() { g.fresh.push(id) } }
     for id in moved { g.moved.push(id); g.due_moved.push(id) }
 }
