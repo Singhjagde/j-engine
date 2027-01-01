@@ -1,10 +1,12 @@
 # J Engine
 
-A free game engine with an editor that looks and works like [Godot](https://github.com/godotengine/godot)'s, written in the [Blood](https://github.com/anomalyco/blood) language. The editor runs as a program on a computer and as a page in a browser. Everything can also be done from a terminal, so that Claude Code and other AI coding tools can work with it.
+A free game engine with an editor modeled on the layout and way of working of [Unity](https://unity.com), written in the [Blood](https://github.com/anomalyco/blood) language. The editor runs as a program on a computer and as a page in a browser. Everything can also be done from a terminal, so that Claude Code and other AI coding tools can work with it.
 
-![The editor with a project open](docs/editor.png)
+![The editor with a physics scene open](docs/editor.png)
 
-**Version 0.2.0 is an early version.** The engine is built in nine stages, and the first is done.
+**This branch is unfinished work.** It replaces the window of version 0.2.0. Building scenes from objects and components, materials, lights and shadows, and Play mode with physics work. Scripts do not run inside the editor yet, and games cannot be exported from it. Some automatic tests still expect the old window and fail.
+
+The plan below is the one for version 0.2.0 and will be rewritten.
 
 | Stage | What you can do after it | |
 | --- | --- | --- |
@@ -18,9 +20,9 @@ A free game engine with an editor that looks and works like [Godot](https://gith
 | 8. Export and share | Web, Windows, Linux, Mac, Android, iPhone | |
 | 9. Prove it | Whole games, a manual, version 1.0 | |
 
-The full list is in [docs/plan](docs/plan/index.html). You cannot build a scene in the editor yet: buttons that belong to a later stage are gray and say so. Until then, the command-line tool `bengine` [makes web games from text files](#make-a-web-game-today).
+The full list is in [docs/plan](docs/plan/index.html). Buttons that belong to a later stage are gray and say so. Until then, the command-line tool `bengine` [makes web games from text files](#make-a-web-game-today).
 
-J Engine has its own code, name and icons. It is not part of the Godot project, and it does not open Godot projects.
+J Engine has its own code, name and icons. It is not made by or connected with Unity Technologies, and it does not open Unity projects.
 
 ## Open the editor
 
