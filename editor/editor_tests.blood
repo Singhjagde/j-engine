@@ -665,6 +665,9 @@ test "new scripts get good names, and bad ones are explained" {
         let id = s.makes("3D Object", "Cube")
         assert s.does("size 1280 1000\nclick \"Add Component\"\nwait 0.1\nclick \"New Script\"\nwait 0.1\nkey Ctrl+A\ntype turret\nclick \"Create and Add\"\nwait 0.2\nsee \"Turret\"")
         assert s.app.doc.scene.copy_of(id).part(s.app.kinds.find("Turret") ?? 0).is_some()
+        // A name that no component has leads there with Enter.
+        assert s.does("click \"Add Component\"\nwait 0.1\ntype healer\nwait 0.1\nkey Enter\nwait 0.1\nkey Enter\nwait 0.2\nsee \"Healer\"")
+        assert s.app.doc.scene.copy_of(id).part(s.app.kinds.find("Healer") ?? 0).is_some()
         // Names of the engine and names that are there twice are told with the file.
         s.puts("Assets/Light.blood", "namespace game\npub struct Light { x: f64 = 1.0 }\n")
         s.puts("Assets/Two/Turret.blood", "namespace game\npub struct Turret { x: f64 = 1.0 }\n")

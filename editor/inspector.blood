@@ -566,11 +566,11 @@ priv fn App.add_list(mut a: App, menu: u64, wide: f32, objects: Vec<u64>) needs 
     a.ui.end_rows(list)
     if lines.is_empty() { a.ui.group(w: gui.GROW, pad: gui.edges(8.0)); a.ui.text("No component has this name.", color: .Some(t.text_dim), wrap: true, w: gui.GROW); a.ui.close() }
     a.ui.rule()
-    let script = a.ui.row(a.ui.key("new script"), "New Script", icon: "c-script", plain: true, left: 8.0, height: row)
+    let script = a.ui.row(a.ui.key("new script"), "New Script", icon: "c-script", plain: true, left: 8.0, height: row, chosen: lines.is_empty())
     a.ui.icon("fold-shut", t.text_dim, 9.0)
     a.ui.close()
     a.ui.tip(a.ui.key("new script"), "Make a script and put it on the object")
-    if script.clicked {
+    if script.clicked || typed.entered && lines.is_empty() {
         // What people looked for and did not find is most likely the name of the new one.
         let wish = script_name(a.look.search)
         a.look.script = if script_name_problem(wish).is_empty() { wish } else { "NewScript" }
