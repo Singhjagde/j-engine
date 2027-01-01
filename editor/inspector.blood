@@ -150,7 +150,7 @@ priv fn App.part_head(mut a: App, name: str, title: str, icon: str, on: Option<b
 
 /// Position, rotation and scale.
 priv fn App.show_place(mut a: App, objects: Vec<u64>, active: u64) {
-    let e = a.part_head("transform", "Transform", "move", .None, "Where the object is, how it is turned and how large it is, seen from its parent.")
+    let e = a.part_head("transform", "Transform", "transform", .None, "Where the object is, how it is turned and how large it is, seen from its parent.")
     if e.menu { a.look.menu_of = active; a.look.menu_part = 1000; let (x, y) = a.ui.mouse(); let m = a.ui.key("part menu"); a.ui.show_popup(m, x, y) }
     if !e.open { return }
     a.ui.group(dir: .Column, w: gui.GROW, gap: 2.0, pad: gui.Edges { l: 18.0, t: 4.0, r: 6.0, b: 7.0 })

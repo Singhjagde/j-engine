@@ -415,7 +415,8 @@ priv fn Renderer.pipeline(mut r: Renderer, mut g: gfx.Gpu, what: u32) -> gfx.Pip
     let line: Vec<gfx.VertexBuffer> = [gfx.VertexBuffer { stride: 32, per_instance: true, fields: [gfx.Field { kind: .F32x3, at: 0 }, gfx.Field { kind: .F32x3, at: 12 }, gfx.Field { kind: .Color, at: 24 }, gfx.Field { kind: .F32, at: 28 }] }]
     let info = match what & 0xff00 {
         LIT => if what & CLEAR > 0 { gfx.PipelineInfo { blend: .Over, depth_write: false, ..scene } } else { scene }
-        SKY => gfx.PipelineInfo { vertex: "vs_sky", fragment: "fs_sky", layouts: [r.frame_layout], buffers: [], cull: .None, depth_write: false, depth_test: .GreaterEqual, ..scene }
+        // The sky uses no surface, but SwiftShader crashes when a layout misses anything of the shader's file.
+        SKY => gfx.PipelineInfo { vertex: "vs_sky", fragment: "fs_sky", buffers: [], cull: .None, depth_write: false, depth_test: .GreaterEqual, ..scene }
         SHADOW => gfx.PipelineInfo { shader: r.shadow_shader, fragment: "", layouts: [r.light_layout], buffers: mesh_buffers(), cull, color: .None, depth: .Depth32, depth_test: .LessEqual, depth_bias: 1, depth_bias_slope: 1.5 }
         MASK => gfx.PipelineInfo { fragment: "fs_mask", cull: .None, color: .Rgba8, depth: .None, samples: 1, ..scene }
         WIRE => gfx.PipelineInfo { fragment: "fs_wire", topology: .Lines, cull: .None, blend: .Over, depth_write: false, depth_test: .GreaterEqual, ..scene }
@@ -561,7 +562,7 @@ pub fn Renderer.draw(mut r: Renderer, mut g: gfx.Gpu, mut s: Screen, eye: Eye, w
         depth: .Some(gfx.DepthTarget { texture: s.depth, clear: .Some(0.0) })
     })
     if !help.only_wires { r.draw_batches(mut g, s, solid_batches) }
-    if eye.sky { let p = r.pipeline(mut g, SKY); g.use_pipeline(p); g.use_group(0, s.frame_group); g.draw(3, 1, 0, 0) }
+    if eye.sky { let p = r.pipeline(mut g, SKY); g.use_pipeline(p); g.use_group(0, s.frame_group); g.use_group(1, r.coats[0].group); g.draw(3, 1, 0, 0) }
     if !help.only_wires { r.draw_batches(mut g, s, clear_batches) }
     if help.wires || help.only_wires { r.draw_wires(mut g, s, solid_batches); r.draw_wires(mut g, s, clear_batches) }
     g.end()

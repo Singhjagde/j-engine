@@ -422,7 +422,10 @@ pub fn Ui.text(mut ui: Ui, s: str, look: TextLook = TextLook {}) {
 pub fn Ui.icon(mut ui: Ui, name: str, color: gfx.Color, size: f32 = 16.0) {
     let (from, to) = ui.keep(name)
     let px = std.f32.round(size * ui.scale)
-    let _ = ui.add_node(Node { id: 0, parent: NONE, style: Style {}, want: [.Px(px), .Px(px)], content: .Icon { from, to, size: px, color } })
+    // Icons with colors of their own are drawn for a dark ground. On a light one they are darker.
+    let part: f32 = if ui.theme.dark || size >= 30.0 { 1.0 } else if name.starts_with("c-") || name == "transform" || name == "prefab" || name == "material" || name == "model" || name == "variant" { 0.62 } else { 1.0 }
+    let tone = gfx.Color { r: color.r * part, g: color.g * part, b: color.b * part, a: color.a }
+    let _ = ui.add_node(Node { id: 0, parent: NONE, style: Style {}, want: [.Px(px), .Px(px)], content: .Icon { from, to, size: px, color: tone } })
 }
 
 /// Empty room.
