@@ -3,7 +3,7 @@
 | Project | Version | License | Where |
 | --- | --- | --- | --- |
 | [GLFW](https://github.com/glfw/glfw) | 3.5.1 (d9d6f0f) | zlib | `host/glfw/vendor`, in the program for computers |
-| [Noto Sans](https://github.com/notofonts/latin-greek-cyrillic), Regular and SemiBold | 2.015 | SIL Open Font License 1.1 | `assets/fonts`, in every version of the editor |
+| [Inter](https://github.com/rsms/inter), Regular and SemiBold | 4.1 | SIL Open Font License 1.1 | `assets/fonts`, in every version of the editor |
 | [JetBrains Mono](https://github.com/JetBrains/JetBrainsMono), Regular | 2.304 | SIL Open Font License 1.1 | `assets/fonts`, in every version of the editor |
 | [Box3D](https://github.com/erincatto/box3d) | v0.1.0 (8441b4a) | MIT | `feasibility/physics/vendor/box3d`, not in the engine yet |
 | [miniaudio](https://github.com/mackron/miniaudio) | 0.11.26 (877ea4a) | Public domain or MIT-0 | `feasibility/audio/vendor/miniaudio`, not in the engine yet |
