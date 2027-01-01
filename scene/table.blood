@@ -48,6 +48,8 @@ materials as Element | list asset material | [""] | What the surface looks like.
 = Lighting
 cast_shadows | pick On, Off, Two Sided, Shadows Only | On | Whether it throws shadows. With Shadows Only, nothing else of it shows.
 receive_shadows | on | true | Whether shadows of other things fall on it.
+= Additional Settings
+color | color | #ffffff | The colors of the materials are multiplied with this one, for this object alone.
 
 # SpriteRenderer | Rendering | c-sprite | Draws a picture that faces along the blue arrow, for 2D games. | one
 sprite | asset texture | | The picture. Without one it is a plain square.

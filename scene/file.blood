@@ -184,10 +184,45 @@ priv fn Scene.mend(mut s: Scene, k: Kinds, mut r: Reading) {
     }
 }
 
-priv fn Value.follow(mut v: Value, ids: Map<u64, u64>) -> bool {
+fn Value.follow(mut v: Value, ids: Map<u64, u64>) -> bool {
     match v {
         .Object(id) => { if ids.get_cloned(id) is .Some(new) { if new != id { v = .Object(new); return true } }; false }
         .List(items) => { let out = items.clone(); let changed = false; for x in mut out { if x.follow(ids) { changed = true } }; if changed { v = .List(out) }; changed }
         _ => false
     }
+}
+
+/// What a file of a project is, by its ending.
+pub fn file_kind(name: str) -> str {
+    let at = name.len()
+    while at > 0 && name.byte(at - 1) != '.' && name.byte(at - 1) != '/' { at -= 1 }
+    if at < 2 || name.byte(at - 1) != '.' { return "other" }
+    match std.text.ascii_lower_str(name[at..name.len()].clone()) {
+        "scene" => "scene", "prefab" => "prefab", "mat" => "material", "physics" => "physics", "blood" => "script", "wgsl" => "shader", "anim" => "animation"
+        "png" | "jpg" | "jpeg" | "webp" | "gif" | "bmp" | "svg" => "texture"
+        "wav" | "ogg" | "mp3" | "flac" => "sound"
+        "glb" | "gltf" | "obj" | "fbx" => "mesh"
+        "md" | "txt" | "json" | "csv" => "text"
+        "ttf" | "otf" => "font"
+        _ => "other"
+    }
+}
+/// The table's name for a kind of file that holds settings, or nothing.
+pub fn settings_kind(kind: str) -> str { match kind { "material" => "Material", "physics" => "PhysicsMaterial", _ => "" } }
+
+/// A file with the settings of one thing, such as a material.
+pub fn Kinds.save_part(k: Kinds, p: Part, engine: str) -> str {
+    let text = "\"engine\": ${std.json.encode(engine)}${k.write(p)}"
+    std.json.format_pretty("{$text}") ?? "{}"
+}
+
+/// Reads a file that `save_part` wrote. What it cannot use is told in `problems`.
+pub fn Kinds.load_part(k: Kinds, name: str, text: str, mut problems: Vec<str>) -> Part fails { Trouble } {
+    let bytes = std.bytes.of_str(text)
+    check(bytes)?
+    let c = std.json.Cursor.new(bytes)
+    if (c.kind() ?? .Null) != .Object { fail Trouble { why: "This file holds no settings." } }
+    let p = k.make(name)
+    while (c.next_field() ?? .None) is .Some(f) { let key = (f.key_str() ?? "").clone(); if key != "engine" { k.take(mut p, key, f.value, mut problems) } }
+    p
 }

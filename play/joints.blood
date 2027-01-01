@@ -15,7 +15,7 @@ fn Game.join_all(mut g: Game) {
     }
 }
 
-priv const DEGREE: f64 = 0.017_453_292_519_943_295
+const DEGREE: f64 = 0.017_453_292_519_943_295
 
 priv fn Game.join(mut g: Game, id: u64, p: scene.Part, name: u64) {
     let .Some(own) = g.bodies.get_cloned(id) else { return }

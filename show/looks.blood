@@ -1,0 +1,94 @@
+/// What the renderer needs to know about materials, lamps, cameras and the sky, from their components.
+namespace show
+
+pub fn color_of(c: scene.Four) -> gfx.Color { gfx.Color { r: c.x.to_f32(), g: c.y.to_f32(), b: c.z.to_f32(), a: c.w.to_f32() } }
+
+/// What the card needs to know about a material.
+pub fn surface_of(k: scene.Kinds, p: scene.Part, picture: u64, bumps: u64) -> render.Surface {
+    let (tiling, offset) = (k.vector(p, "tiling"), k.vector(p, "offset"))
+    let shader = k.picked(p, "shader")
+    let face = k.picked(p, "render_face")
+    let clear = k.picked(p, "surface_type") == "Transparent"
+    let glows = k.on(p, "emission") && shader != "Unlit"
+    render.Surface {
+        color: color_of(k.vector(p, "base_color")), metal: if shader == "Lit" { k.number(p, "metallic").to_f32() } else { 0.0 }, smooth: k.number(p, "smoothness").to_f32()
+        glow: if glows { color_of(k.vector(p, "emission_color")) } else { gfx.Color { a: 1.0 } }, glow_strength: k.number(p, "emission_intensity").to_f32()
+        picture, bumps, bump_depth: k.number(p, "normal_scale").to_f32()
+        repeat_x: tiling.x.to_f32(), repeat_y: tiling.y.to_f32(), move_x: offset.x.to_f32(), move_y: offset.y.to_f32()
+        kind: match shader { "Lit" => 0.0, "Simple Lit" => 1.0, _ => 2.0 }, holes: if k.on(p, "alpha_clipping") { std.f32.max(k.number(p, "threshold").to_f32(), 0.001) } else { 0.0 }
+        clear, front: face != "Back", back: face != "Front", shaded: k.on(p, "receive_shadows")
+    }
+}
+
+pub fn lamp_of(k: scene.Kinds, p: scene.Part, here: math.DMat4) -> render.Lamp {
+    let shadows = k.picked(p, "shadows")
+    render.Lamp {
+        kind: match k.picked(p, "type") { "Directional" => .Sun, "Spot" => .Spot, _ => .Point }, position: here.w_axis.truncate().to_f32(), ahead: here.z_axis.truncate().normalize_or_zero().to_f32()
+        color: color_of(k.vector(p, "color")), strength: k.number(p, "intensity").to_f32(), range: k.number(p, "range").to_f32()
+        inner: k.number(p, "inner_spot_angle").to_f32(), outer: k.number(p, "outer_spot_angle").to_f32(), shadows: shadows != "No Shadows", soft: shadows == "Soft Shadows", dark: k.number(p, "strength").to_f32()
+    }
+}
+
+pub fn air_of(k: scene.Kinds, p: scene.Part) -> render.Air {
+    let source = k.picked(p, "source")
+    let plain = source == "Color"
+    render.Air {
+        sky: color_of(k.vector(p, "sky_tint")), edge: color_of(k.vector(p, "horizon")), ground: color_of(k.vector(p, "ground")), sky_strength: k.number(p, "exposure").to_f32(), sun_size: k.number(p, "sun_size").to_f32()
+        from: if plain { .Plain } else if source == "Gradient" { .Gradient } else { .Sky }, strength: k.number(p, "intensity_multiplier").to_f32()
+        above: color_of(k.vector(p, if plain { "ambient_color" } else { "sky_color" })), beside: color_of(k.vector(p, "equator_color")), below: color_of(k.vector(p, "ground_color")), mirror: k.number(p, "reflection_intensity").to_f32()
+        fog: if !k.on(p, "fog") { .None } else { match k.picked(p, "fog_mode") { "Linear" => .Linear, "Exponential" => .Thick, _ => .Thicker } }, fog_color: color_of(k.vector(p, "fog_color"))
+        fog_density: k.number(p, "fog_density").to_f32(), fog_start: k.number(p, "fog_start").to_f32(), fog_end: k.number(p, "fog_end").to_f32()
+        curve: match k.picked(p, "tonemapping") { "None" => .None, "ACES" => .Film, _ => .Neutral }, bloom: k.number(p, "bloom").to_f32(), bloom_from: k.number(p, "bloom_threshold").to_f32()
+        exposure: k.number(p, "post_exposure").to_f32(), contrast: k.number(p, "contrast").to_f32(), saturation: k.number(p, "saturation").to_f32(), vignette: k.number(p, "vignette").to_f32()
+    }
+}
+
+/// What a camera component sees from where its object stands.
+pub fn eye_of(k: scene.Kinds, p: scene.Part, here: math.DMat4) -> render.Eye {
+    let turn = math.DQuat.from_mat3(math.DMat3.from_cols(here.x_axis.truncate().normalize_or_zero(), here.y_axis.truncate().normalize_or_zero(), here.z_axis.truncate().normalize_or_zero()))
+    let near = k.number(p, "near").to_f32()
+    render.Eye {
+        position: here.w_axis.truncate().to_f32(), turn: turn.to_f32(), angle: k.number(p, "field_of_view").to_f32(), flat: k.picked(p, "projection") == "Orthographic", half: k.number(p, "size").to_f32()
+        near, far: std.f32.max(k.number(p, "far").to_f32(), near + 0.01), mask: k.bits(p, "culling_mask"), sky: k.picked(p, "background_type") == "Skybox", back: color_of(k.vector(p, "background"))
+        post: k.on(p, "post_processing"), shadows: k.on(p, "render_shadows")
+    }
+}
+
+/// The box in the scene around everything that an object and those inside it show.
+pub fn Stage.box_of(st: Stage, r: render.Renderer, s: scene.Scene, id: u64) -> Option<(math.Vec3, math.Vec3)> {
+    let out: Option<(math.Vec3, math.Vec3)> = .None
+    for t in st.world.things {
+        if t.id != id && !s.is_inside(t.id, id) { continue }
+        let shape = r.shape(t.shape)
+        for c in box_corners(shape.low, shape.high) {
+            let p = t.matrix.transform_point3(c)
+            out = if out is .Some(b) { .Some((b.0.min(p), b.1.max(p))) } else { .Some((p, p)) }
+        }
+    }
+    out
+}
+pub fn box_corners(low: math.Vec3, high: math.Vec3) -> Vec<math.Vec3> {
+    [math.Vec3 { x: if i & 1 == 0 { low.x } else { high.x }, y: if i & 2 == 0 { low.y } else { high.y }, z: if i & 4 == 0 { low.z } else { high.z } } for i in 0u32..8u32]
+}
+
+/// A camera of the scene: what it sees, and its part of the picture from 0 to 1, from the bottom left.
+@derive(Copy, Eq) pub struct Shot { eye: render.Eye, x: f32, y: f32, w: f32, h: f32, order: f64, id: u64 }
+
+/// The cameras of a scene that are on, those with a higher number later and so in front.
+pub fn cameras(s: scene.Scene, k: scene.Kinds) -> Vec<Shot> {
+    let kind = k.find("Camera") ?? 0
+    let out: Vec<Shot> = []
+    for (id, _) in s.order({ _ => true }) {
+        let .Some(o) = s.objects.get_view(id) else { continue }
+        let .Some(at) = o.part(kind) else { continue }
+        if !o.parts[at].on || !s.is_on(id) { continue }
+        let p = o.parts[at]
+        let v = k.vector(p, "viewport_rect")
+        let (x, y) = (std.f64.clamp(v.x, 0.0, 1.0).to_f32(), std.f64.clamp(v.y, 0.0, 1.0).to_f32())
+        let (w, h) = (std.f32.min(std.f64.clamp(v.z, 0.0, 1.0).to_f32(), 1.0 - x), std.f32.min(std.f64.clamp(v.w, 0.0, 1.0).to_f32(), 1.0 - y))
+        if w <= 0.0 || h <= 0.0 { continue }
+        out.push(Shot { eye: eye_of(k, p, s.matrix(id)), x, y, w, h, order: k.number(p, "priority"), id })
+    }
+    out.sort_by_key({ s => std.f64.round(s.order * 1000.0).to_i64() })
+    out
+}

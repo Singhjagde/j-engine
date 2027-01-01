@@ -1,0 +1,354 @@
+/// How the editor and a game with scripts talk. Such a game is a program of its own, so that a mistake in
+/// a script can never take the editor with it. Pieces of bytes go to and fro through two pipes, each with
+/// its length in front: the editor sends one for every frame, and the game answers with what changed.
+namespace play
+
+/// Writes numbers, texts and parts of a scene as bytes.
+pub struct Out { bytes: Vec<u8> = [] }
+pub fn Out.byte(mut o: Out, x: u8) { o.bytes.push(x) }
+pub fn Out.flag(mut o: Out, x: bool) { o.bytes.push(if x { 1 } else { 0 }) }
+pub fn Out.small(mut o: Out, x: u32) { o.bytes.push_u32_le(x) }
+pub fn Out.big(mut o: Out, x: u64) { o.bytes.push_u64_le(x) }
+pub fn Out.number(mut o: Out, x: f64) { o.bytes.push_u64_le(x.to_bits()) }
+pub fn Out.count(mut o: Out, n: u64) { o.bytes.push_u32_le(n.to_u32()) }
+pub fn Out.text(mut o: Out, x: str) { o.count(x.len()); for i in 0..x.len() { o.bytes.push(x.byte(i)) } }
+pub fn Out.vector(mut o: Out, v: math.DVec3) { o.number(v.x); o.number(v.y); o.number(v.z) }
+pub fn Out.ids(mut o: Out, list: Vec<u64>) { o.count(list.len()); for x in list { o.big(x) } }
+
+/// Reads them again. Once something is missing, everything else is 0.
+pub struct In { bytes: Vec<u8>, at: u64 = 0, short: bool = false }
+priv fn In.room(mut i: In, n: u64) -> bool { if i.short || i.at + n > i.bytes.len() { i.short = true }; !i.short }
+pub fn In.byte(mut i: In) -> u8 { if !i.room(1) { return 0 }; i.at += 1; i.bytes[i.at - 1] }
+pub fn In.flag(mut i: In) -> bool { i.byte() != 0 }
+pub fn In.small(mut i: In) -> u32 { if !i.room(4) { return 0 }; i.at += 4; std.bytes.load_u32_le(i.bytes, i.at - 4) }
+pub fn In.big(mut i: In) -> u64 { if !i.room(8) { return 0 }; i.at += 8; std.bytes.load_u64_le(i.bytes, i.at - 8) }
+pub fn In.number(mut i: In) -> f64 { f64.from_bits(i.big()) }
+/// How many things follow. Never more than there could be.
+pub fn In.count(mut i: In) -> u64 { let n = i.small().to_u64(); if n > i.bytes.len() - i.at { i.short = true; 0 } else { n } }
+pub fn In.text(mut i: In) -> str { let n = i.count(); if !i.room(n) { return "" }; i.at += n; std.text.from_utf8_lossy(i.bytes[i.at - n..i.at]) }
+pub fn In.vector(mut i: In) -> math.DVec3 { let x = i.number(); let y = i.number(); let z = i.number(); math.DVec3 { x, y, z } }
+pub fn In.ids(mut i: In) -> Vec<u64> { let n = i.count(); [i.big() for _ in 0..n] }
+
+/// Takes what comes through a pipe, in any portions, and gives back whole pieces.
+pub struct Pieces { bytes: Vec<u8> = [], at: u64 = 0 }
+pub fn Pieces.take(mut p: Pieces, bytes: [u8]) { for b in bytes { p.bytes.push(b) } }
+pub fn Pieces.next(mut p: Pieces) -> Option<Vec<u8>> {
+    if p.bytes.len() - p.at < 4 { return .None }
+    let n = std.bytes.load_u32_le(p.bytes, p.at).to_u64()
+    if p.bytes.len() - p.at < 4 + n { return .None }
+    let out = p.bytes.slice(p.at + 4, p.at + 4 + n)
+    p.at += 4 + n
+    // What was read goes away now and then, and at once when nothing is left.
+    if p.at == p.bytes.len() { p.bytes.clear(); p.at = 0 } else if p.at > 1 << 20 { p.bytes = p.bytes.slice(p.at, p.bytes.len()); p.at = 0 }
+    .Some(out)
+}
+/// The bytes with their length in front, ready for the pipe.
+pub fn Out.piece(o: Out) -> Vec<u8> { let out: Vec<u8> = []; out.push_u32_le(o.bytes.len().to_u32()); for b in o.bytes { out.push(b) }; out }
+
+// Parts of a scene
+
+fn Out.value(mut o: Out, v: scene.Value) {
+    match v {
+        .On(x) => { o.byte(0); o.flag(x) }
+        .Number(x) => { o.byte(1); o.number(x) }
+        .Text(x) => { o.byte(2); o.text(x) }
+        .Vector(x) => { o.byte(3); for n in [x.x, x.y, x.z, x.w] { o.number(n) } }
+        .Color(x) => { o.byte(4); for n in [x.x, x.y, x.z, x.w] { o.number(n) } }
+        .Pick(x) => { o.byte(5); o.big(x) }
+        .Bits(x) => { o.byte(6); o.small(x) }
+        .Object(x) => { o.byte(7); o.big(x) }
+        .Asset(x) => { o.byte(8); o.text(x) }
+        .List(items) => { o.byte(9); o.count(items.len()); for x in items { o.value(x) } }
+    }
+}
+fn In.value(mut i: In) -> scene.Value {
+    match i.byte() {
+        1 => .Number(i.number()), 2 => .Text(i.text()), 3 => .Vector(i.four()), 4 => .Color(i.four()), 5 => .Pick(i.big()), 6 => .Bits(i.small()), 7 => .Object(i.big()), 8 => .Asset(i.text())
+        9 => { let n = i.count(); let items: Vec<scene.Value> = []; for _ in 0..n { items.push(i.value()) }; .List(items) }
+        _ => .On(i.flag())
+    }
+}
+priv fn In.four(mut i: In) -> scene.Four { let x = i.number(); let y = i.number(); let z = i.number(); let w = i.number(); scene.Four { x, y, z, w } }
+
+fn Out.place(mut o: Out, p: scene.Place) { o.vector(p.position); o.vector(p.euler); o.number(p.turn.x); o.number(p.turn.y); o.number(p.turn.z); o.number(p.turn.w); o.vector(p.scale) }
+fn In.place(mut i: In) -> scene.Place { let position = i.vector(); let euler = i.vector(); let q = i.four(); let scale = i.vector(); scene.Place { position, euler, turn: math.DQuat { x: q.x, y: q.y, z: q.z, w: q.w }, scale } }
+priv fn Out.pairs(mut o: Out, list: Vec<(str, str)>) { o.count(list.len()); for x in list { o.text(x.0); o.text(x.1) } }
+priv fn In.pairs(mut i: In) -> Vec<(str, str)> { let n = i.count(); let out: Vec<(str, str)> = []; for _ in 0..n { let a = i.text(); let b = i.text(); out.push((a, b)) }; out }
+
+/// Components go by their names, since the two sides number them differently, and values by their order.
+fn Out.part(mut o: Out, k: scene.Kinds, p: scene.Part) {
+    o.text(if p.kind == 0 { p.name.clone() } else { k.list[p.kind].name.clone() })
+    o.flag(p.on)
+    o.count(p.values.len())
+    for v in p.values { o.value(v) }
+    o.pairs(p.rest)
+}
+fn In.part(mut i: In, k: scene.Kinds) -> scene.Part {
+    let name = i.text()
+    let on = i.flag()
+    let n = i.count()
+    let values: Vec<scene.Value> = []
+    for _ in 0..n { values.push(i.value()) }
+    let rest = i.pairs()
+    let kind = k.find(name) ?? 0
+    // Both sides know the same table, except when something is out of date.
+    if kind != 0 && k.list[kind].fields.len() != values.len() { values = k.make_at(kind).values }
+    scene.Part { kind, on, values, rest, name: if kind == 0 { name } else { "" } }
+}
+fn Out.object(mut o: Out, k: scene.Kinds, x: scene.Object) {
+    o.big(x.id)
+    o.text(x.name)
+    o.flag(x.on)
+    o.flag(x.still)
+    o.text(x.tag)
+    o.big(x.layer)
+    o.big(x.parent)
+    o.ids(x.kids)
+    o.place(x.place)
+    o.count(x.parts.len())
+    for p in x.parts { o.part(k, p) }
+    o.flag(x.link.is_some())
+    if x.link is .Some(l) { o.text(l.file); o.big(l.id) }
+    o.pairs(x.rest)
+}
+fn In.object(mut i: In, k: scene.Kinds) -> scene.Object {
+    let x = scene.Object { id: i.big() }
+    x.name = i.text()
+    x.on = i.flag()
+    x.still = i.flag()
+    x.tag = i.text()
+    x.layer = std.num.min(i.big(), 31)
+    x.parent = i.big()
+    x.kids = i.ids()
+    x.place = i.place()
+    let n = i.count()
+    for _ in 0..n { x.parts.push(i.part(k)) }
+    if i.flag() { let file = i.text(); let id = i.big(); x.link = .Some(scene.Link { file, id }) }
+    x.rest = i.pairs()
+    x
+}
+
+/// What changed in a scene: whole objects, places, objects that are gone, and the list of the first
+/// ones. Both sides send the same.
+fn Out.changes(mut o: Out, k: scene.Kinds, s: scene.Scene, touched: Vec<u64>, moved: Vec<u64>, roots: bool) {
+    let done: Map<u64, bool> = Map.new()
+    let (whole, gone, went) = (Vec<u64>.new(), Vec<u64>.new(), Vec<u64>.new())
+    for id in touched { if id != 0 && !done.contains(id) { done.insert(id, true); if s.has(id) { whole.push(id) } else { gone.push(id) } } }
+    let light = touched.contains(0)
+    for id in moved { if !done.contains(id) { done.insert(id, true); if s.has(id) { went.push(id) } } }
+    o.ids(gone)
+    o.count(whole.len())
+    for id in whole { if s.objects.get_view(id) is .Some(x) { o.object(k, x) } }
+    o.count(went.len())
+    for id in went { o.big(id); o.place(s.place(id)) }
+    o.flag(light)
+    if light { o.part(k, s.light) }
+    o.flag(roots)
+    if roots { o.ids(s.roots) }
+}
+
+/// Takes changes over into a scene. Objects in `kept` keep what they are, and those in `still` their
+/// place, because this side changed them in the meantime.
+fn In.changes(mut i: In, k: scene.Kinds, mut s: scene.Scene, kept: Map<u64, bool>, still: Map<u64, bool>) {
+    for id in i.ids() { if !kept.contains(id) { s.touched.push(id); let _ = s.objects.shift_remove(id) } }
+    let n = i.count()
+    for _ in 0..n {
+        let x = i.object(k)
+        if i.short || x.id == 0 || kept.contains(x.id) { continue }
+        if still.contains(x.id) { x.place = s.place(x.id) }
+        let id = x.id
+        s.touched.push(id)
+        s.objects.insert(id, x)
+    }
+    let n = i.count()
+    for _ in 0..n { let id = i.big(); let p = i.place(); if !i.short && !still.contains(id) && s.has(id) { s.moved.push(id); let _ = s.objects.modify(id, { mut o => o.place = p }) } }
+    if i.flag() { s.light = i.part(k); s.touched.push(0) }
+    if i.flag() { s.roots = [id for id in i.ids() if s.has(id)] }
+    s.version += 1
+}
+
+// What the editor sends
+
+/// A game begins: everything that it needs to know.
+pub fn start_piece(k: scene.Kinds, s: scene.Scene, g: Game) -> Out {
+    let o = Out {}
+    o.byte(1)
+    let r = g.rules
+    for x in [r.every, r.most, r.pace, r.bounce_from, r.calm_below, g.wide, g.high] { o.number(x) }
+    o.vector(r.pull)
+    o.big(r.rounds)
+    o.text(r.surface)
+    o.count(r.meets.len())
+    for m in r.meets { o.small(m) }
+    o.count(g.layers.len())
+    for l in g.layers { o.text(l) }
+    o.count(g.input.axes.len())
+    for a in g.input.axes { o.text(a.name); o.number(a.speed); for keys in [a.back.clone(), a.ahead.clone()] { o.count(keys.len()); for x in keys { o.small(x) } } }
+    o.count(g.prefs.len())
+    for (key, v) in g.prefs.entries() { o.text(key); o.text(v) }
+    o.count(g.prefabs.len())
+    for (key, v) in g.prefabs.entries() { o.text(key); o.text(v) }
+    o.count(g.surfaces.len())
+    for (key, v) in g.surfaces.entries() { o.text(key); o.number(v.sliding); o.number(v.resting); o.number(v.bounce); o.byte(mix_number(v.rub_by)); o.byte(mix_number(v.bounce_by)) }
+    o.count(g.meshes.len())
+    for name in g.meshes.keys_view() {
+        o.text(name)
+        if g.meshes.get_view(name) is .Some(m) { o.count(m.points.len()); for p in m.points { o.small(p.x.to_bits()); o.small(p.y.to_bits()); o.small(p.z.to_bits()) }; o.count(m.corners.len()); for c in m.corners { o.small(c) } }
+    }
+    o.big(s.next)
+    o.part(k, s.light)
+    o.ids(s.roots)
+    o.count(s.objects.len())
+    for id in s.objects.keys_view() { if s.objects.get_view(id) is .Some(x) { o.object(k, x) } }
+    o
+}
+priv fn mix_number(m: physics.Mix) -> u8 { match m { .Average => 0, .Smallest => 1, .Product => 2, .Largest => 3 } }
+priv fn mix_at(n: u8) -> physics.Mix { match n { 1 => .Smallest, 2 => .Product, 3 => .Largest, _ => .Average } }
+
+/// The next frame: how much time passed, what was pressed, and what somebody changed in the editor.
+pub fn frame_piece(k: scene.Kinds, s: scene.Scene, g: Game, time: f64, chosen: u64, touched: Vec<u64>, moved: Vec<u64>) -> Out {
+    let o = Out {}
+    o.byte(2)
+    o.number(time)
+    let i = g.input
+    for keys in [i.pressed.clone(), i.released.clone(), i.down.clone()] { o.count(keys.len()); for x in keys { o.small(x) } }
+    for x in [i.x, i.y, i.dx, i.dy, i.wheel, g.wide, g.high] { o.number(x) }
+    o.text(i.text)
+    o.flag(i.inside)
+    o.flag(i.locked)
+    o.big(chosen)
+    o.changes(k, s, touched, moved, !touched.is_empty())
+    o
+}
+
+// What the game does with it
+
+/// Reads one piece, does what it says, and returns the answer.
+pub fn Game.serve(mut g: Game, move bytes: Vec<u8>, f: (mut Game, Call) -> ()) -> Vec<u8> {
+    let i = In { bytes }
+    match i.byte() {
+        1 => g.read_start(mut i)
+        2 => {
+            let time = i.number()
+            let n = i.count()
+            g.input.pressed = [i.small() for _ in 0..n]
+            let n = i.count()
+            g.input.released = [i.small() for _ in 0..n]
+            let n = i.count()
+            g.input.down = [i.small() for _ in 0..n]
+            g.input.x = i.number()
+            g.input.y = i.number()
+            g.input.dx = i.number()
+            g.input.dy = i.number()
+            g.input.wheel = i.number()
+            g.wide = i.number()
+            g.high = i.number()
+            g.input.text = i.text()
+            g.input.inside = i.flag()
+            g.input.locked = i.flag()
+            let chosen = i.big()
+            i.changes(g.kinds, mut g.scene, Map.new(), Map.new())
+            g.frame(time, f)
+            if chosen != 0 { g.show_scripts(chosen, f); g.hear() }
+        }
+        _ => {}
+    }
+    g.answer().piece()
+}
+
+priv fn Game.read_start(mut g: Game, mut i: In) {
+    let r = Rules {}
+    r.every = i.number()
+    r.most = i.number()
+    r.pace = i.number()
+    r.bounce_from = i.number()
+    r.calm_below = i.number()
+    g.wide = i.number()
+    g.high = i.number()
+    r.pull = i.vector()
+    r.rounds = i.big()
+    r.surface = i.text()
+    let n = i.count()
+    r.meets = [i.small() for _ in 0..n]
+    g.rules = r
+    let n = i.count()
+    g.layers = [i.text() for _ in 0..n]
+    let n = i.count()
+    g.input = Input { axes: [] }
+    for _ in 0..n { let name = i.text(); let speed = i.number(); let n = i.count(); let back = [i.small() for _ in 0..n]; let n = i.count(); let ahead = [i.small() for _ in 0..n]; g.input.axes.push(Axis { name, back, ahead, speed }) }
+    g.prefs.clear()
+    let n = i.count()
+    for _ in 0..n { let key = i.text(); let v = i.text(); g.prefs.insert(key, v) }
+    g.prefabs.clear()
+    g.models.clear()
+    let n = i.count()
+    for _ in 0..n { let key = i.text(); let v = i.text(); g.prefabs.insert(key, v) }
+    g.surfaces.clear()
+    let n = i.count()
+    for _ in 0..n { let key = i.text(); let sliding = i.number(); let resting = i.number(); let bounce = i.number(); let rub_by = mix_at(i.byte()); let bounce_by = mix_at(i.byte()); g.surfaces.insert(key, physics.Rough { sliding, resting, bounce, rub_by, bounce_by }) }
+    g.meshes.clear()
+    let n = i.count()
+    for _ in 0..n {
+        let name = i.text()
+        let m = render.Shape {}
+        let n = i.count()
+        for _ in 0..n { let x = f32.from_bits(i.small()); let y = f32.from_bits(i.small()); let z = f32.from_bits(i.small()); m.points.push(math.Vec3 { x, y, z }) }
+        let n = i.count()
+        m.corners = [i.small() for _ in 0..n]
+        g.meshes.insert(name, m)
+    }
+    let s = scene.Scene { next: i.big() }
+    s.light = i.part(g.kinds)
+    s.roots = i.ids()
+    let n = i.count()
+    for _ in 0..n { let x = i.object(g.kinds); let id = x.id; if !i.short { s.objects.insert(id, x) } }
+    g.begin(s)
+    g.sent_roots = g.scene.roots.clone()
+}
+
+priv fn Game.answer(mut g: Game) -> Out {
+    let o = Out {}
+    o.byte(1)
+    let (touched, moved) = g.take_news()
+    let roots = g.scene.roots != g.sent_roots
+    if roots { g.sent_roots = g.scene.roots.clone() }
+    o.changes(g.kinds, g.scene, touched, moved, roots)
+    let notes = std.mem.take(mut g.notes)
+    o.count(notes.len())
+    for n in notes { o.byte(match n.tone { .Message => 0, .Warning => 1, .Error => 2 }); o.big(n.object); o.text(n.text) }
+    o.flag(g.input.locked)
+    o.text(std.mem.take(mut g.wanted_scene))
+    o.flag(g.ends)
+    o.flag(g.prefs_changed)
+    if g.prefs_changed { g.prefs_changed = false; o.count(g.prefs.len()); for (key, v) in g.prefs.entries() { o.text(key); o.text(v) } }
+    o.number(g.time)
+    o.number(g.rules.pace)
+    o
+}
+
+// What the editor does with the answer
+
+/// What a game says after a frame, besides the changes in the scene.
+pub struct Heard { notes: Vec<Note> = [], locked: bool = false, scene: str = "", ends: bool = false, prefs: Option<Map<str, str>> = .None, time: f64 = 0.0, pace: f64 = 1.0 }
+
+/// Takes the changes over into the editor's copy of the scene. `touched` and `moved` are those that the
+/// editor made since it sent its last piece; they win.
+pub fn read_answer(k: scene.Kinds, mut s: scene.Scene, move bytes: Vec<u8>, touched: Vec<u64>, moved: Vec<u64>) -> Heard {
+    let i = In { bytes }
+    let _ = i.byte()
+    let kept: Map<u64, bool> = Map.new()
+    let still: Map<u64, bool> = Map.new()
+    for id in touched { kept.insert(id, true) }
+    for id in moved { still.insert(id, true) }
+    i.changes(k, mut s, kept, still)
+    let h = Heard {}
+    let n = i.count()
+    for _ in 0..n { let tone = i.byte(); let object = i.big(); let text = i.text(); h.notes.push(Note { tone: match tone { 0 => .Message, 1 => .Warning, _ => .Error }, text, object }) }
+    h.locked = i.flag()
+    h.scene = i.text()
+    h.ends = i.flag()
+    if i.flag() { let all: Map<str, str> = Map.new(); let n = i.count(); for _ in 0..n { let key = i.text(); let v = i.text(); all.insert(key, v) }; h.prefs = .Some(all) }
+    h.time = i.number()
+    h.pace = i.number()
+    h
+}

@@ -19,7 +19,8 @@ fn game(k: scene.Kinds, move s: scene.Scene) -> Game {
     g.begin(s)
     g
 }
-fn Game.run(mut g: Game, seconds: f64) { for _ in 0..std.f64.round(seconds * 50.0).to_u64() { g.frame(0.02) } }
+fn Game.go(mut g: Game, seconds: f64) { g.frame(seconds) { _, _ => () } }
+fn Game.run(mut g: Game, seconds: f64) { for _ in 0..std.f64.round(seconds * 50.0).to_u64() { g.frame(0.02) { _, _ => () } } }
 
 test "a cube falls onto a plane and lies there" {
     let k = kinds()
@@ -97,7 +98,7 @@ test "what scripts move takes along what stands on it" {
     let wall = s.add(thing(k, "Wall", "Cube", "BoxCollider", at(10.0, 0.0, 0.0), 0.0))
     let g = game(k, s)
     g.run(0.5)
-    for n in 1u64..101u64 { g.scene.set_position(lift, at(0.0, n.to_f64() * 0.02, 0.0)); g.frame(0.02) }
+    for n in 1u64..101u64 { g.scene.set_position(lift, at(0.0, n.to_f64() * 0.02, 0.0)); g.go(0.02) }
     assert near(g.scene.position(box).y, 3.0, 0.05)
     // A wall that a script puts under something else catches it.
     g.scene.set_position(wall, at(0.0, -5.0, 8.0))
@@ -141,7 +142,7 @@ test "the game knows who met whom" {
     let ball = s.add(thing(k, "Ball", "Sphere", "SphereCollider", at(0.0, 5.0, 0.0), 1.0))
     let g = game(k, s)
     let told: Vec<str> = []
-    for _ in 0..100 { g.frame(0.02); for m in g.meetings { if m.what != .Stays { told.push("${m.what} ${g.scene.name(m.one)} ${g.scene.name(m.two)} ${m.trigger}") } } }
+    for _ in 0..100 { g.go(0.02); for m in g.meetings { if m.what != .Stays { told.push("${m.what} ${g.scene.name(m.one)} ${g.scene.name(m.two)} ${m.trigger}") } } }
     assert told.len() == 3
     assert told[0].contains("Starts") && told[0].contains("Zone") && told[0].contains("Ball") && told[0].ends_with("true")
     assert told[1].contains("Ends")
@@ -165,7 +166,7 @@ test "a door hangs on its hinge, and a weak joint breaks and is gone" {
     let lamp = s.add(lamp)
     let g = game(k, s)
     let low = 9.0
-    for _ in 0..100 { g.frame(0.02); low = std.f64.min(low, g.scene.position(door).y); assert near(g.scene.position(door).distance(at(0.0, 5.0, 0.0)), 1.0, 0.02) }
+    for _ in 0..100 { g.go(0.02); low = std.f64.min(low, g.scene.position(door).y); assert near(g.scene.position(door).distance(at(0.0, 5.0, 0.0)), 1.0, 0.02) }
     assert low < 4.1
     assert g.scene.position(lamp).y < 0.0
     assert g.scene.copy_of(lamp).part(k.find("FixedJoint") ?? 0).is_none()
@@ -183,7 +184,7 @@ test "bodies that want it are shown between two steps" {
     let (last, same) = (1.0f64, 0u64)
     let was = 1.0
     for _ in 0..100 {
-        g.frame(0.005)
+        g.go(0.005)
         let y = g.scene.position(ball).y
         if g.time > 0.05 { assert y < last }
         last = y
@@ -204,7 +205,7 @@ test "the same game gives the same numbers, in large frames and in small ones" {
         let last = 0u64
         for i in 0u64..12u64 { last = s.add(thing(k, "Box", "Cube", "BoxCollider", at(i.to_f64() * 0.1, 1.0 + i.to_f64() * 1.2, 0.0), 1.0)) }
         let g = game(k, s)
-        while g.steps < 200 { g.frame(step) }
+        while g.steps < 200 { g.go(step) }
         out.push(g.scene.position(last).x)
     }
     assert out[0] == out[1]

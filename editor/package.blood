@@ -8,6 +8,7 @@ Package {
         Dep { name: "pack", source: .Path { path: "../pack" }, caps: [] }
         Dep { name: "render", source: .Path { path: "../render" }, caps: [] }
         Dep { name: "scene", source: .Path { path: "../scene" }, caps: [] }
+        Dep { name: "show", source: .Path { path: "../show" }, caps: [] }
         Dep { name: "physics", source: .Path { path: "../physics" }, caps: [] }
         Dep { name: "play", source: .Path { path: "../play" }, caps: [] }
         Dep { name: "math", source: .Blood, caps: [] }

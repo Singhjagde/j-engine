@@ -36,6 +36,8 @@ pub struct Input {
     values: Vec<f64> = []
     /// The mouse is hidden and stays in the window, for looking around.
     locked: bool = false
+    /// The mouse is over the picture of the game.
+    inside: bool = false
 }
 
 /// The axes that every new project of Unity has.

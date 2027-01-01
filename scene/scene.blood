@@ -281,6 +281,39 @@ pub fn Scene.move_to(mut s: Scene, ids: Vec<u64>, parent: u64, at: u64, keep: bo
     true
 }
 
+/// Brings the components of every object up to date after scripts changed. This is no step for Undo.
+pub fn Scene.renew(mut s: Scene, k: Kinds) -> bool {
+    let changed = false
+    for id in s.objects.keys_view().to_vec() {
+        let old = if s.objects.get_view(id) is .Some(o) { o.parts.any({ p => p.kind == 0 && k.find(p.name).is_some() || p.kind != 0 && (k.list[p.kind].newer != 0 || k.list[p.kind].gone) }) } else { false }
+        if !old { continue }
+        let o = s.copy_of(id)
+        for p in mut o.parts { if k.renew(p) is .Some(new) { p = new } }
+        s.fix(id, o)
+        changed = true
+    }
+    changed
+}
+
+/// Copies an object with everything inside it from another scene. Returns the new one.
+pub fn Scene.add_copy(mut s: Scene, from: Scene, id: u64, parent: u64 = 0) -> u64 {
+    let ids: Map<u64, u64> = Map.new()
+    for old in from.family(id) {
+        let o = from.copy_of(old)
+        let up = if old == id { parent } else { ids.get_cloned(o.parent) ?? parent }
+        let new = s.add(move o, up)
+        ids.insert(old, new)
+    }
+    // What pointed to one of them points to its copy.
+    for new in ids.values_view().to_vec() {
+        let o = s.copy_of(new)
+        let changed = false
+        for p in mut o.parts { for v in mut p.values { if v.follow(ids) { changed = true } } }
+        if changed { s.change(new, { mut x => x.parts = o.parts.clone() }) }
+    }
+    ids.get_cloned(id) ?? 0
+}
+
 /// Where the object stands among its brothers and sisters.
 pub fn Scene.rank(s: Scene, id: u64) -> u64 { s.kids(s.parent(id)).find_index({ k => k == id }) ?? 0 }
 

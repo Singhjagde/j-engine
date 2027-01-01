@@ -326,6 +326,14 @@ pub fn World.hit(mut w: World, body: u64, push: math.DVec3, at: math.DVec3) {
     w.bodies[body].spin = b.spin.add(easy.mul(at.sub(b.at).cross(push)))
 }
 
+/// The same for turning alone.
+pub fn World.twist(mut w: World, body: u64, push: math.DVec3) {
+    if w.bodies[body].moves != .Freely { return }
+    w.wake(body)
+    let b = w.bodies[body].clone()
+    w.bodies[body].spin = b.spin.add(b.easy.turned(b.turn.to_mat3()).mul(push))
+}
+
 /// A push that lasts for the next step, in newtons, and the same for turning. Pushes add up.
 pub fn World.force(mut w: World, body: u64, push: math.DVec3) { if w.bodies[body].asleep { w.wake(body) }; w.bodies[body].push = w.bodies[body].push.add(push) }
 pub fn World.torque(mut w: World, body: u64, twist: math.DVec3) { if w.bodies[body].asleep { w.wake(body) }; w.bodies[body].twist = w.bodies[body].twist.add(twist) }

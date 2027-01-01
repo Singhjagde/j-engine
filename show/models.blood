@@ -1,0 +1,8 @@
+/// Reads meshes that other programs saved.
+namespace show
+
+/// The shape in a model file.
+pub fn read_model(path: str, bytes: Option<Vec<u8>>) -> render.Shape fails { scene.Trouble } {
+    let .Some(_) = bytes else { fail scene.Trouble { why: "this model is missing" } }
+    fail scene.Trouble { why: "models like ${path} cannot be read yet" }
+}

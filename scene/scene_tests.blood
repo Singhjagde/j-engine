@@ -190,3 +190,32 @@ test "undo and redo bring back objects, their order and what was chosen" {
     // Choosing something else alone is one.
     assert !h.commit(mut s, "Select", [b]) && h.steps.len() == 4 && h.undo(mut s) == [a]
 }
+
+test "components of scripts follow when the script changes, goes away and comes back" {
+    let k = kinds()?
+    let first = "# Mover | Scripts | c-script | Moves. | script\nspeed | number | 1 |\nname | text | |\n"
+    assert k.set_scripts(first)?
+    assert !k.set_scripts(first)?
+    let s = scene.Scene {}
+    let p = k.make("Mover")
+    k.set(mut p, "speed", .Number(4.0))
+    k.set(mut p, "name", .Text("Bus"))
+    let id = s.add(scene.Object { name: "Bus", parts: [p] })
+    assert !s.renew(k)
+    // A field more, one gone, and one with another type.
+    assert k.set_scripts("# Mover | Scripts | c-script | Moves. | script\nspeed | whole | 2 |\nheight | number | 3 |\n")?
+    assert s.renew(k)
+    let now = s.copy_of(id).parts[0]
+    assert k.number(now, "speed") == 4.0 && k.number(now, "height") == 3.0
+    assert k.write(now) == ", \"speed\": 4, \"name\": \"Bus\""
+    // The script is gone: everything that it said stays.
+    assert k.set_scripts("")?
+    assert s.renew(k)
+    let lost = s.copy_of(id).parts[0]
+    assert lost.kind == 0 && lost.name == "Mover" && lost.rest.len() == 2
+    assert k.set_scripts(first)?
+    assert s.renew(k)
+    let back = s.copy_of(id).parts[0]
+    assert k.number(back, "speed") == 4.0 && k.text(back, "name") == "Bus" && back.rest.is_empty()
+    assert (try k.set_scripts("# Light | Scripts | c-script | Shines. | script\n")) is .Err(_)
+}

@@ -6,6 +6,7 @@ namespace scene
 @derive(Eq, Show)
 pub struct When { key: str, words: Vec<str>, not: bool }
 
+@derive(Eq)
 pub struct Field { key: str, label: str, group: str = "", type: Type, start: Value, tip: str = "", when: Option<When> = .None }
 
 pub struct Kind {
@@ -24,6 +25,11 @@ pub struct Kind {
     needs: Vec<str> = []
     /// The stage of our plan that makes it work; 0 when it works today.
     stage: u64 = 0
+    /// It comes from a script of the project, which may change or go away at any time.
+    script: bool = false
+    /// The place of its newer form, after the script got other fields. 0 for the newest one.
+    newer: u64 = 0
+    gone: bool = false
 }
 
 /// One component on an object. Settings of a scene, a material or an import have the same form.
@@ -132,7 +138,7 @@ pub fn Kinds.add(mut k: Kinds, text: str) fails { BadTable } {
             kind.label = name_words(kind.name)
             for o in cells[4].split(",") {
                 let option = o.trim()
-                if option == "one" { kind.single = true } else if option.starts_with("needs ") { kind.needs.push(option[6..option.len()].clone()) } else if option.starts_with("stage ") { kind.stage = std.num.parse_u64(option[6..option.len()]) ?? 99 } else if option.starts_with("label ") { kind.label = option[6..option.len()].clone() } else if !option.is_empty() { fail BadTable { line: l.clone(), why: "no option \"$option\"" } }
+                if option == "one" { kind.single = true } else if option == "script" { kind.script = true } else if option.starts_with("needs ") { kind.needs.push(option[6..option.len()].clone()) } else if option.starts_with("stage ") { kind.stage = std.num.parse_u64(option[6..option.len()]) ?? 99 } else if option.starts_with("label ") { kind.label = option[6..option.len()].clone() } else if !option.is_empty() { fail BadTable { line: l.clone(), why: "no option \"$option\"" } }
             }
             at = k.at.get_cloned_str(kind.name) ?? k.list.len()
             k.at.insert(kind.name.clone(), at)
@@ -159,6 +165,59 @@ pub fn Kinds.add(mut k: Kinds, text: str) fails { BadTable } {
         if (try key.find(" as ")) is .Ok(gap) { label = key[gap + 4..key.len()].clone(); key = key[0..gap].clone() }
         k.list[at].fields.push(Field { key, label, group: group.clone(), type, start, tip: cells[3].clone(), when })
     }
+}
+
+/// Takes over the table of a project's scripts. A script with other fields than before gets a new place,
+/// so that components that still have the old form stay readable until `renew` brings them up to date.
+/// Returns whether any component of a scene could need that.
+pub fn Kinds.set_scripts(mut k: Kinds, table: str) -> bool fails { BadTable } {
+    let fresh = Kinds.read(table)?
+    let changed = false
+    for i in 1..k.list.len() {
+        if !k.list[i].script || k.list[i].newer != 0 || k.list[i].gone || fresh.find(k.list[i].name).is_some() { continue }
+        k.list[i].gone = true
+        let _ = k.at.shift_remove(k.list[i].name.clone())
+        changed = true
+    }
+    for n in 1..fresh.list.len() {
+        let new = fresh.list[n].clone()
+        new.script = true
+        let now = k.find(new.name)
+        if now is .Some(at) { if !k.list[at].script { fail BadTable { line: new.name.clone(), why: "the engine has a component with this name already" } } }
+        // A form that was here before comes back to its old place.
+        let at = k.list.find_index({ x => x.script && x.name == new.name && x.fields == new.fields }) ?? k.list.len()
+        if now == .Some(at) { k.list[at].about = new.about.clone(); k.list[at].icon = new.icon.clone(); continue }
+        let name = new.name.clone()
+        if at == k.list.len() { k.list.push(new) } else { k.list[at].gone = false; k.list[at].newer = 0; k.list[at].about = new.about.clone() }
+        for i in 1..k.list.len() { if i != at && k.list[i].script && k.list[i].name == name { k.list[i].newer = at; k.list[i].gone = false } }
+        k.at.insert(name, at)
+        changed = true
+    }
+    changed
+}
+
+/// Brings a component up to date after scripts changed: to new fields, to one that nobody knows any
+/// more, or back from there. `None` when there is nothing to do.
+pub fn Kinds.renew(k: Kinds, p: Part) -> Option<Part> {
+    let lost: Vec<str> = []
+    if p.kind == 0 {
+        let .Some(at) = k.find(p.name) else { return .None }
+        let out = k.make_at(at)
+        out.on = p.on
+        for r in p.rest { let bytes = std.bytes.of_str(r.1); k.take(mut out, r.0, std.json.Cursor.new(bytes), mut lost) }
+        return .Some(out)
+    }
+    let old = k.list[p.kind]
+    if old.newer == 0 && !old.gone { return .None }
+    // What the old form said, written down: fields with their start values need no words.
+    let said: Vec<(str, str)> = []
+    for i in 0..old.fields.len() { if p.values[i] != old.fields[i].start { said.push((old.fields[i].key.clone(), p.values[i].write(old.fields[i].type))) } }
+    for r in p.rest { said.push((r.0.clone(), r.1.clone())) }
+    let .Some(at) = k.find(old.name) else { return .Some(Part { kind: 0, on: p.on, rest: said, name: old.name.clone() }) }
+    let out = k.make_at(at)
+    out.on = p.on
+    for r in said { let bytes = std.bytes.of_str(r.1); k.take(mut out, r.0, std.json.Cursor.new(bytes), mut lost) }
+    .Some(out)
 }
 
 pub fn Kinds.find(k: Kinds, name: str) -> Option<u64> { k.at.get_cloned_str(name) }

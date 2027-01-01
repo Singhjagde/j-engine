@@ -1,0 +1,359 @@
+/// The lists that the renderer draws, made from a scene and kept up to date.
+///
+/// The stage never reads a file. It says what it needs in `wants`, and whoever owns it gives the files,
+/// from a folder, a pack or anywhere else.
+namespace show
+
+/// A file with settings that is in use, such as a material: what it says, and what the card has of it.
+pub struct Asset {
+    part: scene.Part
+    surface: u64 = 0
+    /// The time of its file when it was read.
+    time: i64 = 0
+    /// The file does not have the latest values yet, and the card does not.
+    changed: bool = false
+    stale: bool = true
+    /// A new number with every change, for pictures of it.
+    stamp: u64 = 0
+}
+
+/// What a file is for: settings, a picture with colors, a picture of bumps, or a mesh.
+@derive(Copy, Eq, Show) pub enum Use { Settings, Colors, Bumps, Mesh }
+@derive(Eq, Show) pub struct Want { path: str, use_as: Use }
+
+/// The things and lamps of one object in the lists.
+@derive(Copy) struct Share { thing: u64, things: u64, lamp: u64, lamps: u64 }
+/// `Same` stands exactly where its object does, `Sized` is stretched too, and `Free` does not follow the
+/// object, or not in a simple way.
+enum Lies { Same, Sized(math.DMat4), Free }
+
+pub struct Stage {
+    world: render.World = render.World {}
+    /// The same without what the eye in the Hierarchy hides.
+    seen: render.World = render.World {}
+    /// Meshes by name.
+    shapes: Map<str, u64> = Map.new()
+    assets: Map<str, Asset> = Map.new()
+    /// The size of every picture in pixels.
+    sizes: Map<str, (u32, u32)> = Map.new()
+    priv pictures: Map<str, u64> = Map.new()
+    priv sprites: Map<str, u64> = Map.new()
+    /// The times of the other files when they were read.
+    times: Map<str, i64> = Map.new()
+    /// Files that it needs.
+    wants: Vec<Want> = []
+    /// What the renderer held before the first file of a project, and whether to go back to that.
+    priv own: Option<(u64, u64)> = .None
+    priv old: bool = false
+    priv count: u64 = 1
+    /// The surface of everything without a material, and of what has a missing one.
+    plain: u64 = 0
+    missing: u64 = 0
+    /// What the lists were made from, and a number that changes when they do.
+    priv version: u64 = 0
+    priv opened: u64 = 0
+    priv chosen: Vec<u64> = []
+    stamp: u64 = 0
+    /// The lists must be made again from nothing.
+    dirty: bool = true
+    priv shares: Map<u64, Share> = Map.new()
+    /// For each thing in the list, how it lies in its object.
+    priv lies: Vec<Lies> = []
+    /// Places in the list that nothing uses any more.
+    priv waste: u64 = 0
+    /// Objects that are different, or moved, since the lists were made.
+    priv touched: Vec<u64> = []
+    priv moved: Vec<u64> = []
+}
+
+/// What the editor adds: a number for the scene that is open, the objects that are chosen, and those
+/// that people hide in the Scene view.
+pub struct Ask { opened: u64 = 1, chosen: Vec<u64> = [], hidden: Vec<u64> = [] }
+
+/// Tells the stage what changed in the scene: objects that are different, and those that only moved.
+pub fn Stage.hear(mut st: Stage, touched: Vec<u64>, moved: Vec<u64>) {
+    for id in touched { st.touched.push(id) }
+    for id in moved { st.moved.push(id) }
+}
+
+/// Gives back what the renderer holds of files that are forgotten.
+priv fn Stage.clean(mut st: Stage, mut r: render.Renderer, mut g: gfx.Gpu) {
+    if !st.old { return }
+    if st.own is .Some(m) { r.trim(mut g, m) }
+    st.old = false
+}
+
+/// Makes what every scene needs: the built-in meshes and the two stand-in materials.
+pub fn Stage.open(mut st: Stage, mut r: render.Renderer, mut g: gfx.Gpu) {
+    if st.shapes.len() > 0 { return }
+    for n in render.shape_names() { st.shapes.insert(n.clone(), r.add_shape(mut g, render.named_shape(n) ?? render.cube())) }
+    for (n, s) in [("cone", render.cylinder(0.5, 0.0, 0.0, 1.0, 24)), ("ring", render.ring(0.012, 72)), ("disc", render.cylinder(1.0, 1.0, -0.001, 0.001, 48))] { st.shapes.insert(n.clone(), r.add_shape(mut g, s.clone())) }
+    st.plain = r.add_surface(mut g, render.Surface { color: gfx.Color { r: 0.62, g: 0.62, b: 0.62, a: 1.0 } })
+    st.missing = r.add_surface(mut g, render.Surface { color: gfx.Color { r: 1.0, g: 0.0, b: 1.0, a: 1.0 }, kind: 2.0 })
+    st.own = .Some(r.marks())
+}
+
+/// Forgets everything that came from files, so that it is read again or belongs to another project.
+pub fn Stage.forget(mut st: Stage) {
+    st.assets.clear()
+    st.pictures.clear()
+    st.sizes.clear()
+    st.sprites.clear()
+    st.times.clear()
+    st.wants.clear()
+    st.old = true
+    st.dirty = true
+}
+
+pub fn Stage.shape(st: Stage, name: str) -> u64 { st.shapes.get_cloned_str(name) ?? 0 }
+
+/// The box around a mesh, when it is known.
+pub fn Stage.mesh_box(st: Stage, r: render.Renderer, mesh: str) -> Option<(math.Vec3, math.Vec3)> {
+    let .Some(i) = st.shapes.get_cloned_str(mesh) else { return .None }
+    let s = r.shape(i)
+    .Some((s.low, s.high))
+}
+
+/// Asks for a file.
+pub fn Stage.want(mut st: Stage, path: str, use_as: Use) { let w = Want { path: path.clone(), use_as }; if !st.wants.contains(w) { st.wants.push(w) } }
+
+/// Takes a file that it asked for; `None` when there is no such file. Returns what is wrong with it.
+pub fn Stage.give(mut st: Stage, mut r: render.Renderer, mut g: gfx.Gpu, k: scene.Kinds, w: Want, bytes: Option<Vec<u8>>, time: i64) -> Vec<str> {
+    let problems: Vec<str> = []
+    st.clean(mut r, mut g)
+    st.dirty = true
+    match w.use_as {
+        .Settings => {
+            let kind = scene.settings_kind(scene.file_kind(w.path))
+            let made = try { k.load_part(kind, text_of(bytes)?, mut problems)? }
+            let a = match made { .Ok(part) => Asset { part, time }, .Err(e) => { problems.push(e.why); Asset { part: k.make(if kind.is_empty() { "Material" } else { kind }), surface: st.missing, stale: false } } }
+            st.assets.insert(w.path.clone(), a)
+            st.coat(mut r, mut g, k, w.path)
+        }
+        .Colors | .Bumps => {
+            st.times.insert(w.path.clone(), time)
+            let i: u64 = 0
+            if read_picture(bytes ?? []) is .Some(p) { i = r.add_picture(mut g, p.0, p.1, p.2, w.use_as == .Colors); st.sizes.insert(w.path.clone(), (p.0, p.1)) } else { problems.push(if bytes.is_none() { "this picture is missing" } else { "this picture cannot be read" }) }
+            st.pictures.insert(picture_key(w.path, w.use_as), i)
+            if w.use_as == .Colors { if st.sprites.get_cloned_str(w.path) is .Some(x) { r.set_surface(mut g, x, sprite_surface(i)) } }
+            // What waited for it gets its picture now.
+            for path in st.assets.keys_view().to_vec() { let _ = st.assets.modify(path, { mut a => for v in a.part.values { if v is .Asset(x) { if x == w.path { a.stale = true } } } }) }
+        }
+        .Mesh => {
+            st.times.insert(w.path.clone(), time)
+            match try { read_model(w.path, bytes)? } {
+                .Ok(s) => st.shapes.insert(w.path.clone(), r.add_shape(mut g, s))
+                .Err(e) => { problems.push(e.why); st.shapes.insert(w.path.clone(), st.shape("Cube")) }
+            }
+        }
+    }
+    ["${w.path}: $p" for p in problems]
+}
+priv fn text_of(bytes: Option<Vec<u8>>) -> str fails { scene.Trouble } {
+    let .Some(b) = bytes else { fail scene.Trouble { why: "this file is missing" } }
+    b.to_str() catch { _ => fail scene.Trouble { why: "this is not a text file" } }
+}
+priv fn picture_key(path: str, use_as: Use) -> str { if use_as == .Bumps { "bumps:$path" } else { path.clone() } }
+
+/// A picture on the card, once its file is there. 0 is a white one.
+fn Stage.picture(mut st: Stage, path: str, use_as: Use) -> u64 {
+    if path.is_empty() { return 0 }
+    if st.pictures.get_cloned_str(picture_key(path, use_as)) is .Some(i) { return i }
+    st.want(path, use_as)
+    0
+}
+
+/// The pixels of a picture file: its width, its height and four bytes for each pixel.
+pub fn read_picture(bytes: Vec<u8>) -> Option<(u32, u32, Vec<u8>)> {
+    if bytes.is_empty() { return .None }
+    let .Some(p) = (try image.decode(bytes, image.Caps {})).ok() else { return .None }
+    .Some((p.w, p.h, p.pixels.clone()))
+}
+
+/// Whether the settings in a file are known. Asks for them when they are not.
+pub fn Stage.knows(mut st: Stage, path: str) -> bool {
+    if st.assets.contains_str(path) { return true }
+    if !scene.settings_kind(scene.file_kind(path)).is_empty() { st.want(path, .Settings) }
+    false
+}
+
+/// Gives the card what a material says now.
+priv fn Stage.coat(mut st: Stage, mut r: render.Renderer, mut g: gfx.Gpu, k: scene.Kinds, path: str) {
+    let .Some(a) = st.assets.get_cloned_str(path) else { return }
+    if !a.stale { return }
+    a.stale = false
+    st.count += 1
+    a.stamp = st.count
+    if k.of(a.part).name == "Material" {
+        let (base, bumps) = (k.text(a.part, "base_map"), k.text(a.part, "normal_map"))
+        let surface = surface_of(k, a.part, st.picture(base, .Colors), st.picture(bumps, .Bumps))
+        if a.surface == 0 || a.surface == st.missing { a.surface = r.add_surface(mut g, surface) } else { r.set_surface(mut g, a.surface, surface) }
+    }
+    st.assets.insert(path.clone(), a)
+}
+
+/// Gives the card the latest values of a material that somebody changes.
+pub fn Stage.refresh(mut st: Stage, mut r: render.Renderer, mut g: gfx.Gpu, k: scene.Kinds, path: str) { st.coat(mut r, mut g, k, path) }
+
+/// The surface for a material's path.
+priv fn Stage.surface(mut st: Stage, path: str) -> u64 {
+    if path.is_empty() { return st.plain }
+    if st.assets.get_view(path) is .Some(a) { return if a.surface == 0 { st.plain } else { a.surface } }
+    // Until its file is here, nobody should see the color of a mistake.
+    if scene.file_kind(path) == "material" { st.want(path, .Settings); st.plain } else { st.missing }
+}
+
+/// The places of the components that show something in the table, and which objects are chosen.
+struct Walk { filter: u64, mesh: u64, light: u64, sprite: u64, line: u64, chosen: Vec<u64> }
+
+/// Brings the lists up to date.
+pub fn Stage.build(mut st: Stage, mut r: render.Renderer, mut g: gfx.Gpu, s: scene.Scene, k: scene.Kinds, ask: Ask) {
+    st.open(mut r, mut g)
+    st.clean(mut r, mut g)
+    for path in st.assets.keys_view().to_vec() { st.coat(mut r, mut g, k, path) }
+    let w = Walk { filter: k.find("MeshFilter") ?? 0, mesh: k.find("MeshRenderer") ?? 0, light: k.find("Light") ?? 0, sprite: k.find("SpriteRenderer") ?? 0, line: k.find("LineRenderer") ?? 0, chosen: ask.chosen.clone() }
+    if !st.dirty && st.opened == ask.opened && st.chosen == ask.chosen && st.waste * 2 < st.world.things.len() + 256 {
+        if st.touched.is_empty() && st.moved.is_empty() { st.version = s.version; return }
+        st.go_on(mut r, mut g, s, k, w)
+    } else {
+        st.dirty = false
+        st.opened = ask.opened
+        st.chosen = ask.chosen.clone()
+        st.world.things.clear()
+        st.world.lamps.clear()
+        st.shares.clear()
+        st.lies.clear()
+        st.waste = 0
+        for id in s.roots { st.walk(mut r, mut g, s, k, id, math.DMat4.IDENTITY, 0, w) }
+        st.world.air = air_of(k, s.light)
+    }
+    st.touched.clear()
+    st.moved.clear()
+    st.version = s.version
+    st.stamp += 1
+    st.leave_out(s, ask.hidden)
+}
+
+/// Makes the lists for the Scene view, without what people hid there.
+priv fn Stage.leave_out(mut st: Stage, s: scene.Scene, hidden: Vec<u64>) {
+    st.seen = render.World { things: st.world.things.clone(), lamps: st.world.lamps.clone(), air: st.world.air }
+    if hidden.len() > 0 { st.seen.things.retain({ t => !hidden.any({ h => t.id == h || s.is_inside(t.id, h) }) }) }
+}
+
+/// Changes only what belongs to the objects that are different or moved.
+priv fn Stage.go_on(mut st: Stage, mut r: render.Renderer, mut g: gfx.Gpu, s: scene.Scene, k: scene.Kinds, w: Walk) {
+    let done: Map<u64, bool> = Map.new()
+    for top in std.mem.take(mut st.touched) {
+        if top == 0 { st.world.air = air_of(k, s.light); continue }
+        if done.contains(top) { continue }
+        // Everything inside may show or hide with it. Its old things leave gaps, and new ones come last.
+        for id in (if s.has(top) { s.family(top) } else { [top] }) { done.insert(id, true); st.take_out(id) }
+        if !s.has(top) { continue }
+        let up = s.parent(top)
+        if up != 0 && !s.is_on(up) { continue }
+        let mark: u32 = 0
+        let above = up
+        while above != 0 { if w.chosen.contains(above) { mark = 2; break }; above = s.parent(above) }
+        st.walk(mut r, mut g, s, k, top, s.matrix(up), mark, w)
+    }
+    for top in std.mem.take(mut st.moved) {
+        if done.contains(top) || !s.has(top) { continue }
+        for id in s.family(top) {
+            if done.contains(id) { continue }
+            done.insert(id, true)
+            let .Some(x) = st.shares.get_cloned(id) else { continue }
+            let here = s.matrix(id)
+            let free = false
+            for i in x.thing..x.thing + x.things {
+                let now = match st.lies[i] { .Same => here, .Sized(m) => here.mul(m), .Free => { free = true; break } }
+                st.world.things[i].matrix = now.to_f32()
+            }
+            if free { st.take_out(id); st.add(mut r, mut g, s, k, id, here, if w.chosen.contains(id) { 1 } else { 0 }, w); continue }
+            for i in x.lamp..x.lamp + x.lamps { st.world.lamps[i].position = here.w_axis.truncate().to_f32(); st.world.lamps[i].ahead = here.z_axis.truncate().normalize_or_zero().to_f32() }
+        }
+    }
+}
+
+/// Empties the places of an object in the lists.
+priv fn Stage.take_out(mut st: Stage, id: u64) {
+    let .Some(x) = st.shares.get_cloned(id) else { return }
+    for i in x.thing..x.thing + x.things { st.world.things[i].shows = false; st.world.things[i].throws = false; st.world.things[i].id = 0 }
+    for i in x.lamp..x.lamp + x.lamps { st.world.lamps[i].strength = 0.0; st.world.lamps[i].shadows = false }
+    st.waste += x.things + x.lamps * 8
+    let _ = st.shares.shift_remove(id)
+}
+
+priv fn Stage.walk(mut st: Stage, mut r: render.Renderer, mut g: gfx.Gpu, s: scene.Scene, k: scene.Kinds, id: u64, above: math.DMat4, mark: u32, w: Walk) {
+    let .Some(o) = s.objects.get_view(id) else { return }
+    if !o.on { return }
+    let here = above.mul(o.place.matrix())
+    let mark: u32 = if w.chosen.contains(id) { 1 } else if mark > 0 { 2 } else { 0 }
+    if !o.parts.is_empty() { st.add(mut r, mut g, s, k, id, here, mark, w) }
+    for kid in o.kids { st.walk(mut r, mut g, s, k, kid, here, mark, w) }
+}
+
+/// Adds what one object shows.
+priv fn Stage.add(mut st: Stage, mut r: render.Renderer, mut g: gfx.Gpu, s: scene.Scene, k: scene.Kinds, id: u64, here: math.DMat4, mark: u32, w: Walk) {
+    let .Some(o) = s.objects.get_view(id) else { return }
+    let (thing, lamp) = (st.world.things.len(), st.world.lamps.len())
+    for p in o.parts {
+        if !p.on || p.kind == 0 { continue }
+        if p.kind == w.mesh {
+            let .Some(f) = o.part(w.filter) else { continue }
+            let mesh = k.text(o.parts[f], "mesh")
+            if mesh.is_empty() { continue }
+            let .Some(shape) = st.shapes.get_cloned_str(mesh) else { if scene.file_kind(mesh) == "mesh" { st.want(mesh, .Mesh) }; continue }
+            let paths = k.assets(p, "materials")
+            let casts = k.picked(p, "cast_shadows")
+            for span in 0..r.shape(shape).spans.len() {
+                let path = if paths.is_empty() { "" } else { paths[std.num.min(span, paths.len() - 1)].clone() }
+                let surface = st.surface(path)
+                st.world.things.push(render.Thing { shape, span, surface, matrix: here.to_f32(), tint: color_of(k.vector(p, "color")), layer: o.layer.to_u32() & 31, shows: casts != "Shadows Only", throws: casts != "Off", takes: k.on(p, "receive_shadows"), mark, id })
+                st.lies.push(.Same)
+            }
+        } else if p.kind == w.sprite { st.add_sprite(mut r, mut g, k, o, p, here, mark) } else if p.kind == w.line { st.add_line(mut r, mut g, k, o, p, here, mark) } else if p.kind == w.light { st.world.lamps.push(lamp_of(k, p, here)) }
+    }
+    while st.lies.len() < st.world.things.len() { st.lies.push(.Free) }
+    if st.world.things.len() > thing || st.world.lamps.len() > lamp { st.shares.insert(id, Share { thing, things: st.world.things.len() - thing, lamp, lamps: st.world.lamps.len() - lamp }) }
+}
+
+priv fn sprite_surface(picture: u64) -> render.Surface { render.Surface { kind: 2.0, clear: true, back: true, picture } }
+
+/// A picture that stands in the scene by itself.
+priv fn Stage.add_sprite(mut st: Stage, mut r: render.Renderer, mut g: gfx.Gpu, k: scene.Kinds, o: scene.Object, p: scene.Part, here: math.DMat4, mark: u32) {
+    let path = k.text(p, "sprite")
+    let picture = st.picture(path, .Colors)
+    let surface = match st.sprites.get_cloned_str(path) { .Some(x) => x, .None => { let x = r.add_surface(mut g, sprite_surface(picture)); st.sprites.insert(path.clone(), x); x } }
+    let (wide, high) = st.sizes.get_cloned_str(path) ?? (0, 0)
+    let unit = std.f64.max(k.number(p, "pixels_per_unit"), 0.01)
+    // Without a picture it is a square of one meter.
+    let (x, y) = if wide == 0 { (1.0f64, 1.0f64) } else { (wide.to_f64() / unit, high.to_f64() / unit) }
+    let size = math.DMat4.from_scale(math.DVec3 { x: if k.on(p, "flip_x") { -x } else { x }, y: if k.on(p, "flip_y") { -y } else { y }, z: 1.0 })
+    st.world.things.push(render.Thing { shape: st.shape("Quad"), surface, matrix: here.mul(size).to_f32(), tint: color_of(k.vector(p, "color")), layer: o.layer.to_u32() & 31, throws: false, mark, order: k.number(p, "order_in_layer").to_i32(), id: o.id })
+    st.lies.push(.Sized(size))
+}
+
+/// A line through points, made from thin rods with balls where they meet, so that it looks the same from
+/// every side.
+priv fn Stage.add_line(mut st: Stage, mut r: render.Renderer, mut g: gfx.Gpu, k: scene.Kinds, o: scene.Object, p: scene.Part, here: math.DMat4, mark: u32) {
+    let .List(list) = p.values[k.field(p, "positions")] else { return }
+    let free = k.on(p, "use_world_space")
+    let points: Vec<math.DVec3> = []
+    for x in list { if x is .Vector(v) { points.push(if free { v.vec3() } else { here.transform_point3(v.vec3()) }) } }
+    if k.on(p, "loop") && points.len() > 2 { points.push(points[0]) }
+    let wide = k.number(p, "width")
+    if wide <= 0.0 { return }
+    let surface = match st.sprites.get_cloned_str("line") { .Some(x) => x, .None => { let x = r.add_surface(mut g, render.Surface { kind: 2.0 }); st.sprites.insert("line", x); x } }
+    let (rod, ball) = (st.shape("Cylinder"), st.shape("Sphere"))
+    let one = render.Thing { shape: ball, surface, matrix: math.Mat4.IDENTITY, tint: color_of(k.vector(p, "color")), layer: o.layer.to_u32() & 31, mark, id: o.id }
+    let size = math.DVec3 { x: wide, y: wide, z: wide }
+    for i in 0..points.len() {
+        st.world.things.push(render.Thing { matrix: math.DMat4.from_scale_rotation_translation(size, math.DQuat.IDENTITY, points[i]).to_f32(), ..one })
+        if i == 0 { continue }
+        let way = points[i].sub(points[i - 1])
+        let long = way.length()
+        if long < 0.000001 { continue }
+        // The built-in cylinder is two meters high.
+        st.world.things.push(render.Thing { shape: rod, matrix: math.DMat4.from_scale_rotation_translation(math.DVec3 { x: wide, y: long * 0.5, z: wide }, math.DQuat.from_rotation_arc(math.DVec3.Y, way.scale(1.0 / long)), points[i].add(points[i - 1]).scale(0.5)).to_f32(), ..one })
+    }
+}

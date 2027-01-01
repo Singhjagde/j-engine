@@ -1,0 +1,13 @@
+/// Turns the objects of a scene into what the renderer draws, and keeps the meshes, pictures and
+/// materials of a project on the card. The editor shows scenes with it, and so does every finished game.
+Package {
+    name: "show"
+    deps: [
+        Dep { name: "scene", source: .Path { path: "../scene" }, caps: [] }
+        Dep { name: "render", source: .Path { path: "../render" }, caps: [] }
+        Dep { name: "gfx", source: .Path { path: "../gfx" }, caps: [] }
+        Dep { name: "math", source: .Blood, caps: [] }
+        Dep { name: "image", source: .Blood, caps: [] }
+    ]
+    caps: []
+}
