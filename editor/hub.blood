@@ -168,7 +168,7 @@ priv fn App.hub_projects(mut a: App, edge: gfx.Color) needs { Desk } {
     a.hub.chosen = if to is .Some(v) { a.projects[visible[v]].path.clone() } else { "" }
     if a.projects.is_empty() { a.show_welcome() } else {
         a.list_head(edge)
-        if visible.is_empty() { a.ui.notice("search", "Nothing found", "No project has these words in its name or path.") } else { a.list_projects(visible, if to != at { to } else { .None }, edge) }
+        if visible.is_empty() { a.ui.notice("search", "Nothing found", "No project has these words in its name or path.") } else { a.list_projects(visible, if to != at { to } else { .None }) }
     }
     if !free { return }
     if a.ui.input.take_shortcut(gui.Shortcut { key: 'N', ctrl: true }) { a.start_new_project() } else if a.ui.input.take_shortcut(gui.Shortcut { key: 'F', ctrl: true }) { a.ui.focus_on(filter) } else if a.chosen_at().is_some() {
@@ -207,7 +207,7 @@ priv fn App.list_head(mut a: App, edge: gfx.Color) {
 }
 
 /// The projects that the search leaves over. The list scrolls until the row `show` can be seen.
-priv fn App.list_projects(mut a: App, visible: Vec<u64>, show: Option<u64>, edge: gfx.Color) needs { Desk } {
+priv fn App.list_projects(mut a: App, visible: Vec<u64>, show: Option<u64>) needs { Desk } {
     let t = a.ui.theme
     let z = a.text_part()
     let height = 50.0 * z
@@ -243,7 +243,6 @@ priv fn App.list_projects(mut a: App, visible: Vec<u64>, show: Option<u64>, edge
     }
     a.ui.end_rows(list)
     if star is .Some(i) { a.projects[i].star = !a.projects[i].star; a.sort_projects(); a.save_list(); a.ui.again = true }
-    let _ = edge
     let missing = if a.chosen_at() is .Some(i) { a.projects[i].missing } else { true }
     let items: Vec<gui.Item<u8>> = [
         gui.Item { text: "Open", act: .Some(1), off: missing }, gui.Item { text: "Rename…", act: .Some(2), off: missing }, gui.Item { text: "Duplicate", act: .Some(3), off: missing }

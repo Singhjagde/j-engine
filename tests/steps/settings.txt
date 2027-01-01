@@ -1,5 +1,15 @@
-# The settings with another theme.
-click "Settings"
-wait 0.1
-click "Theme"
-wait 0.1
+# The settings in the light theme, on a screen with larger points.
+click "New project"
+click "Create project"
+wait 0.3
+click "Edit"
+click "Preferences…"
+wait 0.2
+click "General"
+wait 0.2
+click "Dark"
+wait 0.2
+click "Light"
+wait 0.3
+move 640 795
+wait 1.6

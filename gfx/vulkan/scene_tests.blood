@@ -97,7 +97,7 @@ test "lamps, glass and what the editor draws on top" {
         t.w.things.push(render.Thing { shape: t.ball, surface: glass, matrix: place(v(0.3, 0.8, -1.2), 1.6, 0.0), throws: false })
         t.w.things.push(render.Thing { shape: t.ball, surface: lamp, matrix: place(v(2.0, 1.2, -0.5), 0.2, 0.0), throws: false })
         let eye = render.Eye { position: v(0.5, 2.6, -7.0), turn: math.Quat.from_rotation_x(0.28) }
-        let help = render.Helpers { grid: .Some(render.Grid {}) }
+        let help = render.Helpers { marks: true, grid: .Some(render.Grid {}) }
         for (a, b) in [(v(-2.0, 0.0, -0.5), v(-2.0, 1.0, -0.5)), (v(-3.0, 1.5, 0.0), v(4.0, 1.5, 2.0))] { help.lines.push(render.Line { a, b, color: gfx.Color { r: 0.57, g: 0.96, b: 0.55, a: 1.0 } }) }
         let cone = t.r.add_shape(mut t.g, render.cylinder(0.12, 0.0, 0.0, 0.35, 24))
         let circle = t.r.add_shape(mut t.g, render.ring(0.02, 64))

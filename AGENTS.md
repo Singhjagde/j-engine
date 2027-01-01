@@ -9,7 +9,10 @@ J Engine is written in Blood 0.0.28. The language guide comes with Blood: `share
 The editor. Each part uses only those below it.
 
 - `apps/desktop/` and `apps/web/` with `host/page/`: the hosts. They open the window or the page, pass on input, and read and write files.
-- `editor/`: everything that people see. `app.blood` holds the state, `window.blood` the window, `manager.blood` the list of projects, `acts.blood` every command with its shortcut, `settings.blood` every setting, and `robot.blood` uses the editor from written steps.
+- `editor/`: everything that people see. `app.blood` holds the state, `window.blood` the window and its menus, `hub.blood` the list of projects, `acts.blood` every command with its shortcut, `commands.blood` what they do, and `book.blood` every setting. `doc.blood` is the open scene with its undo, `prefabs.blood` the prefabs. The windows are `tree.blood` (Hierarchy), `sceneview.blood`, `gameview.blood`, `inspector.blood`, `files.blood` (Project) and `consolewin.blood`. `robot.blood` uses the editor from written steps.
+- `play/`: runs a scene as a game, and `physics/` moves its bodies. `show/` turns a scene into what the renderer draws.
+- `render/`: the 3D renderer: materials, lights, shadows, the grid and the handles.
+- `scene/`: objects, components, prefabs, undo, and the files they are kept in. `table.blood` lists every component with its fields.
 - `gui/`: our own toolkit. Each frame describes the whole window again; `layout.blood` works out the places, `widgets.blood` and `menu.blood` hold the buttons, lists, menus and dialogs, `font.blood` draws the letters.
 - `gfx/`: drawing commands. `gfx/vulkan/` carries them out on computers and `host/page/gpu.js` in browsers.
 - `pack/`: puts `assets/` into the one file `jengine.pack`. `host/glfw/`: opens windows on computers.
@@ -52,7 +55,7 @@ node tools/page_test.mjs
 Then try it for real. For the web games, make a game in a temporary folder and run `check`, `sim`, `shot` and `export web --single`. For the editor, use it from written steps, without a window and without touching any file, and look at the picture:
 
 ```
-"bin/J Engine.exe" --hidden --memory --step 'click "Create"' --step 'type My Game' --step 'key Enter' --shot a.png
+"bin/J Engine.exe" --hidden --memory --step 'click "New project"' --step 'type My Game' --step 'key Enter' --step 'wait 0.5' --shot a.png
 ```
 
 `--step help` lists the steps.
@@ -64,6 +67,9 @@ Then try it for real. For the web games, make a game in a temporary folder and r
 - What belongs to a later stage is shown gray, with `later(stage)` as its hint. Never show a button that looks alive and does nothing.
 - The editor must work at any text size and down to a window 400 points wide. `App.room()` tells how much fits beside each other.
 - Icons are our own drawings: 16 x 16, white, in `assets/icons`. Fonts and everything else that is not ours need a license text in `assets/licenses` and a line in `THIRD_PARTY.md`.
+- Names of pop-ups count only inside the area where `ui.key` was called, so ask for the key once and keep it.
+- People undo everything they do in a scene. `App.acting` names the step; `App.frame` ends it when no mouse button is down.
+- A new component or field is a line in `scene/table.blood`, the code that uses it, and a test. Without the code it stays gray, with its stage.
 - A step of a game must be deterministic. The browser and `sim` must give the same numbers, so the engine uses no clock, and random numbers come only from `World.random`.
 - A new scene key needs three things: its entry in `engine/fields.blood` (which feeds `describe scene` and the unknown-key check), its reading code in `engine/scene.blood`, and a test.
 - The version number stands in `cli/main.blood`, `editor/project.blood` and `apps/desktop/package.blood`. A test keeps them equal.

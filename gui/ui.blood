@@ -305,13 +305,16 @@ pub fn Ui.find(ui: Ui, text: str, n: u64 = 1, covered: bool = false) -> Option<(
         left -= 1
         if left == 0 { return .Some(ui.seen[i].rect.middle()) }
     }
-    let k = ui.names.len()
+    // A whole name comes before one that only starts like this.
+    let k = ui.names.len() * 2
     while k > 0 {
         k -= 1
-        if !ui.names[k].text.starts_with(text) { continue }
+        let whole = k >= ui.names.len()
+        let name = ui.names[k % ui.names.len()]
+        if (name.text == text) != whole || !name.text.starts_with(text) { continue }
         for j in 0..ui.hits.len() {
             let h = ui.hits[j]
-            if h.id != ui.names[k].id || !covered && ui.is_behind(h.rect, j.to_u32()) { continue }
+            if h.id != name.id || !covered && ui.is_behind(h.rect, j.to_u32()) { continue }
             left -= 1
             if left == 0 { return .Some(h.rect.middle()) }
         }

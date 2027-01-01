@@ -1,7 +1,7 @@
 /// The command line. Each command returns a `Reply`, printed as text, or as JSON with --json.
 namespace bengine
 
-pub const VERSION: str = "0.2.0"
+pub const VERSION: str = "0.3.0"
 
 @derive(cli.Command)
 pub struct Cli {

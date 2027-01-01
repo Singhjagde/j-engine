@@ -1,19 +1,10 @@
-# The editor with a file chosen, a menu open and the 3D view from another side.
-click "Create"
-type My First Game
-key Enter
-wait 0.2
-right "scripts"
-click "New Text File"
-type player.txt
-key Enter
-wait 0.1
-click "player.txt" 2
-move 620 500
-key Num 7
+# The physics sample with an object chosen and the menu for new ones open.
+click "New project"
+click "3D Physics Sample"
+click "Create project"
 wait 0.5
-key Num 5
-wait 0.5
-click "Editor"
-click "Editor Layout"
-wait 0.4
+click "Ramp"
+wait 0.3
+click "GameObject"
+move "3D Object"
+wait 0.6

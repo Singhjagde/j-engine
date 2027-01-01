@@ -22,6 +22,8 @@ struct GameView {
     way: u64 = 0
     /// The Game view was made large by Play, so Stop makes it small again.
     grew: bool = false
+    /// The tab that was in front of the Game view before Play. It comes back when the game ends.
+    covered: Option<Tab> = .None
     screens: Vec<render.Screen> = []
     shots: Vec<show.Shot> = []
     drawn: Vec<(u64, show.Shot)> = []
@@ -55,6 +57,7 @@ fn App.start_playing(mut a: App) needs { Desk } {
     a.game.playing = true
     a.begin_play()
     if a.game.way < 2 {
+        a.game.covered = if a.layout.find_win(.Game) is .Some(at) { let n = a.layout.nodes[at.0]; if n.front != at.1 && n.front < n.tabs.len() { .Some(n.tabs[n.front]) } else { .None } } else { .None }
         a.open_win(.Game)
         if a.game.way == 1 && a.layout.big.is_none() { a.layout.big = a.focused; a.game.grew = true }
     }
@@ -77,6 +80,10 @@ fn App.stop_playing(mut a: App) {
     }
     a.stage.dirty = true
     if a.game.grew { a.layout.big = .None; a.game.grew = false }
+    if std.mem.replace(mut a.game.covered, .None) is .Some(tab) {
+        // Only where the Game view still covers it: people may have moved things while they played.
+        if a.layout.find(tab) is .Some(at) { let n = a.layout.nodes[at.0]; if n.front < n.tabs.len() && n.tabs[n.front].win == .Game { a.layout.nodes[at.0].front = at.1; a.focus_win(tab) } }
+    }
     a.ui.again = true
 }
 
