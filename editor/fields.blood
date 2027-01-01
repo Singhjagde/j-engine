@@ -188,7 +188,7 @@ fn reference(mut ui: gui.Ui, id: u64, words: str, icon: str, off: bool, fits: bo
     let over = ui.within(id)
     let on = ui.has_keys(id)
     let out: RefEvent = .Nothing
-    ui.open(id, w: gui.GROW, h: .Px(ui.line_height()), y: .Middle, gap: 3.0, pad: gui.Edges { l: 4.0, r: 2.0 }, solid: true, keys: true, clip: true, radius: gui.corners(t.radius), fill: if fits && over { t.chosen } else { t.field }, border: if on || fits && over { t.accent } else { t.field_line })
+    ui.open(id, w: gui.GROW, h: .Px(ui.line_height()), y: .Middle, gap: 3.0, pad: gui.Edges { l: 4.0, r: 2.0 }, solid: true, clip: true, radius: gui.corners(t.radius), fill: if fits && over { t.chosen } else { t.field }, border: if on || fits && over { t.accent } else { t.field_line })
     if !icon.is_empty() { ui.icon(icon, gui.WHITE, ui.icon_size()) }
     ui.text(words, w: gui.GROW, color: .Some(if off { t.text_off } else { t.text }))
     if !off {

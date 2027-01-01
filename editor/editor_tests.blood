@@ -1,0 +1,506 @@
+/// Uses the whole editor the way a person does, with files in memory and without a graphics card.
+namespace editor_tests
+
+/// The engine's own files, packed as they are for people.
+priv fn assets() -> pack.Pack needs { std.sys.Fs } fails { std.sys.IoError, pack.Damaged } {
+    let files: Vec<pack.File> = []
+    for folder in ["fonts", "icons", "licenses", "shaders"] {
+        for e in std.sys.Fs.list("assets/$folder")? {
+            if e.name.ends_with(".wgsl") { continue }
+            files.push(pack.File { name: "$folder/${e.name}", bytes: std.sys.Fs.read("assets/$folder/${e.name}")? })
+        }
+    }
+    pack.read(pack.write(files))?
+}
+
+/// An editor whose clock ticks sixty times a second.
+priv struct Session { app: editor.App, g: gfx.Gpu, frame: u64 = 0, width: f32 = 1280.0, height: f32 = 800.0, scale: f32 = 1.0 }
+
+priv fn session() -> Session needs { std.sys.Fs, editor.Desk } fails { std.sys.IoError, pack.Damaged, gui.MissingAsset } {
+    let app = editor.App.open(assets()?, editor.Host { home: "/home/.j-engine", renderer: "Tests", card: "no card", system: "a test", shaders: "spv" })?
+    app.ui.listen = true
+    let s = Session { app: move app, g: gfx.Gpu.new(.Bgra8) }
+    s.show([.Focus(true)])
+    s
+}
+
+/// One frame of the window.
+priv fn Session.show(mut s: Session, events: Vec<gui.Event>) needs { editor.Desk } {
+    s.g.clear()
+    s.app.frame(mut s.g, events, s.frame.to_f64() / 60.0, (s.width * s.scale).to_u32(), (s.height * s.scale).to_u32(), s.scale)
+    s.frame += 1
+}
+
+/// The boxes and letters of the last frame, which are the last thing that it sends to the card.
+priv fn Session.drawn(s: Session) -> Vec<u8> {
+    let out: Vec<u8> = []
+    for c in s.g.commands { if c is .Write { from, size, .. } { out = s.g.bytes.slice(from.to_u64(), (from + size).to_u64()) } }
+    out
+}
+
+/// Whether the last frame already shows what its events did. Otherwise people would see it only
+/// when they move the mouse the next time. A frame that asks for another at once may be behind.
+priv fn Session.is_up_to_date(mut s: Session) -> bool needs { editor.Desk } {
+    if s.app.ui.wake == 0.0 { return true }
+    let now = s.drawn()
+    s.frame -= 1
+    s.show([])
+    s.drawn() == now
+}
+
+/// Follows written steps. Says what went wrong, and whether everything worked.
+priv fn Session.does(mut s: Session, steps: str) -> bool needs { editor.Desk, std.sys.Stdio } {
+    let r = editor.Robot.new(steps)
+    // Two frames after the last step show what it did.
+    let rest = 2u64
+    while rest > 0 {
+        let time = s.frame.to_f64() / 60.0
+        if r.is_done(time) { rest -= 1 }
+        let events = r.act(mut s.app, time)
+        if r.size is .Some((w, h)) { s.width = w; s.height = h }
+        s.show(events)
+    }
+    if !r.trouble.is_empty() { std.sys.Stdio.eprintln(r.trouble) }
+    r.trouble.is_empty()
+}
+
+priv const MAKE: str = "click \"New project\"\nclick \"Create project\"\nwait 0.1\nsee \"Hierarchy\""
+
+/// Opens the editor with a new project.
+priv fn started() -> Session needs { std.sys.Fs, std.sys.Stdio, editor.Desk } fails { std.sys.IoError, pack.Damaged, gui.MissingAsset } {
+    let s = session()?
+    let _ = s.does(MAKE)
+    s
+}
+
+/// The number of an object, found by its name.
+priv fn Session.id(s: Session, name: str) -> u64 { let all = [x.0 for x in s.app.doc.scene.order({ _ => true }) if s.app.doc.scene.name(x.0) == name]; if all.is_empty() { 0 } else { all[0] } }
+/// Everything in the scene by name, children behind their parents in brackets.
+priv fn Session.names(s: Session) -> str { let out = ""; for (id, depth) in s.app.doc.scene.order({ _ => true }) { for _ in 0..depth { out.push("-") }; out.push(s.app.doc.scene.name(id)); out.push(" ") }; out.trim().clone() }
+/// A place of the scene as two numbers for a step: points in the window.
+priv fn Session.at(s: Session, p: math.DVec3) -> str {
+    // The first tool stands in the corner of the view, which gives the corner away.
+    let (x, y) = s.app.ui.find("View Tool") ?? (0.0, 0.0)
+    let (left, top) = (x / s.scale - 27.0, y / s.scale - 22.0)
+    let v = s.app.views[0]
+    let (w, h) = (v.screen.width.to_f32() / s.scale, v.screen.height.to_f32() / s.scale)
+    let (a, b, _) = v.eye.place(p.to_f32(), w / h) ?? (0.0, 0.0, 0.0)
+    "${left + a * w} ${top + b * h}"
+}
+/// A place on the handles: so many lengths of an arrow from their middle. It is always as long on the screen.
+priv fn Session.grip(s: Session, at: math.DVec3, way: math.DVec3) -> str {
+    let v = s.app.views[0]
+    s.at(at.add(way.scale(v.now.size * 2.0 * 82.0 * s.scale.to_f64() / v.screen.height.to_f64())))
+}
+/// Makes an object from the menu and looks at it from near.
+priv fn Session.makes(mut s: Session, menu: str, name: str) -> u64 needs { editor.Desk, std.sys.Stdio } {
+    let _ = s.does("click \"GameObject\"\nmove \"$menu\"\nclick \"$name\"\nkey Enter\nkey F\nwait 1")
+    s.app.doc.active()
+}
+priv fn Session.place(s: Session, id: u64) -> scene.Place { s.app.doc.scene.place(id) }
+/// The line of an object in the Hierarchy, which stands at the left. Other windows may show the same name.
+priv fn Session.line(s: Session, name: str) -> str {
+    for n in 1u64..9u64 { if s.app.ui.find(name, n) is .Some((x, y)) { if x < 230.0 { return "$x $y" } } }
+    "0 0"
+}
+priv fn v(x: f64, y: f64, z: f64) -> math.DVec3 { math.DVec3 { x, y, z } }
+
+test "paths and names of files" {
+    assert editor.join("/a", "b") == "/a/b" && editor.join("/", "b") == "/b" && editor.join("C:/", "b") == "C:/b" && editor.join("/a", "") == "/a"
+    assert editor.folder_of("/a/b.txt") == "/a" && editor.folder_of("/a") == "/" && editor.folder_of("C:/a") == "C:/" && editor.folder_of("a") == "/"
+    assert editor.base_name("/a/b.txt") == "b.txt" && editor.base_name("b") == "b"
+    assert editor.clean_path(" C:\\Games\\\\One\\ ") == "C:/Games/One" && editor.clean_path("C:") == "C:/" && editor.clean_path("/") == "/"
+    assert editor.ending("Tree.PNG") == "png" && editor.ending(".gitignore").is_empty() && editor.ending("a.b/c").is_empty()
+    for good in ["level 1.scene", "Käse", "a.b.c", "-"] { assert editor.name_problem(good).is_empty() }
+    for bad in ["", "  ", "a/b", "a\\b", "what?", "..", "end.", "CON", "nul.txt"] { assert !editor.name_problem(bad).is_empty() }
+}
+
+test "files in memory move, copy and go" {
+    provide { editor.Desk.InMemory } {
+        editor.Desk.make_folder("/try")?
+        assert editor.desk_problem("/try") == ""
+        editor.Desk.make_folder("/a/b")?
+        editor.write_text("/a/b/one.txt", "1")?
+        editor.write_text("/a/two.txt", "2")?
+        editor.copy_tree("/a", "/c")?
+        assert editor.read_text("/c/b/one.txt")? == "1" && editor.Desk.list("/c")?.len() == 2
+        editor.Desk.rename("/c/b", "/c/d")?
+        assert !editor.Desk.exists("/c/b/one.txt") && editor.read_text("/c/d/one.txt")? == "1"
+        assert (try editor.Desk.rename("/a", "/c")) is .Err(_)
+        editor.Desk.trash("/a")?
+        assert !editor.Desk.exists("/a/two.txt") && !editor.Desk.exists("/a")
+        assert (try editor.Desk.read("/a/two.txt")) is .Err(_) && (try editor.write_text("/c", "x")) is .Err(_)
+    }
+}
+
+test "objects come from the menus, get names, copies and parents, and every step can be undone" {
+    provide { std.sys.Host, editor.Desk.InMemory } {
+        let s = started()?
+        assert s.names() == "Main Camera Directional Light"
+        assert s.does("click \"GameObject\"\nmove \"3D Object\"\nclick \"Cube\"\ntype Box\nkey Enter\nwait 0.1")
+        assert s.names() == "Main Camera Directional Light Box"
+        assert s.does("key Ctrl+D\nkey Ctrl+C\nkey Ctrl+V\nwait 0.1")
+        assert s.names() == "Main Camera Directional Light Box Box (1) Box (2)"
+        assert s.does("click \"Box (1)\"\nwith Shift click \"Box (2)\"\nkey Ctrl+Shift+G\ntype Group\nkey Enter\nwait 0.1")
+        assert s.names() == "Main Camera Directional Light Box Group -Box (1) -Box (2)"
+        assert s.does("key Delete\nwait 0.1")
+        assert s.names() == "Main Camera Directional Light Box"
+        assert s.does("key Ctrl+Z\nwait 0.1") && s.names().ends_with("-Box (2)")
+        for _ in 0..12 { assert s.does("key Ctrl+Z\nwait 0.05") }
+        assert s.names() == "Main Camera Directional Light"
+        for _ in 0..12 { assert s.does("key Ctrl+Y\nwait 0.05") }
+        assert s.names() == "Main Camera Directional Light Box"
+    }
+}
+
+test "the handles move, turn and size what is chosen" {
+    provide { std.sys.Host, editor.Desk.InMemory } {
+        let s = started()?
+        let id = s.makes("3D Object", "Cube")
+        let o = s.place(id).position
+        // The arrow of X moves along X only.
+        let (from, to) = (s.grip(o, v(0.9, 0.0, 0.0)), s.grip(o, v(1.9, 0.0, 0.0)))
+        assert s.does("key W\nmove $from\nwait 0.1\ndrag $from to $to\nwait 0.1")
+        let p = s.place(id).position
+        assert p.x > o.x + 0.2 && p.x < o.x + 0.6 && p.y == o.y && p.z == o.z
+        assert s.does("key Ctrl+Z\nwait 0.1") && s.place(id).position == o
+        // With Ctrl it goes in steps.
+        assert s.does("with Ctrl drag $from to ${s.grip(o, v(5.0, 0.0, 0.0))}\nwait 0.1")
+        let p = s.place(id).position
+        assert p.x > 0.5 && std.f64.abs(p.x * 4.0 - std.f64.round(p.x * 4.0)) < 0.0001
+        assert s.does("key Ctrl+Z\nkey E\nwait 0.1")
+        assert s.does("drag ${s.grip(o, v(-0.924, 0.0, -0.383))} to ${s.grip(o, v(-0.383, 0.0, -0.924))}\nwait 0.1")
+        let turn = s.place(id).euler
+        assert std.f64.abs(turn.y) > 20.0 && turn.x == 0.0 && turn.z == 0.0 && s.place(id).position == o
+        assert s.does("key Ctrl+Z\nkey R\nwait 0.1") && s.place(id).euler == v(0.0, 0.0, 0.0)
+        assert s.does("drag ${s.grip(o, v(0.0, 1.0, 0.0))} to ${s.grip(o, v(0.0, 2.0, 0.0))}\nwait 0.1")
+        let size = s.place(id).scale
+        assert size.y > 1.5 && size.x == 1.0 && size.z == 1.0
+        assert s.does("key Ctrl+Z\nwait 0.1")
+        assert s.does("drag ${s.grip(o, v(0.0, 0.0, 0.0))} to ${s.grip(o, v(0.7, 0.7, 0.0))}\nwait 0.1")
+        let size = s.place(id).scale
+        assert size.x > 1.2 && std.f64.abs(size.x - size.y) < 0.001 && std.f64.abs(size.x - size.z) < 0.001
+        assert s.does("key Ctrl+Z\nkey Y\nwait 0.1") && s.place(id).scale == v(1.0, 1.0, 1.0)
+        assert s.does("drag ${s.grip(o, v(0.0, 1.2, 0.0))} to ${s.grip(o, v(0.0, 2.0, 0.0))}\nwait 0.1") && s.place(id).position.y > 0.1
+        assert s.does("key Ctrl+Z\nwait 0.1")
+    }
+}
+
+test "the Rect tool keeps the other side where it is" {
+    provide { std.sys.Host, editor.Desk.InMemory } {
+        let s = started()?
+        let id = s.makes("3D Object", "Cube")
+        assert s.does("key 2\nwait 1\nkey F\nwait 1\nkey T\nwait 0.1")
+        let (from, to) = (s.at(v(0.5, 0.5, 0.0)), s.at(v(1.0, 0.75, 0.0)))
+        assert s.does("move $from\nwait 0.1\ndrag $from to $to\nwait 0.1")
+        let p = s.place(id)
+        assert std.f64.abs(p.scale.x - 1.5) < 0.03 && std.f64.abs(p.scale.y - 1.25) < 0.03 && p.scale.z == 1.0
+        assert std.f64.abs(p.position.x - p.scale.x * 0.5 + 0.5) < 0.001 && std.f64.abs(p.position.y - p.scale.y * 0.5 + 0.5) < 0.001
+    }
+}
+
+test "clicks and boxes in the Scene view choose objects" {
+    provide { std.sys.Host, editor.Desk.InMemory } {
+        let s = started()?
+        let one = s.makes("3D Object", "Cube")
+        let two = s.makes("3D Object", "Sphere")
+        s.app.doc.scene.set_position(two, v(2.0, -2.0, 0.0))
+        assert s.does("wait 0.1\nkey Q\nkey Shift+D\nwait 0.1\nkey W") && s.app.doc.chosen.is_empty()
+        // Seen from the front, one beside the other.
+        assert s.does("scroll -12\nwait 1\nclick ${s.at(v(0.0, 0.0, 0.0))}\nwait 0.1") && s.app.doc.chosen == [one]
+        assert s.does("wait 0.5\nclick ${s.at(v(2.0, -2.0, 0.0))}\nwait 0.1") && s.app.doc.chosen == [two]
+        assert s.does("with Ctrl click ${s.at(v(-0.3, -0.3, -0.3))}\nwait 0.1") && s.app.doc.chosen == [two, one]
+        assert s.does("with Ctrl click ${s.at(v(2.0, -2.0, 0.0))}\nwait 0.1") && s.app.doc.chosen == [one]
+        assert s.does("click ${s.at(v(-3.0, 0.0, 0.0))}\nwait 0.1") && s.app.doc.chosen.is_empty()
+        assert s.does("drag ${s.at(v(-1.5, 1.5, 0.0))} to ${s.at(v(3.5, -3.0, 0.0))}\nwait 0.1") && s.app.doc.chosen.contains(one) && s.app.doc.chosen.contains(two)
+        // What the Hierarchy hides or locks cannot be chosen there.
+        s.app.doc.locked.insert(one, true)
+        assert s.does("click ${s.at(v(-3.0, 0.0, 0.0))}\nclick ${s.at(v(0.0, 0.0, 0.0))}\nwait 0.1") && s.app.doc.chosen.is_empty()
+    }
+}
+
+test "the Hierarchy puts objects into others and in another order" {
+    provide { std.sys.Host, editor.Desk.InMemory } {
+        let s = started()?
+        let cube = s.makes("3D Object", "Cube")
+        let _ = s.makes("3D Object", "Sphere")
+        s.app.doc.scene.set_position(cube, v(3.0, 1.0, 0.0))
+        assert s.does("wait 0.1\ndrag ${s.line("Sphere")} to ${s.line("Cube")}\nwait 0.1")
+        assert s.names() == "Main Camera Directional Light Cube -Sphere"
+        // It stays where it was, so its place now counts from the parent.
+        let sphere = s.id("Sphere")
+        assert s.app.doc.scene.position(sphere) == v(0.0, 0.0, 0.0) && s.place(sphere).position == v(-3.0, -1.0, 0.0)
+        // Nothing goes into its own child.
+        assert s.does("drag ${s.line("Cube")} to ${s.line("Sphere")}\nwait 0.1") && s.names() == "Main Camera Directional Light Cube -Sphere"
+        let (x, y) = s.app.ui.find("Main Camera") ?? (0.0, 0.0)
+        assert s.does("drag ${s.line("Cube")} to $x ${y - 7.0}\nwait 0.1")
+        assert s.names() == "Cube -Sphere Main Camera Directional Light"
+        assert s.does("key Ctrl+Z\nwait 0.1") && s.names() == "Main Camera Directional Light Cube -Sphere"
+        assert s.does("click ${s.line("Sphere")}\nclick \"GameObject\"\nclick \"Clear Parent\"\nwait 0.1") && s.names() == "Main Camera Directional Light Cube Sphere" && s.place(sphere).position == v(0.0, 0.0, 0.0)
+    }
+}
+
+test "scenes are saved, opened again, and never lost without a question" {
+    provide { std.sys.Host, editor.Desk.InMemory } {
+        let s = started()?
+        let _ = s.makes("3D Object", "Cube")
+        assert s.app.doc.is_dirty() && s.does("key Ctrl+S\nwait 0.1") && !s.app.doc.is_dirty()
+        let path = s.app.doc.path.clone()
+        assert editor.read_text("${s.app.work.path}/$path")?.contains("Cube")
+        assert s.does("key Delete\nkey Ctrl+N\nsee \"Don't Save\"\nclick \"Cancel\"\nwait 0.1") && s.app.doc.path == path && s.names() == "Main Camera Directional Light"
+        assert s.does("key Ctrl+Z\nwait 0.1") && !s.app.doc.is_dirty()
+        assert s.does("key Ctrl+N\nwait 0.1") && s.app.doc.path.is_empty()
+        let _ = s.makes("3D Object", "Sphere")
+        assert s.does("key Ctrl+S\nwait 0.1\ntype Second\nkey Enter\nwait 0.1") 
+        assert s.app.doc.name() == "Second" && !s.app.doc.is_dirty()
+        s.app.leave_scene(.OpenScene(path.clone()))
+        assert s.does("wait 0.1") && s.app.doc.path == path && s.names() == "Main Camera Directional Light Cube"
+    }
+}
+
+test "Play lets things fall, Pause and Step hold them, and Stop puts all back" {
+    provide { std.sys.Host, editor.Desk.InMemory } {
+        let s = started()?
+        let id = s.makes("3D Object", "Cube")
+        let body = s.app.kinds.find("Rigidbody") ?? 0
+        s.app.add_part([id], body)
+        s.app.doc.scene.set_position(id, v(0.0, 10.0, 0.0))
+        assert s.does("wait 0.1\nkey Ctrl+P\nwait 0.5")
+        let y = s.app.doc.scene.position(id).y
+        assert y < 9.5 && y > 5.0
+        assert s.does("key Ctrl+Shift+P\nwait 0.1")
+        let y = s.app.doc.scene.position(id).y
+        assert s.does("wait 0.3") && s.app.doc.scene.position(id).y == y
+        assert s.does("key Ctrl+Alt+P\nwait 0.2") && s.app.doc.scene.position(id).y < y
+        let now = s.app.doc.scene.position(id).y
+        assert s.does("wait 0.2") && s.app.doc.scene.position(id).y == now
+        assert s.does("key Ctrl+P\nwait 0.1") && s.app.doc.scene.position(id) == v(0.0, 10.0, 0.0) && !s.app.playing()
+    }
+}
+
+test "the Inspector changes names, numbers, switches and components" {
+    provide { std.sys.Host, editor.Desk.InMemory } {
+        let s = started()?
+        let id = s.makes("3D Object", "Cube")
+        assert s.does("size 1280 1400\nwait 0.1\nclick \"Add Component\"\nwait 0.1\ntype rigid\nkey Enter\nwait 0.1")
+        let body = s.app.kinds.find("Rigidbody") ?? 0
+        assert s.app.doc.scene.copy_of(id).part(body).is_some()
+        // The number beside a label: fields start in the middle of the window.
+        let (x, y) = s.app.ui.find("Mass") ?? (0.0, 0.0)
+        assert s.does("click ${x + 130.0} $y\ntype 2*3\nkey Enter\nwait 0.1")
+        let o = s.app.doc.scene.copy_of(id)
+        assert s.app.kinds.number(o.parts[o.part(body) ?? 0], "mass") == 6.0
+        assert s.does("click ${x + 100.0} ${y + 60.0}\nwait 0.1")
+        let (x, y) = s.app.ui.find("Position") ?? (0.0, 0.0)
+        assert s.does("click ${x + 100.0} $y\ntype 4\nkey Tab\ntype 5\nkey Enter\nwait 0.1") && s.place(id).position == v(4.0, 5.0, 0.0)
+        // One step for each field.
+        assert s.does("key Ctrl+Z\nwait 0.1") && s.place(id).position == v(4.0, 0.0, 0.0)
+        assert s.does("key Ctrl+Z\nwait 0.1") && s.place(id).position == v(0.0, 0.0, 0.0)
+    }
+}
+
+test "shortcuts are read, written and unlike each other" {
+    let acts = editor.all_acts()
+    for x in acts { if x.start is .Some(k) { assert editor.read_shortcut(k.text()) == .Some(k) } }
+    for i in 0..acts.len() { for j in 0..i { assert acts[i].id != acts[j].id && (acts[i].start.is_none() || acts[i].start != acts[j].start) } }
+    let n = acts.find_index({ a => a.id == "undo" }) ?? 1000
+    acts[n].now = editor.read_shortcut("Ctrl+Alt+Shift+F9")
+    let again = editor.all_acts()
+    editor.load_shortcuts(mut again, editor.save_shortcuts(acts))?
+    assert again[n].now == acts[n].now && again[n].now.is_some()
+    acts[n].now = .None
+    editor.load_shortcuts(mut again, editor.save_shortcuts(acts))?
+    assert again[n].now.is_none()
+    assert (try editor.load_shortcuts(mut again, "damaged")) is .Err(_)
+    assert editor.read_shortcut("Ctrl+Nothing").is_none()
+}
+
+test "names sort the way people count" {
+    let names: Vec<str> = ["Level 10", "level 2", "b", "level 2a", "a1b10", "a1b9", "B2", "", "Käse 10", "käse 9", "20261231235959", "7", "猫2"]
+    names.sort_by_key({ n => editor.sort_key(n) })
+    assert names == ["", "7", "20261231235959", "a1b9", "a1b10", "b", "B2", "käse 9", "Käse 10", "level 2", "level 2a", "Level 10", "猫2"]
+}
+
+/// A disk that is full before the second file of `/from` is copied. Only the folder `/to` can come and go.
+priv layer FullDisk(): editor.Desk {
+    let made: std.sync.Shared<std.sync.Mutex<bool>> = std.sync.Shared.new_mutex<bool>(false)
+    fn read(path: str) -> Vec<u8> fails { editor.Trouble } { [1] }
+    fn write(path: str, bytes: [u8]) fails { editor.Trouble } { if path.ends_with("/two") { fail editor.Trouble { why: "The disk is full." } } }
+    fn list(path: str) -> Vec<editor.Entry> fails { editor.Trouble } { if path == "/from" { [editor.Entry { name: "one", folder: false }, editor.Entry { name: "two", folder: false }] } else { fail editor.Trouble { why: "$path is a file." } } }
+    fn exists(path: str) -> bool { made.with_mutex({ mut m => m }) }
+    fn info(path: str) -> (u64, i64) { (1, 1) }
+    fn make_folder(path: str) fails { editor.Trouble } { made.with_mutex({ mut m => { m = true } }) }
+    fn rename(from: str, to: str) fails { editor.Trouble } {}
+    fn trash(path: str) fails { editor.Trouble } { made.with_mutex({ mut m => { m = false } }) }
+    fn places() -> Vec<(str, str)> { [] }
+    fn show(path: str) {}
+    fn open_page(url: str) {}
+    fn now() -> (i64, i64) { (1, 0) }
+    fn edit(path: str, line: u64, program: str) fails { editor.Trouble } {}
+    fn find_program(name: str) -> str { "" }
+    fn start(program: str, args: Vec<str>, folder: str) -> u64 fails { editor.Trouble } { 0 }
+    fn send(id: u64, bytes: [u8]) fails { editor.Trouble } {}
+    fn hear(id: u64, wait: f64) -> editor.Said { editor.Said {} }
+    fn stop(id: u64) {}
+}
+
+test "half a copy does not stay behind" {
+    provide { FullDisk } {
+        editor.Desk.make_folder("/to")?
+        assert editor.Desk.exists("/to")
+        let done = try editor.copy_tree("/from", "/to")
+        assert done is .Err(e) && e.why == "The disk is full." && !editor.Desk.exists("/to")
+    }
+}
+
+test "times and sizes in words" {
+    let now = 1_700_000_000i64
+    assert editor.when_text(now - 119, now, 0) == "just now" && editor.when_text(now - 120, now, 0) == "2 minutes ago" && editor.when_text(0, now, 0).is_empty()
+    // 1 700 000 000 is 2023-11-14, 22:13 in UTC.
+    assert editor.when_text(now - 7200, now, 0) == "today, 20:13" && editor.when_text(now - 86400, now, 3600) == "yesterday, 23:13" && editor.when_text(now - 7200, now, 7200) == "yesterday, 22:13"
+    assert editor.when_text(951_782_400, now, 0) == "2000-02-29, 00:00" && editor.date_text(-1) == "1969-12-31" && editor.date_text(0) == "1970-01-01"
+    assert editor.size_text(1) == "1 byte" && editor.size_text(12) == "12 bytes" && editor.size_text(1536) == "1.5 KB" && editor.size_text(5 * 1024 * 1024) == "5 MB"
+}
+
+test "settings files hold what differs, and what this version does not know" {
+    let b = editor.Book.read(editor.PROJECT_SETTINGS)
+    assert b.save([]) == "{\n}\n"
+    let problems = b.load("{ \"Player\": { \"product_name\": \"Hop\" }, \"Physics\": { \"gravity\": \"down\" }, \"New\": { \"a\": [1, 2] }, \"engine\": \"9.0\" }")?
+    assert problems.len() == 1 && problems[0].contains("gravity") && b.text("Player", "product_name") == "Hop" && b.vector("Physics", "gravity").y == -9.81
+    let again = editor.Book.read(editor.PROJECT_SETTINGS)
+    let _ = again.load(b.save([("engine", "\"1\"")]))?
+    assert again.text("Player", "product_name") == "Hop" && again.save([]) == b.save([]) && b.save([]).contains("[1, 2]")
+    for bad in ["", "[1]", "{ \"a\": }"] { let x = editor.Book.read(editor.PROJECT_SETTINGS); assert (try x.load(bad)) is .Err(_) }
+    // Files of version 0.2.0 named a few things differently.
+    let old = editor.Book.read(editor.PROJECT_SETTINGS)
+    let _ = editor.load_project(mut old, "{ \"application/config/name\": \"Old\", \"physics/3d/gravity\": 5 }")?
+    assert old.text("Player", "product_name") == "Old" && old.vector("Physics", "gravity").y == -5.0
+    let p = editor.Book.read(editor.PREFERENCES)
+    p.set("General", "text_size", .Number(15.0))
+    p.set("General", "projects_folder", .Text("C:/My \"Games\""))
+    p.set("Colors", "grid", .Color(editor.four_of(gui.hex(0x123456))))
+    let q = editor.Book.read(editor.PREFERENCES)
+    let _ = q.load(p.save([]))?
+    assert q.number("General", "text_size") == 15.0 && q.text("General", "projects_folder") == "C:/My \"Games\"" && q.color("Colors", "grid") == gui.hex(0x123456)
+}
+
+test "windows are moved, closed and found again" {
+    for name in editor.layout_names() {
+        let l = editor.Layout.named(name)
+        l.check()?
+        for w in [editor.Win.Scene, .Hierarchy, .Inspector, .Project, .Console, .Game] {
+            assert w == .Game && name == "4 Split" || l.find_win(w).is_some()
+            let t = editor.Tab { win: w }
+            l.close(t)
+            assert l.find(t).is_none()
+            l.check()?
+            l.open(w, (1200.0, 700.0))
+            assert l.find_win(w).is_some()
+            l.check()?
+        }
+        let t = editor.Tab { win: .Inspector }
+        l.undock(t, 100.0, 100.0, 300.0, 300.0)
+        assert l.floats.len() == 1 && l.find(t).is_some()
+        l.check()?
+        let .Some((to, _)) = l.find_win(.Hierarchy) else { assert false; return }
+        for side in [editor.Side.Left, .Right, .Above, .Below, .Inside] { let m = l.clone(); m.dock(t, to, side); m.check()?; assert m.find(t).is_some() && m.floats.is_empty() && editor.Layout.load(m.save())? == m }
+    }
+    for bad in ["", "{}", "[]", "{\"nodes\":[],\"root\":5,\"floats\":[],\"big\":null}"] { assert (try editor.Layout.load(bad)) is .Err(_) }
+}
+
+test "materials are made, painted onto objects, changed and undone" {
+    provide { std.sys.Host, editor.Desk.InMemory } {
+        let s = started()?
+        let id = s.makes("3D Object", "Cube")
+        assert s.does("click 100 10\nmove \"Create\"\nclick \"Material\"\ntype Red\nkey Enter\nwait 0.2")
+        assert editor.Desk.exists("${s.app.work.path}/Assets/Red.mat")
+        // From the Project window onto the line in the Hierarchy.
+        assert s.does("drag \"Red\" to ${s.line("Cube")}\nwait 0.2")
+        let o = s.app.doc.scene.copy_of(id)
+        let part = o.part(s.app.kinds.find("MeshRenderer") ?? 0) ?? 0
+        assert s.app.kinds.assets(o.parts[part], "materials") == ["Assets/Red.mat"]
+        // A new name for the file is a new name in the scene too.
+        s.app.choose_files(["Assets/Red.mat"])
+        assert s.does("key F2\nwait 0.1\ntype Blue\nkey Enter\nwait 0.3")
+        let o = s.app.doc.scene.copy_of(id)
+        assert s.app.kinds.assets(o.parts[part], "materials") == ["Assets/Blue.mat"] && !editor.Desk.exists("${s.app.work.path}/Assets/Red.mat")
+    }
+}
+
+test "damaged files of the editor are kept, and the rest still works" {
+    provide { std.sys.Host, editor.Desk.InMemory } {
+        let names = ["preferences.json", "shortcuts.json", "layout.json", "layouts.json", "projects.json"]
+        editor.Desk.make_folder("/home/.j-engine")?
+        for n in names { editor.write_text("/home/.j-engine/$n", "{ \"$n\": oh no")? }
+        let s = session()?
+        assert s.app.log.count(.Warning) == 5 && s.does("$MAKE\nwait 1")
+        for n in names { assert editor.read_text("/home/.j-engine/$n.damaged")? == "{ \"$n\": oh no" }
+        let t = session()?
+        assert t.app.log.count(.Warning) == 0 && t.app.projects.len() == 1
+    }
+}
+
+test "the licenses of everything inside can be read, and ours is the one of this repository" {
+    provide { std.sys.Host, editor.Desk.InMemory } {
+        let s = started()?
+        assert s.does("click \"Help\"\nclick \"Software Licenses\"\nsee \"Copyright (c) 2026 J Engine contributors\"\nclick \"GLFW\"\nsee \"Copyright (c) 2002-2006 Marcus Geelnard\"")
+        assert std.sys.Fs.read("assets/licenses/J Engine.txt")? == std.sys.Fs.read("LICENSE")? && std.sys.Fs.read("assets/licenses/GLFW.txt")? == std.sys.Fs.read("host/glfw/vendor/LICENSE.md")?
+        for name in ["Inter", "JetBrains Mono", "Blood"] { assert s.does("see \"$name\"") }
+    }
+}
+
+test "a small window and large letters keep everything within reach" {
+    provide { std.sys.Host, editor.Desk.InMemory } {
+        let s = started()?
+        assert s.does("size 480 640\nwait 0.2\nsee \"Hierarchy\"\nsee \"Scene\"\nclick \"Inspector\"\nwait 0.1")
+        s.app.prefs.set("General", "text_size", .Number(20.0))
+        s.app.use_prefs()
+        assert s.does("wait 0.2\nsize 1280 800\nwait 0.2\nsee \"Hierarchy\"\nsee \"Inspector\"")
+    }
+}
+
+/// Numbers that look random and are the same every time.
+priv fn next(mut n: u64) -> u64 { n = std.u64.wrapping_mul(n, 6364136223846793005) ^ 0x9e37_79b9_7f4a_7c15; (n ^ n >> 29) >> 7 }
+
+/// Every size, and clicks, keys and wheel turns anywhere, leave the editor running.
+test "wild clicks and odd sizes do not stop the editor" {
+    provide { std.sys.Host, editor.Desk.InMemory } {
+        let s = session()?
+        assert s.does(MAKE)
+        let n = 12345u64
+        let behind = 0u64
+        for round in 0u64..2500 {
+            if round % 100 == 0 {
+                s.width = (1 + next(mut n) % 1700).to_f32()
+                s.height = (1 + next(mut n) % 1000).to_f32()
+                s.scale = [1.0f32, 1.25, 2.0, 0.75][next(mut n) % 4]
+            }
+            let (x, y) = ((next(mut n) % 1700).to_f32() * s.width / 1700.0 * s.scale, (next(mut n) % 1000).to_f32() * s.height / 1000.0 * s.scale)
+            let mods = gui.Mods { ctrl: next(mut n) % 5 == 0, shift: next(mut n) % 5 == 0, alt: next(mut n) % 9 == 0 }
+            let button: gui.Button = match next(mut n) % 6 { 0 => .Right, 1 => .Middle, _ => .Left }
+            let events: Vec<gui.Event> = match next(mut n) % 8 {
+                0 => { let k = [257u32, 258, 256, 259, 261, 262, 263, 264, 265, 290, 291, 'A', 'P', 'Z', 'D', 'O', '5'][next(mut n) % 17]; [.Key { key: k, place: k, down: true, again: false, mods }, .Key { key: k, place: k, down: false, again: false, mods }] }
+                1 => {
+                    // Some letters, and often a key that ends or changes the typing.
+                    let typed: Vec<gui.Event> = [.Text(if next(mut n) % 4 == 0 { [0xe4u32, 0x416, 0x732b, 0x1f600][next(mut n) % 4] } else { (32 + next(mut n) % 94).to_u32() }) for _ in 0..1 + next(mut n) % 6]
+                    let k = [257u32, 256, 256, 258, 259, 261, 262, 263, 268, 269, 'A', 'Z', 'Y', 'X', 'V', 'C'][next(mut n) % 16]
+                    if next(mut n) % 2 == 0 { typed.push(.Key { key: k, place: k, down: true, again: false, mods: gui.Mods { ctrl: k < 128, shift: next(mut n) % 3 == 0 } }) }
+                    typed
+                }
+                2 => [.Scroll { x: 0.0, y: (next(mut n) % 7).to_f32() - 3.0 }]
+                3 => [.Move { x, y }, .Button { button, down: true, mods }]
+                4 => [.Button { button, down: false, mods }]
+                _ => [.Move { x, y }, .Button { button, down: true, mods }, .Button { button, down: false, mods }]
+            }
+            s.show(events)
+            if !s.is_up_to_date() { std.sys.Stdio.eprintln("round $round, ${s.width} x ${s.height}: what the events did does not show yet"); behind += 1 }
+            // Leaving is a click like any other here.
+            s.app.quit = false
+        }
+        assert behind == 0
+        // It still works afterwards.
+        let t = session()?
+        assert t.app.ui.shows("Projects") || t.app.ui.shows("Scene")
+    }
+}
+

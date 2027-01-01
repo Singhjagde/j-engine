@@ -84,7 +84,7 @@ fn App.show_game(mut a: App, mut g: gfx.Gpu) {
     let id = a.ui.key("game")
     a.game_id = id
     let r = a.ui.rect(id)
-    a.ui.open(id, dir: .Stack, w: gui.GROW, h: gui.GROW, solid: true, clip: true, keys: true, fill: if t.dark { gui.hex(0x1f1f1f) } else { gui.hex(0x9b9b9b) })
+    a.ui.open(id, dir: .Stack, w: gui.GROW, h: gui.GROW, solid: true, clip: true, fill: if t.dark { gui.hex(0x1f1f1f) } else { gui.hex(0x9b9b9b) })
     a.ui.name(id, "Game view")
     if r.w > 4.0 && r.h > 4.0 {
         let (_, fw, fh) = aspects()[std.num.min(a.game.aspect, aspects().len() - 1)].clone()

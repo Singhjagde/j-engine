@@ -102,6 +102,8 @@ pub struct App {
     /// Seconds since 1970 and how far the local clock is ahead of UTC.
     now: i64 = 0
     ahead: i64 = 0
+    /// The field that had the keyboard in the last frame.
+    typing: u64 = 0
     /// Settings that changed are written once they rest for a moment.
     save_at: f64 = 0.0
     /// Files may have changed while another program was in front.
@@ -241,7 +243,9 @@ pub fn App.frame(mut a: App, mut g: gfx.Gpu, events: [gui.Event], time: f64, wid
 /// scene that the window shows.
 priv fn App.draw_pictures(mut a: App, mut g: gfx.Gpu) needs { Desk } {
     let down = a.ui.input.down
-    if !a.playing() && !(down[0] || down[1] || down[2]) && a.ui.focus == 0 { a.doc.commit() }
+    // Going on to the next field with Tab ends a step too.
+    if !a.playing() && !(down[0] || down[1] || down[2]) && (a.ui.focus == 0 || a.ui.focus != a.typing) { a.doc.commit() }
+    a.typing = a.ui.focus
     let stamp = a.stage.stamp
     let quality = a.work.project.picked("Quality", "shadow_resolution")
     a.draw.shadow_size = if quality.starts_with("Low") { 1024 } else if quality.starts_with("High") { 4096 } else { 2048 }

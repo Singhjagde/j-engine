@@ -106,7 +106,7 @@ fn App.show_scene(mut a: App, mut g: gfx.Gpu, n: u64) needs { Desk } {
         a.views[n].screen.fit(mut a.draw, mut g, w, h)
         a.views[n].drawn = .None
     }
-    a.ui.open(id, dir: .Stack, w: gui.GROW, h: gui.GROW, solid: true, clip: true, keys: true)
+    a.ui.open(id, dir: .Stack, w: gui.GROW, h: gui.GROW, solid: true, clip: true)
     a.ui.name(id, "Scene view")
     if r.w > 0.0 && r.h > 0.0 {
         let picture = a.views[n].screen.picture

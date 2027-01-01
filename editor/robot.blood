@@ -6,6 +6,7 @@ namespace editor
 pub const STEPS: str = r#"click PLACE        press the left button there (also: double, right, middle)
 move PLACE         move the mouse there
 drag PLACE to PLACE
+with KEYS STEP     hold keys such as Ctrl+Shift during a click or drag
 scroll NUMBER      turn the wheel at the mouse; negative is down
 type TEXT          type into the field that has the keyboard
 key KEYS           press keys, such as Enter, F or Ctrl+Shift+P
@@ -75,6 +76,18 @@ priv fn stop(why: str) -> Trouble { Trouble { why: why.clone() } }
 priv fn Robot.start(mut r: Robot, mut a: App, step: str, time: f64) fails { Trouble, Missing } {
     let (verb, rest) = first_word(step)
     match verb {
+        "with" => {
+            let (keys, more) = first_word(rest)
+            let mods = gui.Mods { shift: keys.contains("Shift"), ctrl: keys.contains("Ctrl"), alt: keys.contains("Alt") }
+            if !mods.shift && !mods.ctrl && !mods.alt { fail stop("write with Ctrl, Shift or Alt and a step") }
+            let before = r.next.len()
+            r.start(mut a, more, time)?
+            for i in before..r.next.len() { for e in mut r.next[i] { if e is .Button { button, down, .. } { e = .Button { button, down, mods } } } }
+            // The keys go down before, and up after.
+            let (one, two) = (if mods.ctrl { 341u32 } else if mods.shift { 340u32 } else { 342u32 }, gui.Mods {})
+            let _ = try r.next.insert(before, [.Key { key: one, place: one, down: true, again: false, mods }])
+            r.next.push([.Key { key: one, place: one, down: false, again: false, mods: two }])
+        }
         "click" => r.press(.Left, r.place(a, rest)?.0, 1)
         "double" => r.press(.Left, r.place(a, rest)?.0, 2)
         "right" => r.press(.Right, r.place(a, rest)?.0, 1)
