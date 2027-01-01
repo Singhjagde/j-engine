@@ -68,8 +68,8 @@ pub fn History.undo(mut h: History, mut s: Scene) -> Vec<u64> {
     h.at -= 1
     let step = h.steps[h.at]
     for c in step.changes { s.put(c.id, c.before.clone()) }
-    if step.roots is .Some(r) { s.roots = r.0.clone() }
-    if step.light is .Some(l) { s.light = l.0.clone() }
+    if step.roots is .Some(r) { s.roots = r.0.clone(); s.touched.push(0) }
+    if step.light is .Some(l) { s.light = l.0.clone(); s.touched.push(0) }
     for f in step.files { h.restored.push((f.0.clone(), f.1.clone())) }
     h.chosen = step.chosen.0.clone()
     s.version += 1
@@ -82,8 +82,8 @@ pub fn History.redo(mut h: History, mut s: Scene) -> Vec<u64> {
     let step = h.steps[h.at]
     h.at += 1
     for c in step.changes { s.put(c.id, c.after.clone()) }
-    if step.roots is .Some(r) { s.roots = r.1.clone() }
-    if step.light is .Some(l) { s.light = l.1.clone() }
+    if step.roots is .Some(r) { s.roots = r.1.clone(); s.touched.push(0) }
+    if step.light is .Some(l) { s.light = l.1.clone(); s.touched.push(0) }
     for f in step.files { h.restored.push((f.0.clone(), f.2.clone())) }
     h.chosen = step.chosen.1.clone()
     s.version += 1
@@ -104,5 +104,6 @@ pub fn History.go_to(mut h: History, mut s: Scene, at: u64) -> Vec<u64> {
 }
 
 priv fn Scene.put(mut s: Scene, id: u64, move o: Option<Object>) {
+    s.touched.push(id)
     if o is .Some(x) { s.objects.insert(id, x) } else { let _ = s.objects.shift_remove(id) }
 }

@@ -114,6 +114,7 @@ priv fn Shape.bulk(s: Shape) -> Bulk { match s.form { .Rod => rod_bulk(s.a, s.b,
 
 /// Two shapes that came together, still touch, or parted. With `trigger`, one lets the other through.
 @derive(Copy, Eq, Show) pub enum Happens { Starts, Stays, Ends }
+/// `one` and `two` are the places of the shapes in the world's list.
 @derive(Copy, Eq, Show) pub struct Event { what: Happens, one: u64, two: u64, trigger: bool }
 
 /// Two shapes that touch, or will in a moment.
@@ -355,6 +356,8 @@ pub fn World.step(mut w: World, step: f64) {
     w.solve(step)
     w.sleep(step, roots)
     for i in 0..w.bodies.len() { if !w.bodies[i].gone && w.bodies[i].moves != .Never && !w.bodies[i].asleep { w.place_shapes(i); w.bodies[i].push = math.DVec3.ZERO; w.bodies[i].twist = math.DVec3.ZERO } }
+    // A guided body stands still until somebody guides it again.
+    for b in mut w.bodies { if b.moves == .Guided { b.speed = math.DVec3.ZERO; b.spin = math.DVec3.ZERO } }
 }
 
 /// Sorts the boxes around all shapes into trees.

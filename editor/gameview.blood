@@ -28,10 +28,6 @@ struct GameView {
     screens: Vec<render.Screen> = []
     shots: Vec<Shot> = []
     drawn: Vec<(u64, Shot)> = []
-    /// Seconds in the game, and those that no step has used yet.
-    time: f64 = 0.0
-    rest: f64 = 0.0
-    steps: u64 = 0
 }
 
 /// The shapes that the picture of the game can have: a name, and the width and height. 0 fills the
@@ -57,9 +53,6 @@ fn App.start_playing(mut a: App) needs { Desk } {
     if a.log.clear_on_play { a.log.clear() }
     a.game.before = .Some(Before { scene: a.doc.scene.clone(), chosen: a.doc.chosen.clone() })
     a.game.playing = true
-    a.game.time = 0.0
-    a.game.rest = 0.0
-    a.game.steps = 0
     a.begin_play()
     if a.game.way < 2 {
         a.open_win(.Game)
@@ -85,25 +78,6 @@ fn App.stop_playing(mut a: App) {
     a.stage.dirty = true
     if a.game.grew { a.layout.big = .None; a.game.grew = false }
     a.ui.again = true
-}
-
-/// Lets the game go on for the time that passed.
-fn App.play_on(mut a: App, step: f64) {
-    if !a.playing() { return }
-    let every = std.f64.clamp(a.work.project.number("Time", "fixed_timestep"), 0.0001, 1.0)
-    if a.game.paused {
-        if !a.game.step { return }
-        a.game.step = false
-        a.step_game(every)
-        return
-    }
-    a.ui.wake_in(0.0)
-    a.game.rest += std.f64.min(step, a.work.project.number("Time", "maximum_allowed_timestep")) * a.work.project.number("Time", "time_scale")
-    // A computer that is too slow for the game would otherwise fall behind more and more.
-    let most = 12u64
-    while a.game.rest >= every && most > 0 { a.game.rest -= every; most -= 1; a.step_game(every) }
-    if most == 0 { a.game.rest = 0.0 }
-    a.show_play(a.game.rest / every)
 }
 
 /// The cameras of the scene that are on, those with a higher number later and so in front.
@@ -204,7 +178,7 @@ priv fn App.game_stats(mut a: App, wide: u32, high: u32) {
     a.ui.text("Graphics:", font: .Strong)
     for (name, words) in [
         ("Frames", "${gui.number_text(std.f64.round(a.pace.rate() * 10.0) / 10.0)} FPS (${gui.number_text(std.f64.round(a.pace.time * 10000.0) / 10.0)} ms)"), ("Batches", "${c.calls}"), ("Tris", thousands(c.triangles)), ("Verts", thousands(c.points))
-        ("Screen", "${wide}x$high"), ("Shadow casters", "${c.shadow_calls}"), ("Time in the game", "${gui.number_text(std.f64.round(a.game.time * 10.0) / 10.0)} s")
+        ("Screen", "${wide}x$high"), ("Shadow casters", "${c.shadow_calls}"), ("Time in the game", "${gui.number_text(std.f64.round(a.run.time * 10.0) / 10.0)} s")
     ] {
         a.ui.group(w: gui.GROW)
         a.ui.text("$name:", w: gui.GROW)

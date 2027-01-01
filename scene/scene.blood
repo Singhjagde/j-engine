@@ -92,6 +92,12 @@ pub struct Scene {
     was: Map<u64, Option<Object>> = Map.new()
     was_roots: Option<Vec<u64>> = .None
     was_light: Option<Part> = .None
+    /// A game runs, so nothing is kept for undo.
+    live: bool = false
+    /// The objects that changed since somebody took this list, and those that only moved. Whoever draws
+    /// the scene or works out its physics takes them, and looks at nothing else again.
+    touched: Vec<u64> = []
+    moved: Vec<u64> = []
 }
 
 pub fn Scene.has(s: Scene, id: u64) -> bool { s.objects.contains(id) }
@@ -104,8 +110,11 @@ pub fn Scene.parent(s: Scene, id: u64) -> u64 { if s.objects.get_view(id) is .So
 pub fn Scene.place(s: Scene, id: u64) -> Place { if s.objects.get_view(id) is .Some(o) { o.place } else { Place {} } }
 pub fn Scene.kids(s: Scene, id: u64) -> Vec<u64> { if id == 0 { s.roots.clone() } else if s.objects.get_view(id) is .Some(o) { o.kids.clone() } else { [] } }
 
-priv fn Scene.remember(mut s: Scene, id: u64) { if !s.was.contains(id) { s.was.insert(id, s.objects.get_cloned(id)) } }
-priv fn Scene.remember_roots(mut s: Scene) { if s.was_roots.is_none() { s.was_roots = .Some(s.roots.clone()) } }
+priv fn Scene.remember(mut s: Scene, id: u64) { note(mut s.touched, id); s.keep(id) }
+priv fn Scene.keep(mut s: Scene, id: u64) { if !s.live && !s.was.contains(id) { s.was.insert(id, s.objects.get_cloned(id)) } }
+priv fn Scene.remember_roots(mut s: Scene) { if !s.live && s.was_roots.is_none() { s.was_roots = .Some(s.roots.clone()) } }
+/// Adds a number to a list, unless it is the last one already.
+priv fn note(mut list: Vec<u64>, id: u64) { if list.is_empty() || list[list.len() - 1] != id { list.push(id) } }
 
 /// The only way to change an object, so that it can be undone.
 pub fn Scene.change(mut s: Scene, id: u64, f: (mut Object) -> ()) {
@@ -114,12 +123,21 @@ pub fn Scene.change(mut s: Scene, id: u64, f: (mut Object) -> ()) {
     let _ = s.objects.modify(id, { mut o => f(mut o) })
     s.version += 1
 }
+/// Changes only where an object stands. Cheaper for everybody than `change`.
+pub fn Scene.move_by(mut s: Scene, id: u64, f: (mut Place) -> ()) {
+    if !s.objects.contains(id) { return }
+    note(mut s.moved, id)
+    s.keep(id)
+    let _ = s.objects.modify(id, { mut o => f(mut o.place) })
+    s.version += 1
+}
 /// Puts an object back changed without a step that can be undone, for things that happened outside the
 /// scene and for good.
-pub fn Scene.fix(mut s: Scene, id: u64, move o: Object) { if s.objects.contains(id) { s.objects.insert(id, o); s.version += 1 } }
+pub fn Scene.fix(mut s: Scene, id: u64, move o: Object) { if s.objects.contains(id) { note(mut s.touched, id); s.objects.insert(id, o); s.version += 1 } }
 pub fn Scene.change_light(mut s: Scene, f: (mut Part) -> ()) {
-    if s.was_light.is_none() { s.was_light = .Some(s.light.clone()) }
+    if !s.live && s.was_light.is_none() { s.was_light = .Some(s.light.clone()) }
     f(mut s.light)
+    note(mut s.touched, 0)
     s.version += 1
 }
 
@@ -135,7 +153,8 @@ pub fn Scene.add(mut s: Scene, move o: Object, parent: u64 = 0) -> u64 {
     o.id = id
     o.parent = parent
     o.kids = []
-    s.was.insert(id, .None)
+    if !s.live { s.was.insert(id, .None) }
+    note(mut s.touched, id)
     s.objects.insert(id, o)
     s.change_kids(parent, { mut kids => kids.push(id) })
     id
@@ -211,12 +230,20 @@ pub fn Scene.position(s: Scene, id: u64) -> math.DVec3 { s.matrix(id).w_axis.tru
 
 /// Puts the object somewhere in the scene, wherever its parent is.
 pub fn Scene.set_position(mut s: Scene, id: u64, to: math.DVec3) {
-    let up = s.matrix(s.parent(id)).try_inverse() ?? math.DMat4.IDENTITY
-    s.change(id, { mut o => o.place.position = tidy3(up.transform_point3(to)) })
+    let up = s.parent(id)
+    let here = tidy3(if up == 0 { to } else { (s.matrix(up).try_inverse() ?? math.DMat4.IDENTITY).transform_point3(to) })
+    s.move_by(id, { mut p => p.position = here })
 }
 pub fn Scene.set_turn(mut s: Scene, id: u64, to: math.DQuat) {
-    let up = s.turn(s.parent(id))
-    s.change(id, { mut o => o.place.set_turn(up.inverse().mul(to)) })
+    let up = s.parent(id)
+    let here = if up == 0 { to } else { s.turn(up).inverse().mul(to) }
+    s.move_by(id, { mut p => p.set_turn(here) })
+}
+/// Both at once, without rounding, for things that move by themselves.
+pub fn Scene.set_lie(mut s: Scene, id: u64, at: math.DVec3, turn: math.DQuat) {
+    let up = s.parent(id)
+    let (here, how) = if up == 0 { (at, turn) } else { ((s.matrix(up).try_inverse() ?? math.DMat4.IDENTITY).transform_point3(at), s.turn(up).inverse().mul(turn)) }
+    s.move_by(id, { mut p => p.position = here; p.set_turn(how) })
 }
 
 /// Whether the object and everything around it is active.
@@ -304,3 +331,7 @@ pub fn Scene.start(k: Kinds) -> Scene {
 
 /// What was there before no longer matters, for example after loading.
 pub fn Scene.forget(mut s: Scene) { s.was.clear(); s.was_roots = .None; s.was_light = .None }
+
+/// Takes the lists of what changed: objects that are new, gone or different, with 0 for the light, and
+/// objects that only moved.
+pub fn Scene.take_news(mut s: Scene) -> (Vec<u64>, Vec<u64>) { (std.mem.take(mut s.touched), std.mem.take(mut s.moved)) }

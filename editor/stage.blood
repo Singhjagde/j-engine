@@ -41,6 +41,24 @@ struct Stage {
     stamp: u64 = 0
     /// Something that the lists were made from changed outside the scene.
     dirty: bool = true
+    /// Where each object stands in the lists, so that one that only moved needs no new ones.
+    spots: Map<u64, Share> = Map.new()
+    /// For each thing in the list, how it lies in its object.
+    lies: Vec<Lies> = []
+    /// Objects that moved since the lists were made.
+    moved: Vec<u64> = []
+}
+
+/// The things and lamps of one object.
+@derive(Copy) struct Share { thing: u64, things: u64, lamp: u64, lamps: u64 }
+/// `Same` stands exactly where its object does, `Sized` is stretched too, and `Free` does not follow the
+/// object, or not in a simple way.
+enum Lies { Same, Sized(math.DMat4), Free }
+
+/// Tells the stage what changed in the scene: objects that are different, and those that only moved.
+fn Stage.hear(mut st: Stage, touched: Vec<u64>, moved: Vec<u64>) {
+    if !touched.is_empty() { st.dirty = true }
+    for id in moved { st.moved.push(id) }
 }
 
 /// Makes what every scene needs: the built-in meshes and the two stand-in materials.
@@ -137,28 +155,65 @@ priv fn Stage.surface(mut st: Stage, mut r: render.Renderer, mut g: gfx.Gpu, k: 
 }
 
 /// What the objects have in common while the lists are made.
-struct Walk { root: str, chosen: Vec<u64>, problems: Vec<str> = [], hidden: Vec<u64> = [], ids: Names }
+struct Walk { root: str, chosen: Vec<u64>, problems: Vec<str> = [], ids: Names }
 /// The places of the components that show something in the table.
 @derive(Copy) struct Names { filter: u64, mesh: u64, light: u64, sprite: u64, line: u64 }
 
 /// Makes the lists again when the scene, the choice or a material changed. Returns what went wrong.
 fn Stage.build(mut st: Stage, mut r: render.Renderer, mut g: gfx.Gpu, d: Doc, k: scene.Kinds, root: str) -> Vec<str> needs { Desk } {
     st.open(mut r, mut g)
-    if !st.dirty && st.version == d.scene.version && st.opened == d.opened && st.chosen == d.chosen { return [] }
+    if !st.dirty && st.opened == d.opened && st.chosen == d.chosen {
+        if st.version == d.scene.version { return [] }
+        if !st.moved.is_empty() && st.follow(d.scene) {
+            st.version = d.scene.version
+            st.stamp += 1
+            st.leave_out(d)
+            return []
+        }
+    }
+    st.moved.clear()
     if st.old { if st.own is .Some(m) { r.trim(mut g, m) }; st.old = false }
     st.dirty = false
     st.version = d.scene.version
     st.opened = d.opened
     st.chosen = d.chosen.clone()
     st.stamp += 1
-    let w = Walk { root: root.clone(), chosen: d.chosen.clone(), hidden: [id for id in d.hidden.keys_view() if d.hidden.get_cloned(id) == .Some(true)], ids: Names { filter: k.find("MeshFilter") ?? 0, mesh: k.find("MeshRenderer") ?? 0, light: k.find("Light") ?? 0, sprite: k.find("SpriteRenderer") ?? 0, line: k.find("LineRenderer") ?? 0 } }
+    let w = Walk { root: root.clone(), chosen: d.chosen.clone(), ids: Names { filter: k.find("MeshFilter") ?? 0, mesh: k.find("MeshRenderer") ?? 0, light: k.find("Light") ?? 0, sprite: k.find("SpriteRenderer") ?? 0, line: k.find("LineRenderer") ?? 0 } }
     st.world.things.clear()
     st.world.lamps.clear()
+    st.spots.clear()
+    st.lies.clear()
     for id in d.scene.roots { st.walk(mut r, mut g, d.scene, k, id, math.DMat4.IDENTITY, 0, mut w) }
     st.world.air = air_of(k, d.scene.light)
-    st.seen = render.World { things: st.world.things.clone(), lamps: st.world.lamps.clone(), air: st.world.air }
-    if w.hidden.len() > 0 { st.seen.things.retain({ t => !w.hidden.any({ h => t.id == h || d.scene.is_inside(t.id, h) }) }) }
+    st.leave_out(d)
     w.problems
+}
+
+/// Makes the lists for the Scene view, without what people hid there.
+priv fn Stage.leave_out(mut st: Stage, d: Doc) {
+    st.seen = render.World { things: st.world.things.clone(), lamps: st.world.lamps.clone(), air: st.world.air }
+    let hidden = [id for id in d.hidden.keys_view() if d.hidden.get_cloned(id) == .Some(true)]
+    if hidden.len() > 0 { st.seen.things.retain({ t => !hidden.any({ h => t.id == h || d.scene.is_inside(t.id, h) }) }) }
+}
+
+/// Moves what belongs to the objects that moved. Returns false when that is not enough.
+priv fn Stage.follow(mut st: Stage, s: scene.Scene) -> bool {
+    let done: Map<u64, bool> = Map.new()
+    for top in std.mem.take(mut st.moved) {
+        if done.contains(top) { continue }
+        for id in s.family(top) {
+            if done.contains(id) { continue }
+            done.insert(id, true)
+            let .Some(x) = st.spots.get_cloned(id) else { continue }
+            let here = s.matrix(id)
+            for i in x.thing..x.thing + x.things {
+                let now = match st.lies[i] { .Same => here, .Sized(m) => here.mul(m), .Free => return false }
+                st.world.things[i].matrix = now.to_f32()
+            }
+            for i in x.lamp..x.lamp + x.lamps { st.world.lamps[i].position = here.w_axis.truncate().to_f32(); st.world.lamps[i].ahead = here.z_axis.truncate().normalize_or_zero().to_f32() }
+        }
+    }
+    true
 }
 
 priv fn Stage.walk(mut st: Stage, mut r: render.Renderer, mut g: gfx.Gpu, s: scene.Scene, k: scene.Kinds, id: u64, above: math.DMat4, mark: u32, mut w: Walk) needs { Desk } {
@@ -166,6 +221,7 @@ priv fn Stage.walk(mut st: Stage, mut r: render.Renderer, mut g: gfx.Gpu, s: sce
     if !o.on { return }
     let here = above.mul(o.place.matrix())
     let mark: u32 = if w.chosen.contains(id) { 1 } else if mark > 0 { 2 } else { 0 }
+    let (thing, lamp) = (st.world.things.len(), st.world.lamps.len())
     if o.part(w.ids.mesh) is .Some(at) {
         let p = o.parts[at]
         if p.on { if o.part(w.ids.filter) is .Some(f) {
@@ -177,6 +233,7 @@ priv fn Stage.walk(mut st: Stage, mut r: render.Renderer, mut g: gfx.Gpu, s: sce
                     let path = if paths.is_empty() { "" } else { paths[std.num.min(span, paths.len() - 1)].clone() }
                     let surface = st.surface(mut r, mut g, k, w.root, path, mut w.problems)
                     st.world.things.push(render.Thing { shape, span, surface, matrix: here.to_f32(), layer: o.layer.to_u32() & 31, shows: casts != "Shadows Only", throws: casts != "Off", takes: k.on(p, "receive_shadows"), mark, id })
+                    st.lies.push(.Same)
                 }
             }
         } }
@@ -184,6 +241,8 @@ priv fn Stage.walk(mut st: Stage, mut r: render.Renderer, mut g: gfx.Gpu, s: sce
     if o.part(w.ids.sprite) is .Some(at) { if o.parts[at].on { st.add_sprite(mut r, mut g, k, o, o.parts[at], here, mark, mut w) } }
     if o.part(w.ids.line) is .Some(at) { if o.parts[at].on { st.add_line(mut r, mut g, k, o, o.parts[at], here, mark) } }
     for p in o.parts { if p.kind == w.ids.light && p.on { st.world.lamps.push(lamp_of(k, p, here)) } }
+    while st.lies.len() < st.world.things.len() { st.lies.push(.Free) }
+    if st.world.things.len() > thing || st.world.lamps.len() > lamp { st.spots.insert(id, Share { thing, things: st.world.things.len() - thing, lamp, lamps: st.world.lamps.len() - lamp }) }
     for kid in o.kids { st.walk(mut r, mut g, s, k, kid, here, mark, mut w) }
 }
 
@@ -199,6 +258,7 @@ priv fn Stage.add_sprite(mut st: Stage, mut r: render.Renderer, mut g: gfx.Gpu, 
     let (x, y) = if wide == 0 { (1.0f64, 1.0f64) } else { (wide.to_f64() / unit, high.to_f64() / unit) }
     let size = math.DMat4.from_scale(math.DVec3 { x: if k.on(p, "flip_x") { -x } else { x }, y: if k.on(p, "flip_y") { -y } else { y }, z: 1.0 })
     st.world.things.push(render.Thing { shape: st.shape("Quad"), surface, matrix: here.mul(size).to_f32(), tint: color_of(k.vector(p, "color")), layer: o.layer.to_u32() & 31, throws: false, mark, order: k.number(p, "order_in_layer").to_i32(), id: o.id })
+    st.lies.push(.Sized(size))
 }
 
 /// A line through points, made from thin rods with balls where they meet, so that it looks the same from

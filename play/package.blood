@@ -1,0 +1,12 @@
+/// A game that runs: the objects of a scene, their bodies, what people press, and time. The editor uses
+/// it when somebody presses Play, and so does every finished game and the command line.
+Package {
+    name: "play"
+    deps: [
+        Dep { name: "scene", source: .Path { path: "../scene" }, caps: [] }
+        Dep { name: "physics", source: .Path { path: "../physics" }, caps: [] }
+        Dep { name: "render", source: .Path { path: "../render" }, caps: [] }
+        Dep { name: "math", source: .Blood, caps: [] }
+    ]
+    caps: []
+}

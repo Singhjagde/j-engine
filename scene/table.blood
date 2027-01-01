@@ -117,6 +117,49 @@ relative_force | three | [0, 0, 0] | A push along the object's own axes.
 torque | three | [0, 0, 0] | A turn around the axes of the scene.
 relative_torque | three | [0, 0, 0] | A turn around the object's own axes.
 
+# FixedJoint | Physics | c-joint | Glues the object to another one, or to where it is. | needs Rigidbody
+connected_body | object Rigidbody | | The other object. Without one, the joint holds on to the world.
+break_force | number 0 - | 0 | How many newtons break the joint. 0 never breaks.
+break_torque | number 0 - | 0 | How much turning breaks the joint. 0 never breaks.
+enable_collision | on | false | The two objects still bump into each other.
+
+# HingeJoint | Physics | c-joint | Lets the object turn around one axis, like a door or a wheel. | needs Rigidbody
+connected_body | object Rigidbody | | The other object. Without one, the joint holds on to the world.
+anchor | three | [0, 0, 0] | The point that the joint holds, seen from the object.
+axis | three | [1, 0, 0] | The direction of the hinge, seen from the object.
+auto_configure_connected_anchor | on | true | The joint holds the other object at the same point.
+connected_anchor | three | [0, 0, 0] | The point on the other object, or a place in the world. | auto_configure_connected_anchor off
+= Spring
+use_spring | on | false | A spring pulls the object back to an angle.
+spring | number 0 - | 0 | How strong the spring is. | use_spring on
+damper | number 0 - | 0 | How much it brakes. | use_spring on
+target_position | number | 0 | The angle that it pulls to, in degrees. | use_spring on
+= Motor
+use_motor | on | false | A motor turns the object.
+target_velocity | number | 0 | How fast it turns, in degrees per second. | use_motor on
+force | number 0 - | 0 | How strong the motor is. | use_motor on
+= Limits
+use_limits | on | false | The object turns only between two angles.
+min | number -180 180 | 0 | The smallest angle, in degrees. | use_limits on
+max | number -180 180 | 0 | The largest angle, in degrees. | use_limits on
+= Breaking
+break_force | number 0 - | 0 | How many newtons break the joint. 0 never breaks.
+break_torque | number 0 - | 0 | How much turning breaks the joint. 0 never breaks.
+enable_collision | on | false | The two objects still bump into each other.
+
+# SpringJoint | Physics | c-joint | Pulls the object toward another one, as if an elastic band held them. | needs Rigidbody
+connected_body | object Rigidbody | | The other object. Without one, the joint holds on to the world.
+anchor | three | [0, 0, 0] | The point that the joint holds, seen from the object.
+auto_configure_connected_anchor | on | true | The joint holds the other object at the same point.
+connected_anchor | three | [0, 0, 0] | The point on the other object, or a place in the world. | auto_configure_connected_anchor off
+spring | number 0 - | 10 | How strong it pulls for each meter.
+damper | number 0 - | 0.2 | How much it brakes.
+min_distance | number 0 - | 0 | It pulls only when it is shorter or longer than these two.
+max_distance | number 0 - | 0 | It pulls only when it is shorter or longer than these two.
+break_force | number 0 - | 0 | How many newtons break the joint. 0 never breaks.
+break_torque | number 0 - | 0 | How much turning breaks the joint. 0 never breaks.
+enable_collision | on | false | The two objects still bump into each other.
+
 # AudioListener | Audio | c-listener | The ears of the game. One is enough, mostly on the camera. | one, stage 6
 
 # AudioSource | Audio | c-audio | Plays a sound from where its object stands. | stage 6

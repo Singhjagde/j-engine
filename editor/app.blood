@@ -62,6 +62,8 @@ pub struct App {
     /// A right click in the Scene view asks for its menu.
     view_menu: bool = false
     game: GameView = GameView {}
+    /// The game that runs in play mode.
+    run: play.Game
     /// The area of the Game view, for its shape.
     game_id: u64 = 0
     tree: Tree = Tree {}
@@ -136,8 +138,8 @@ pub fn App.open(p: pack.Pack, host: Host) -> App needs { Desk } fails { gui.Miss
     let doc = Doc { scene: scene.Scene.start(kinds) }
     let a = App {
         ui: move ui, home: host.home.clone(), renderer: host.renderer.clone(), card: host.card.clone(), system: host.system.clone(), web: host.web
-        prefs: Book.read(PREFERENCES), acts: all_acts(), kinds: move kinds, layout: Layout.named("Default"), layout_else: Layout.named("Small")
-        work: Work { project: Book.read(PROJECT_SETTINGS) }, doc: move doc, draw: move draw, views: [View {} for _ in 0..4], ui_shader: shader.to_vec(), licenses: Licenses.read(p)
+        prefs: Book.read(PREFERENCES), acts: all_acts(), kinds: kinds.clone(), layout: Layout.named("Default"), layout_else: Layout.named("Small")
+        work: Work { project: Book.read(PROJECT_SETTINGS) }, doc: move doc, run: play.Game.new(kinds, play.Rules {}), draw: move draw, views: [View {} for _ in 0..4], ui_shader: shader.to_vec(), licenses: Licenses.read(p)
     }
     let (now, ahead) = Desk.now()
     a.now = now
@@ -239,11 +241,17 @@ pub fn App.frame(mut a: App, mut g: gfx.Gpu, events: [gui.Event], time: f64, wid
 /// scene that the window shows.
 priv fn App.draw_pictures(mut a: App, mut g: gfx.Gpu) needs { Desk } {
     let down = a.ui.input.down
-    if a.playing() { a.doc.scene.forget() } else if !(down[0] || down[1] || down[2]) && a.ui.focus == 0 { a.doc.commit() }
+    if !a.playing() && !(down[0] || down[1] || down[2]) && a.ui.focus == 0 { a.doc.commit() }
     let stamp = a.stage.stamp
     let quality = a.work.project.picked("Quality", "shadow_resolution")
     a.draw.shadow_size = if quality.starts_with("Low") { 1024 } else if quality.starts_with("High") { 4096 } else { 2048 }
     a.draw.shadow_far = a.work.project.number("Quality", "shadow_distance").to_f32()
+    if a.playing() {
+        let (touched, moved) = a.run.take_news()
+        a.stage.hear(touched, moved)
+        // The game takes these itself in its next frame.
+        a.stage.hear(a.doc.scene.touched, a.doc.scene.moved)
+    } else { let (touched, moved) = a.doc.scene.take_news(); a.stage.hear(touched, moved) }
     for p in a.stage.build(mut a.draw, mut g, a.doc, a.kinds, a.work.path) { a.log.add(.Warning, p) }
     // The window was described with what the scene looked like before.
     if a.stage.stamp != stamp { a.ui.wake = 0.0 }
