@@ -152,7 +152,8 @@ priv fn Desktop.translate(mut d: Desktop, events: Vec<glfw.Event>, ratio: f64) -
 
 /// What a key means with this keyboard's layout: the capital letter it types, or the key itself.
 priv fn meaning(key: i32, code: i32) -> u32 needs { glfw.Glfw, std.Unsafe } {
-    if key < 33 || key > 162 { return key.to_u32() }
+    // Digits keep their place, because some layouts type them only together with Shift.
+    if key < 33 || key > 162 || key >= '0' && key <= '9' { return key.to_u32() }
     let name = glfw.name_of_key(key, code)
     if name.len() != 1 { return key.to_u32() }
     let b = name.byte(0).to_u32()
