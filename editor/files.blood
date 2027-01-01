@@ -122,6 +122,7 @@ fn App.look_at_files(mut a: App) needs { Desk } {
     if a.time < a.work.files.next_look { a.ui.wake_in(a.work.files.next_look - a.time); return }
     let root = a.work.path.clone()
     a.work.files.look(root)
+    a.look_at_prefabs()
     a.work.files.next_look = a.time + 3.0
     a.ui.wake_in(3.0)
 }
@@ -246,6 +247,7 @@ priv fn App.file_tree(mut a: App, folders: bool) needs { Desk } {
         if target { a.carry_into(r.path) }
     }
     a.ui.end_rows(list)
+    if !a.carry.objects.is_empty() && !a.carry.fits && !folders && a.ui.within(area) { let to = a.folder_here(); a.carry_into(to) }
     let m = a.ui.touch(area)
     if m.pressed && !folders { a.choose_files([]) }
     if m.right { a.choose_files([]); a.open_file_menu() }
@@ -458,6 +460,8 @@ priv fn App.start_carry(mut a: App, path: str) {
 
 /// Whether what is dragged can move into a folder.
 priv fn App.takes_files(a: App, folder: str) -> bool {
+    // An object that is dropped on a folder becomes a prefab there.
+    if !a.carry.objects.is_empty() { return !a.playing() }
     if a.carry.files.is_empty() { return false }
     for p in a.carry.files { if lies_in(folder, p) || parent(p) == folder { return false } }
     true
@@ -466,6 +470,7 @@ priv fn App.takes_files(a: App, folder: str) -> bool {
 priv fn App.carry_into(mut a: App, folder: str) needs { Desk } {
     a.carry.fits = true
     if !a.carry.dropped { return }
+    if !a.carry.objects.is_empty() { for id in a.carry.objects.clone() { a.make_prefab(id, folder) }; return }
     let moved: Vec<str> = []
     for from in a.carry.files.clone() { let to = join(folder, base_name(from)); if a.move_file(from, to) { moved.push(to) } }
     if !moved.is_empty() { a.choose_files(moved) }
@@ -491,6 +496,16 @@ priv fn App.follow_file(mut a: App, from: str, to: str) needs { Desk } {
     for p in mut a.work.recent { p = moved_path(p, from, to) }
     a.work.files.folder = moved_path(a.work.files.folder, from, to)
     a.doc.path = moved_path(a.doc.path, from, to)
+    for d in mut a.under { d.path = moved_path(d.path, from, to) }
+    for path in a.prefab_times.keys_view().to_vec() {
+        let new = moved_path(path, from, to)
+        if new == path { continue }
+        if a.shelf.at.get_cloned_str(path) is .Some(s) { a.shelf.at.insert(new.clone(), s); a.shelf.at.shift_remove(path) }
+        a.prefab_times.insert(new, a.prefab_times.get_cloned_str(path) ?? 0)
+        a.prefab_times.shift_remove(path)
+    }
+    for name in a.shelf.at.keys_view().to_vec() { if a.shelf.at.get_cloned_str(name) is .Some(s) { moved_scene(mut s, from, to); s.forget(); a.shelf.at.insert(name.clone(), s) } }
+    for d in mut a.under { moved_scene(mut d.scene, from, to) }
     for path in a.work.files.all.clone() {
         let kind = asset_kind(path)
         if kind != "scene" && kind != "material" && kind != "prefab" { continue }
@@ -500,15 +515,19 @@ priv fn App.follow_file(mut a: App, from: str, to: str) needs { Desk } {
         if new != text { let _ = try write_text(now, new) }
     }
     // The open scene changes as well, without a step that could be undone: the file has moved for good.
-    let ids = a.doc.scene.objects.keys_view().to_vec()
-    for id in ids {
-        let o = a.doc.scene.copy_of(id)
-        let hit = false
-        for p in mut o.parts { for v in mut p.values { if moved_value(mut v, from, to) { hit = true } } }
-        if hit { a.doc.scene.fix(id, o) }
-    }
+    moved_scene(mut a.doc.scene, from, to)
     a.stage.forget()
     a.changed()
+}
+
+fn moved_scene(mut s: scene.Scene, from: str, to: str) {
+    for id in s.objects.keys_view().to_vec() {
+        let o = s.copy_of(id)
+        let hit = false
+        for p in mut o.parts { for v in mut p.values { if moved_value(mut v, from, to) { hit = true } } }
+        if s.link(id) is .Some(l) { let new = moved_path(l.file, from, to); if new != l.file { o.link = .Some(scene.Link { file: new, ..l }); hit = true } }
+        if hit { s.fix(id, o) }
+    }
 }
 
 fn moved_path(p: str, from: str, to: str) -> str { if p == from { to.clone() } else if p.starts_with("$from/") { "$to${p[from.len()..p.len()]}" } else { p.clone() } }
@@ -546,12 +565,13 @@ fn App.asset_items(a: App) -> Vec<gui.Item<Act>> {
 fn App.new_file(mut a: App, kind: str) needs { Desk } {
     let root = a.work.path.clone()
     let folder = a.folder_here()
-    let (name, end) = match kind { "folder" => ("New Folder", ""), "scene" => ("New Scene", SCENE_END), "physics" => ("New Physics Material", ".physics"), _ => ("New Material", ".mat") }
+    let (name, end) = match kind { "folder" => ("New Folder", ""), "scene" => ("New Scene", SCENE_END), "physics" => ("New Physics Material", ".physics"), "prefab" => ("New Prefab", PREFAB_END), _ => ("New Material", ".mat") }
     let path = a.free_path(folder, name, end)
     let done = try {
         match kind {
             "folder" => Desk.make_folder(join(root, path))?
             "scene" => write_text(join(root, path), first_scene(a.kinds, .Scene3D).save(a.kinds, VERSION))?
+            "prefab" => { let s = scene.Scene { light: a.kinds.make("Lighting") }; let _ = s.add(scene.Object { name: "New Prefab" }); write_text(join(root, path), s.save(a.kinds, VERSION))? }
             _ => write_text(join(root, path), write_asset(a.kinds, a.kinds.make(scene.settings_kind(kind))))?
         }
     }
@@ -596,6 +616,7 @@ priv fn App.end_file_name(mut a: App) needs { Desk } {
 fn App.open_file(mut a: App, path: str) needs { Desk } {
     match asset_kind(path) {
         "scene" => a.leave_scene(.OpenScene(path.clone()))
+        "prefab" => a.open_prefab(path)
         "script" | "shader" => a.tell(.Message, "The script editor is not built yet: it comes in stage 3 (${stage_name(3)}).")
         "other" => { if (try Desk.list(join(a.work.path, path))) is .Ok(_) { a.go_to_folder(path) } else if !a.web { Desk.show(join(a.work.path, path)) } }
         _ => { a.choose_files([path.clone()]); a.open_win(.Inspector) }
@@ -619,9 +640,12 @@ fn App.trash_files(mut a: App) needs { Desk } {
         a.work.files.open.retain({ x => !lies_in(x, p) })
         a.work.recent.retain({ x => !lies_in(x, p) })
         // The scene that is open stays open, but it has no file any more.
-        if lies_in(a.doc.path, p) { a.doc.path = ""; a.doc.saved_at = .None }
+        if !a.doc.prefab && lies_in(a.doc.path, p) { a.doc.path = ""; a.doc.saved_at = .None }
     }
     a.choose_files([])
+    // A prefab that is open cannot be worked on without its file.
+    while a.doc.prefab && !Desk.exists(join(root, a.doc.path)) && !a.under.is_empty() { a.doc.saved_at = .Some(a.doc.history.at); a.leave_prefab() }
+    a.look_at_prefabs()
     a.stage.forget()
     a.work.files.next_look = 0.0
     a.changed()

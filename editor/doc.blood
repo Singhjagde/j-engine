@@ -20,6 +20,10 @@ pub struct Doc {
     action: str = ""
     /// The step at which the file was written; `None` when that step is gone.
     saved_at: Option<u64> = .Some(0)
+    /// The file is a prefab, and the scene waits in `App.under`.
+    prefab: bool = false
+    /// Where the Scene views looked from while something else was open.
+    looks: Vec<Look> = []
     /// Grows with every change that is done, so that others can tell scenes apart.
     opened: u64 = 0
 }
@@ -59,7 +63,7 @@ pub fn Doc.active(d: Doc) -> u64 { if d.chosen.is_empty() { 0 } else { d.chosen[
 /// Shows an object in the Hierarchy by opening everything above it.
 pub fn Doc.reveal(mut d: Doc, id: u64) { let at = d.scene.parent(id); while at != 0 { d.open.insert(at, true); at = d.scene.parent(at) } }
 /// Forgets what was chosen and is gone.
-priv fn Doc.mend(mut d: Doc) { d.chosen = [id for id in d.chosen if d.scene.has(id)] }
+fn Doc.mend(mut d: Doc) { d.chosen = [id for id in d.chosen if d.scene.has(id)] }
 
 fn blank(k: scene.Kinds) -> Doc { Doc { scene: scene.Scene.start(k) } }
 
@@ -129,6 +133,8 @@ fn App.paste_objects(mut a: App, text: str, inside: bool) {
     let problems: Vec<str> = []
     let new = match try a.doc.scene.load_some(a.kinds, text, parent, mut problems) { .Ok(ids) => ids, .Err(e) => { a.say(.Warning, "The clipboard holds no objects of a scene: ${e.why}"); return } }
     if new.is_empty() { return }
+    // One part of a copy is a thing of its own now.
+    for id in new { a.doc.scene.loosen(id, a.shelf) }
     for id in new { let name = a.doc.scene.name(id); let others = [a.doc.scene.name(k) for k in a.doc.scene.kids(parent) if k != id]; if others.contains(name) { let free = a.free_name_beside(id); a.doc.scene.change(id) { mut o => o.name = free.clone() } } }
     a.acting(if new.len() == 1 { "Paste ${a.doc.scene.name(new[0])}" } else { "Paste ${new.len()} Objects" })
     if inside { a.doc.open.insert(parent, true) }
@@ -159,6 +165,7 @@ fn App.duplicate_objects(mut a: App) {
         let text = a.doc.scene.save_some(a.kinds, [id])
         let new = a.doc.scene.load_some(a.kinds, text, parent, mut problems) ?? []
         if new.is_empty() { continue }
+        a.doc.scene.loosen(new[0], a.shelf)
         let name = a.free_name_beside(new[0])
         a.doc.scene.change(new[0]) { mut o => o.name = name.clone() }
         out.push(new[0])
@@ -174,6 +181,7 @@ fn App.duplicate_objects(mut a: App) {
 fn App.delete_objects(mut a: App) {
     let tops = a.doc.scene.tops(a.doc.chosen)
     if tops.is_empty() { return }
+    if a.doc.prefab && tops.contains(a.doc.scene.root()) { a.say(.Warning, "${a.doc.scene.name(a.doc.scene.root())} is the top of the prefab, so it stays."); return }
     let words = a.doc.chosen_words()
     for id in tops { a.doc.scene.remove(id) }
     a.acting("Delete $words")
@@ -192,6 +200,7 @@ fn App.change_chosen(mut a: App, name: str, f: (mut scene.Object) -> ()) {
 /// Does something that closes the scene. With unsaved changes, people are asked first.
 fn App.leave_scene(mut a: App, move then: Then) needs { Desk } {
     a.stop_playing()
+    a.leave_prefabs()
     a.doc.commit()
     if !a.doc.is_dirty() { a.go_on(then); return }
     a.then = then
@@ -215,7 +224,8 @@ fn App.go_on(mut a: App, then: Then) needs { Desk } {
 }
 
 fn App.set_doc(mut a: App, move d: Doc) {
-    d.opened = a.doc.opened + 1
+    a.docs += 1
+    d.opened = a.docs
     a.doc = d
     a.tree.renaming = 0
     a.stage.dirty = true
@@ -227,7 +237,8 @@ fn App.load_scene(mut a: App, path: str) needs { Desk } {
     let problems: Vec<str> = []
     let done = try {
         let text = read_text(join(a.work.path, path))?
-        scene.Scene.load(a.kinds, text, mut problems) catch { e => fail Trouble { why: e.why } }
+        a.read_prefabs_of(text)
+        scene.Scene.load(a.kinds, text, mut problems, a.shelf) catch { e => fail Trouble { why: e.why } }
     }
     match move done {
         .Ok(s) => {
@@ -246,10 +257,12 @@ fn App.load_scene(mut a: App, path: str) needs { Desk } {
 /// Writes the scene into its file. A new scene needs a name first. Returns whether it is saved.
 fn App.save_scene(mut a: App) -> bool needs { Desk } {
     if a.playing() { a.say(.Warning, "Changes in play mode are not kept, so there is nothing to save. Stop the game first."); return false }
+    a.look_at_prefabs()
     a.doc.commit()
+    if a.doc.prefab { a.save_prefab(); return true }
     if a.doc.path.is_empty() { a.start_save_as(); return false }
     let path = join(a.work.path, a.doc.path)
-    let done = try { Desk.make_folder(folder_of(path))?; write_text(path, a.doc.scene.save(a.kinds, VERSION))? }
+    let done = try { Desk.make_folder(folder_of(path))?; write_text(path, a.doc.scene.save(a.kinds, VERSION, a.shelf))? }
     if done is .Err(e) { a.say(.Error, "${base_name(path)} could not be saved: ${e.why}"); return false }
     a.doc.saved_at = .Some(a.doc.history.at)
     a.work.files.next_look = 0.0

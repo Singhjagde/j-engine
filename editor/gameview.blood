@@ -47,6 +47,7 @@ fn App.game_wide(a: App) -> f32 {
 
 fn App.start_playing(mut a: App) needs { Desk } {
     if a.playing() { return }
+    a.leave_prefabs()
     a.doc.commit()
     a.save_assets()
     if a.log.clear_on_play { a.log.clear() }

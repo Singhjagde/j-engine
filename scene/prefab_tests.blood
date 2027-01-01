@@ -66,7 +66,7 @@ test "an open scene follows its prefabs, and what a copy has of its own stays" {
     let first = s.add_copy(cart(k), 1)
     s.change(first) { mut o => o.place.position = math.DVec3 { x: 4.0, y: 0.0, z: 0.0 } }
     // The object becomes the first copy.
-    let _ = shelf.put("Cart.prefab", s.make_prefab(k, first, "Cart.prefab"))
+    let _ = shelf.put("Cart.prefab", s.make_prefab(k, first, "Cart.prefab", shelf))
     let made = shelf.at.get_cloned_str("Cart.prefab") ?? scene.Scene {}
     assert s.link(first) == .Some(scene.Link { file: "Cart.prefab", id: 0 }) && made.place(1).position == math.DVec3.ZERO && s.place(first).position.x == 4.0 && s.overrides(first, made).is_empty()
     let second = s.add_prefab(made, "Cart.prefab")
@@ -109,7 +109,7 @@ test "prefabs inside prefabs, and variants" {
     let s = scene.Scene { light: k.make("Lighting") }
     let red = s.add_prefab(cart(k), "Cart.prefab")
     s.change(red) { mut o => o.tag = "Red" }
-    let _ = shelf.put("Red.prefab", s.make_prefab(k, red, "Red.prefab"))
+    let _ = shelf.put("Red.prefab", s.make_prefab(k, red, "Red.prefab", shelf))
     let one = s.add_prefab(shelf.at.get_cloned_str("Train.prefab") ?? scene.Scene {}, "Train.prefab")
     assert s.family(one).len() == 7 && shelf.holds("Train.prefab", "Cart.prefab") && !shelf.holds("Cart.prefab", "Train.prefab")
     let heavy = cart(k)

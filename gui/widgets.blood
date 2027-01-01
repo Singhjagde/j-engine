@@ -469,7 +469,7 @@ pub fn Ui.notice(mut ui: Ui, icon: str, title: str, text: str) {
 pub struct PropLook {
     depth: u64 = 0
     tip: view str = ""
-    /// Differs from its start or from its prefab.
+    /// Differs from its prefab: the name is bold, with a bar at the edge.
     strong: bool = false
     off: bool = false
 }
@@ -481,6 +481,7 @@ pub fn Ui.prop(mut ui: Ui, label: str, look: PropLook = PropLook {}) -> u64 {
     let name = mix_id(id, "name")
     ui.tip(name, look.tip)
     ui.open(id, w: GROW, min_h: ui.line_height(), gap: 2.0, solid: true)
+    if look.strong { ui.draw_box(Rect { x: -17.0, y: 0.0, w: 2.0, h: ui.line_height() }, t.text_on, radius: 0.0) }
     let inset = look.depth.to_f32() * 15.0
     ui.open(name, w: .Px(std.f32.max(ui.label_width, 40.0)), h: .Px(ui.line_height()), y: .Middle, solid: true, pad: Edges { l: inset, r: 4.0 })
     // While a value has the keyboard, its name is blue.

@@ -109,7 +109,7 @@ fn App.show_tree(mut a: App) needs { Desk } {
     let drop: Option<Spot> = .None
     let carried = a.carry.objects.clone()
     for v in first..last {
-        if v < above { a.scene_line(height, side); continue }
+        if v < above { if a.doc.prefab && !a.under.is_empty() { a.prefab_head(height) } else { a.scene_line(height, side) }; continue }
         let l = lines[v - above]
         let id = a.ui.key_at("object", l.id)
         let on = a.doc.chosen.contains(l.id)
@@ -127,12 +127,17 @@ fn App.show_tree(mut a: App) needs { Desk } {
             continue
         }
         let is_on = a.doc.scene.is_on(l.id)
+        let link = a.doc.scene.link(l.id)
+        let top = link is .Some(k) && k.id == 0
+        let tone = if link is .Some(k) { if a.shelf.at.contains_str(k.file) { t.text_prefab } else { t.text_missing } } else { gui.CLEAR }
         let e = a.ui.row(id, a.doc.scene.name(l.id), gui.RowLook {
-            icon: a.object_icon(l.id), depth: l.depth + if searching { 0 } else { 1 }, open: if l.kids { .Some(a.doc.open.get_cloned(l.id) == .Some(true)) } else { .None }
-            chosen: false, text_color: if on && !away { t.on_chosen() } else { gui.CLEAR }, dim: !is_on
+            icon: if top { "prefab" } else { a.object_icon(l.id) }, depth: l.depth + if searching { 0 } else { 1 }, open: if l.kids { .Some(a.doc.open.get_cloned(l.id) == .Some(true)) } else { .None }
+            chosen: false, text_color: if on && !away { t.on_chosen() } else { tone }, dim: !is_on
         })
+        let into = top && !a.carry.is_on() && a.ui.button("open", face: .Flat, tight: true, small: true, icon: "right", tip: "Open the prefab")
         a.ui.close()
         a.ui.close()
+        if into { if link is .Some(k) { a.open_prefab(k.file) }; break }
         if e.folded { let open = a.doc.open.get_cloned(l.id) == .Some(true); a.open_line(l.id, !open, a.ui.input.mods.alt); continue }
         if e.picked { a.pick_line(l.id, lines) }
         if e.double { a.frame_chosen() }
@@ -162,7 +167,7 @@ fn App.show_tree(mut a: App) needs { Desk } {
     let m = a.ui.touch(area)
     if m.pressed { a.choose([]); a.end_rename_if_open() }
     if m.right { a.choose([]); a.tree.inside = 0; let (x, y) = a.ui.mouse(); a.ui.show_popup(menu, x, y) }
-    if a.carry.is_on() && drop.is_none() && !carried.is_empty() && a.ui.within(area) { drop = .Some(Spot { parent: 0, at: 100000, line: .None, onto: false }) }
+    if a.carry.is_on() && drop.is_none() && (!carried.is_empty() || a.carries_prefabs()) && a.ui.within(area) { drop = .Some(Spot { parent: 0, at: 100000, line: .None, onto: false }) }
     if drop is .Some(s) { a.drop_on_tree(s, carried) }
     if a.tree.pressed != 0 && a.ui.input.released[0] { let id = a.tree.pressed; a.tree.pressed = 0; if !a.ui.dragged { a.choose([id]); a.show_chosen = false } }
     if a.ui.popup_shows(menu) { let items = a.object_items(); if a.ui.menu(menu, items) is .Some(x) { picked = .Some(x) } }
@@ -277,16 +282,22 @@ priv fn App.tree_keys(mut a: App, lines: Vec<TreeLine>) {
 }
 
 /// Puts what was dragged into its new place.
-priv fn App.drop_on_tree(mut a: App, s: Spot, objects: Vec<u64>) {
+priv fn App.drop_on_tree(mut a: App, s: Spot, objects: Vec<u64>) needs { Desk } {
     if !objects.is_empty() {
         // Nothing can go into itself.
         if objects.any({ id => s.parent == id || a.doc.scene.is_inside(s.parent, id) }) { return }
         a.carry.fits = true
-        if !a.carry.dropped { return }
+        if !a.carry.dropped || !a.may_move(objects, s.parent) { return }
         if a.doc.scene.move_to(objects, s.parent, s.at) {
             if s.parent != 0 { a.doc.open.insert(s.parent, true) }
             a.acting(if a.doc.scene.parent(objects[0]) == s.parent && !s.onto { "Move ${a.doc.chosen_words()} in the Hierarchy" } else { "Parenting" })
         }
+        return
+    }
+    if a.carries_prefabs() {
+        a.carry.fits = true
+        if !a.carry.dropped { return }
+        for path in a.carry.files.clone() { let _ = a.place_prefab(path, s.parent, if s.parent == 0 { .Some(a.place_for_new()) } else { .None }) }
         return
     }
     // A material on an object paints it.
@@ -295,6 +306,8 @@ priv fn App.drop_on_tree(mut a: App, s: Spot, objects: Vec<u64>) {
         if a.takes_file(s.parent, path) { a.carry.fits = true; if a.carry.dropped { a.give_file(s.parent, path) } }
     }
 }
+
+fn App.carries_prefabs(a: App) -> bool { !a.carry.files.is_empty() && !a.carry.files.any({ p => asset_kind(p) != "prefab" }) && !a.playing() }
 
 /// Whether a file of the project can be dropped on an object, such as a material.
 fn App.takes_file(a: App, id: u64, path: str) -> bool {
@@ -320,7 +333,8 @@ fn App.give_file(mut a: App, id: u64, path: str) {
 fn App.object_items(a: App) -> Vec<gui.Item<Act>> {
     if !a.ui.is_covered() { return [] }
     let out: Vec<gui.Item<Act>> = [
-        a.item(.Cut), a.item(.Copy), a.item(.Paste), a.item(.PasteInside), line(), a.item(.Rename), a.item(.Duplicate), a.item(.Delete), line(), a.item(.SelectChildren), line(), a.item(.NewPrefab), line()
+        a.item(.Cut), a.item(.Copy), a.item(.Paste), a.item(.PasteInside), line(), a.item(.Rename), a.item(.Duplicate), a.item(.Delete), line(), a.item(.SelectChildren), line()
+        gui.Item { text: "Prefab", icon: "prefab", color: gui.WHITE, more: [a.item(.MakePrefab), line(), a.item(.OpenPrefab), a.item(.PrefabFile), a.item(.SelectRoot), line(), a.item(.Unpack), a.item(.UnpackAll)] }, line()
     ]
     for x in a.create_items() { out.push(x.clone()) }
     out.push(line())

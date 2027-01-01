@@ -22,6 +22,12 @@ fn App.run(mut a: App, act: Act) needs { Desk } {
         .SelectAll => { if a.has_focus(.Project) { let all = [r.path.clone() for r in a.work.files.rows]; a.choose_files(all) } else { let all = [x.0 for x in a.doc.scene.order({ _ => true })]; a.choose(all) } }
         .DeselectAll => a.choose([])
         .SelectChildren => { let all: Vec<u64> = []; for id in a.doc.chosen { for k in a.doc.scene.family(id) { if !all.contains(k) { all.push(k) } } }; a.choose(all) }
+        .SelectRoot => { let id = a.active_copy(); a.choose([id]) }
+        .MakePrefab => { let folder = a.folder_here(); for id in a.doc.scene.tops(a.doc.chosen) { a.make_prefab(id, folder) } }
+        .OpenPrefab => { if a.doc.scene.link(a.doc.active()) is .Some(l) { a.open_prefab(l.file) } }
+        .PrefabFile => { if a.doc.scene.link(a.doc.active()) is .Some(l) { a.show_file(l.file) } }
+        .Unpack => a.unpack(false)
+        .UnpackAll => a.unpack(true)
         .Invert => { let all = [x.0 for x in a.doc.scene.order({ _ => true }) if !a.doc.chosen.contains(x.0)]; a.choose(all) }
         .Cut => { if a.copy_objects() { a.delete_objects(); a.acting("Cut") } }
         .Copy => { let _ = a.copy_objects() }
@@ -39,6 +45,7 @@ fn App.run(mut a: App, act: Act) needs { Desk } {
 
         .NewFolder => a.new_file("folder")
         .NewSceneFile => a.new_file("scene")
+        .NewPrefab => a.new_file("prefab")
         .NewMaterial => a.new_file("material")
         .NewPhysics => a.new_file("physics")
         .ShowInExplorer => { let path = a.chosen_file(); Desk.show(join(a.work.path, if path.is_empty() { a.folder_here() } else { path })) }
@@ -52,7 +59,7 @@ fn App.run(mut a: App, act: Act) needs { Desk } {
         .Make(n) => a.make(n, if n == .EmptyChild { a.doc.active() } else { 0 })
         .MakeParent => a.make_parent()
         .Center => a.center_on_children()
-        .ClearParent => { let tops = [id for id in a.doc.scene.tops(a.doc.chosen) if a.doc.scene.parent(id) != 0]; if a.doc.scene.move_to(tops, 0, 1_000_000) { a.acting("Clear Parent"); a.show_chosen = true } }
+        .ClearParent => { let tops = [id for id in a.doc.scene.tops(a.doc.chosen) if a.doc.scene.parent(id) != 0]; if a.may_move(tops, 0) && a.doc.scene.move_to(tops, 0, 1_000_000) { a.acting("Clear Parent"); a.show_chosen = true } }
         .First => a.to_end(true)
         .Last => a.to_end(false)
         .MoveToView => { let p = scene.tidy3(a.views[a.view_at()].goal.pivot); for id in a.doc.scene.tops(a.doc.chosen) { a.doc.scene.set_position(id, p) }; a.acting("Move To View") }
@@ -93,7 +100,7 @@ fn App.run(mut a: App, act: Act) needs { Desk } {
         .GridReset => { a.tools.grid_size = 1.0; a.tools.grid_axis = 1; a.grid_said() }
         .Flat2D => { let n = a.view_at(); a.flip_2d(n) }
         // Later stages bring these; `can` has told people.
-        .SaveTemplate | .Build | .BuildRun | .SelectRoot | .NewScript | .NewPrefab | .Later(_) | .Scripting => {}
+        .SaveTemplate | .Build | .BuildRun | .NewScript | .Later(_) | .Scripting => {}
     }
     a.ui.again = true
 }

@@ -51,6 +51,15 @@ pub struct App {
     hub: Hub = Hub {}
     work: Work
     doc: Doc
+    /// The scene that waits while a prefab is open, and prefabs that wait for others; the last one is next.
+    under: Vec<Doc> = []
+    /// How many scenes were opened so far.
+    docs: u64 = 0
+    /// The prefabs that were read, and when their files changed.
+    shelf: scene.Shelf = scene.Shelf {}
+    prefab_times: Map<str, i64> = Map.new()
+    /// The views look at what is chosen as soon as it was drawn.
+    frame_soon: bool = false
     stage: show.Stage = show.Stage {}
     draw: render.Renderer
     views: Vec<View>
@@ -244,7 +253,12 @@ pub fn App.frame(mut a: App, mut g: gfx.Gpu, events: [gui.Event], time: f64, wid
 priv fn App.draw_pictures(mut a: App, mut g: gfx.Gpu) needs { Desk } {
     let down = a.ui.input.down
     // Going on to the next field with Tab ends a step too.
-    if !a.playing() && !(down[0] || down[1] || down[2]) && (a.ui.focus == 0 || a.ui.focus != a.typing) { a.doc.commit() }
+    if !a.playing() && !(down[0] || down[1] || down[2]) && (a.ui.focus == 0 || a.ui.focus != a.typing) {
+        a.keep_one_top()
+        a.doc.commit()
+        // A prefab is saved as people work on it, so that they see its copies follow.
+        if a.doc.prefab && a.doc.is_dirty() { a.save_prefab() }
+    }
     a.typing = a.ui.focus
     let stamp = a.stage.stamp
     let quality = a.work.project.picked("Quality", "shadow_resolution")
@@ -257,6 +271,7 @@ priv fn App.draw_pictures(mut a: App, mut g: gfx.Gpu) needs { Desk } {
         a.stage.hear(a.doc.scene.touched, a.doc.scene.moved)
     } else { let (touched, moved) = a.doc.scene.take_news(); a.stage.hear(touched, moved) }
     a.build_stage(mut g)
+    if a.frame_soon { a.frame_soon = false; a.frame_chosen() }
     // The window was described with what the scene looked like before.
     if a.stage.stamp != stamp { a.ui.wake = 0.0 }
     let stamp = a.stage.stamp
@@ -266,7 +281,7 @@ priv fn App.draw_pictures(mut a: App, mut g: gfx.Gpu) needs { Desk } {
         let now: Option<(u64, render.Eye, bool)> = .Some((stamp, v.eye, v.lights))
         if v.drawn == now && v.help == v.drawn_help { continue }
         let (eye, help) = (v.eye, v.help.clone())
-        if a.views[n].lights { a.draw.draw(mut g, mut a.views[n].screen, eye, a.stage.seen, help) } else {
+        if a.views[n].lights && !a.doc.prefab { a.draw.draw(mut g, mut a.views[n].screen, eye, a.stage.seen, help) } else {
             // Without the scene's lights, one shines from where the camera is.
             let world = render.World { things: a.stage.seen.things.clone(), lamps: [render.Lamp { kind: .Sun, ahead: eye.ahead(), strength: 0.9 }], air: a.stage.seen.air }
             a.draw.draw(mut g, mut a.views[n].screen, eye, world, help)

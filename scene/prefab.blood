@@ -84,7 +84,8 @@ fn pairs(was: Vec<Part>, now: Vec<Part>) -> Vec<(Option<u64>, Option<u64>)> {
 }
 
 /// What a copy has of its own.
-@derive(Copy, Eq, Show) pub enum Own { Values, Part(u64), NewPart(u64), LostPart(u64), NewObject, LostObject(u64) }
+@derive(Copy, Eq, Show) pub enum Own { Values, Part(u64), Value(u64, u64), NewPart(u64), LostPart(u64), NewObject, LostObject(u64) }
+/// `Value` is one field of a component: `overrides` never lists it, but it can be applied and taken back.
 /// `id` is the object in the scene; for one that is missing, the object that it was inside of.
 @derive(Eq, Show) pub struct Override { id: u64, own: Own, name: str }
 
@@ -151,6 +152,7 @@ pub fn Scene.revert(mut s: Scene, top: u64, prefab: Scene, x: Override) {
     match x.own {
         .Values => s.change(x.id) { mut o => copy_values(mut o, was, x.id == top) }
         .Part(at) => { if s.copy_of(x.id).source_part(was, at) is .Some(p) { s.change(x.id) { mut o => o.parts[at] = p.clone() } } }
+        .Value(at, i) => { if s.copy_of(x.id).source_part(was, at) is .Some(p) { s.change(x.id) { mut o => o.parts[at].values[i] = p.values[i].clone() } } }
         .NewPart(at) => s.change(x.id) { mut o => let _ = o.parts.try_remove(at) }
         .LostPart(at) => s.change(x.id) { mut o => let _ = try o.parts.insert(std.num.min(at, o.parts.len()), was.parts[at].clone()) }
         .NewObject => s.remove(x.id)
@@ -183,9 +185,9 @@ pub fn Scene.apply(mut s: Scene, top: u64, mut prefab: Scene, x: Override) {
     let to = back.get_cloned(x.id) ?? 0
     match x.own {
         .Values => prefab.change(to) { mut o => copy_values(mut o, here, x.id == top) }
-        .Part(at) => {
+        .Part(at) | .Value(at, _) => {
             let was = prefab.copy_of(to)
-            for (a, b) in pairs(was.parts, here.parts) { if b == .Some(at) { if a is .Some(i) { prefab.change(to) { mut o => o.parts[i] = here.parts[at].clone() } } } }
+            for (a, b) in pairs(was.parts, here.parts) { if b == .Some(at) { if a is .Some(i) { prefab.change(to) { mut o => if x.own is .Value(_, v) { o.parts[i].values[v] = here.parts[at].values[v].clone() } else { o.parts[i] = here.parts[at].clone() } } } } }
         }
         .NewPart(at) => prefab.change(to) { mut o => o.parts.push(here.parts[at].clone()) }
         .LostPart(at) => prefab.change(to) { mut o => let _ = o.parts.try_remove(at) }
@@ -212,8 +214,8 @@ pub fn Scene.apply(mut s: Scene, top: u64, mut prefab: Scene, x: Override) {
 
 /// Makes a prefab out of an object, which becomes its first copy. An object that is a copy of another
 /// prefab already gives a variant: it still follows that one.
-pub fn Scene.make_prefab(mut s: Scene, k: Kinds, id: u64, file: str) -> Scene {
-    s.loosen(id, Shelf {})
+pub fn Scene.make_prefab(mut s: Scene, k: Kinds, id: u64, file: str, shelf: Shelf) -> Scene {
+    s.loosen(id, shelf)
     let out = Scene { light: k.make("Lighting") }
     let ids: Map<u64, u64> = Map.new()
     for old in s.family(id) {
@@ -347,6 +349,29 @@ priv fn merged_part(p: Part, was: Part, next: Part) -> Part {
     if p.values.len() == was.values.len() && p.values.len() == next.values.len() { for i in 0..p.values.len() { if p.values[i] == was.values[i] { out.values[i] = next.values[i].clone() } } }
     if p.rest == was.rest { out.rest = next.rest.clone() }
     out
+}
+
+/// Lets the steps that can be undone follow a prefab as well, so that undoing one does not bring back
+/// what the prefab said earlier. When objects came or went, the steps no longer fit and are forgotten:
+/// then this returns false. `s` is the scene after it followed.
+pub fn History.follow(mut h: History, s: Scene, file: str, old: Scene, new: Scene) -> bool {
+    let same = old.len() == new.len() && !old.family(old.root()).any({ id => !new.has(id) || new.kids(id) != old.kids(id) })
+    if !same { h.steps.clear(); h.at = 0; return false }
+    for step in mut h.steps {
+        for c in mut step.changes {
+            let ids = if s.top_of(c.id) is 0 { Map.new() } else { s.copy_ids(s.top_of(c.id), new.root()) }
+            c.before = followed(c.before, ids, file, old, new)
+            c.after = followed(c.after, ids, file, old, new)
+        }
+    }
+    true
+}
+priv fn followed(o: Option<Object>, ids: Map<u64, u64>, file: str, old: Scene, new: Scene) -> Option<Object> {
+    let .Some(x) = o else { return .None }
+    let .Some(l) = x.link else { return o.clone() }
+    if l.file != file { return o.clone() }
+    let from = if l.id == 0 { old.root() } else { l.id }
+    .Some(merged(x, old.copy_of(from).seen(ids), new.copy_of(from).seen(ids), l.id == 0))
 }
 
 /// Takes a new form of a prefab. Other prefabs on the shelf that hold copies of it follow at once.

@@ -201,6 +201,18 @@ test "a double click selects a word" {
     }
 }
 
+test "two quick drags are no double click" {
+    provide { std.sys.Host } {
+        let w = window()?
+        let s = "hello world"
+        type_in(mut w, mut s, [])
+        type_in(mut w, mut s, [at(20.0, 10.0), DOWN])
+        type_in(mut w, mut s, [at(60.0, 10.0), UP])
+        type_in(mut w, mut s, [at(20.0, 10.0), DOWN])
+        assert w.ui.input.clicks == 1
+    }
+}
+
 /// A number with a letter in front, and the same one as people see it: whether it changed.
 priv fn turn(mut w: Window, mut x: f64, events: [gui.Event]) -> bool {
     w.begin(events)

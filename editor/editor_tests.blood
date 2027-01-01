@@ -103,6 +103,11 @@ priv fn Session.line(s: Session, name: str) -> str {
     for n in 1u64..9u64 { if s.app.ui.find(name, n) is .Some((x, y)) { if x < 230.0 { return "$x $y" } } }
     "0 0"
 }
+/// A file in the right part of the Project window, which stands below the views.
+priv fn Session.asset(s: Session, name: str) -> str {
+    for n in 1u64..12u64 { if s.app.ui.find(name, n) is .Some((x, y)) { if x > 230.0 && y > 500.0 { return "$x $y" } } }
+    "0 0"
+}
 priv fn v(x: f64, y: f64, z: f64) -> math.DVec3 { math.DVec3 { x, y, z } }
 
 test "paths and names of files" {
@@ -424,6 +429,102 @@ test "materials are made, painted onto objects, changed and undone" {
         assert s.does("key F2\nwait 0.1\ntype Blue\nkey Enter\nwait 0.3")
         let o = s.app.doc.scene.copy_of(id)
         assert s.app.kinds.assets(o.parts[part], "materials") == ["Assets/Blue.mat"] && !editor.Desk.exists("${s.app.work.path}/Assets/Red.mat")
+    }
+}
+
+test "prefabs are made by dragging, opened, changed, applied and taken back" {
+    provide { std.sys.Host, editor.Desk.InMemory } {
+        let s = started()?
+        let id = s.makes("3D Object", "Cube")
+        let ball = s.makes("3D Object", "Sphere")
+        let file = "Assets/Cube.prefab"
+        let full = "${s.app.work.path}/$file"
+        s.app.doc.open.insert(id, true)
+        assert s.does("drag ${s.line("Sphere")} to ${s.line("Cube")}\nwait 0.1") && s.app.doc.scene.parent(ball) == id
+        // From the Hierarchy into the Project window.
+        assert s.does("click 600 700\nwait 0.1\ndrag ${s.line("Cube")} to 600 700\nwait 0.3\nsee \"Cube\"") && editor.Desk.exists(full)
+        assert s.app.doc.scene.link(id) == .Some(scene.Link { file: file.clone(), id: 0 }) && s.app.doc.scene.top_of(ball) == id
+        // Two more copies, one into the Hierarchy and one into the Scene view.
+        assert s.does("drag ${s.asset("Cube")} to 100 300\nwait 0.2\ndrag ${s.asset("Cube")} to 420 380\nwait 0.2\nkey Ctrl+S\nwait 0.2")
+        let all = s.app.doc.scene.copies(file)
+        assert all.len() == 3 && s.app.doc.scene.len() == 8 && s.place(all[2]).position.y == 0.0 && s.app.doc.scene.name(all[2]) == "Cube (2)"
+        // Opened by itself, changed, and closed again: every copy follows, and the scene needs no saving.
+        assert s.does("double ${s.asset("Cube")}\nwait 0.5\nsee \"Saved as you work\"") && s.app.doc.prefab && s.app.doc.scene.len() == 2
+        let light = s.makes("Light", "Point Light")
+        assert s.app.doc.scene.parent(light) == s.app.doc.scene.root()
+        assert s.does("click \"SampleScene\"\nwait 0.3\ngone \"Saved as you work\"") && !s.app.doc.prefab && !s.app.doc.is_dirty() && s.app.doc.scene.len() == 11
+        // One copy gets values of its own, which the Overrides show; applied, all have them.
+        s.app.choose([all[0]])
+        assert s.does("wait 0.1")
+        s.app.doc.scene.change(all[0]) { mut o => o.place.scale = v(2.0, 2.0, 2.0); let _ = o.parts.try_remove(2) }
+        s.app.acting("Test")
+        assert s.does("wait 0.1\nclick \"Overrides\"\nwait 0.1\nsee \"Cube: Box Collider (removed)\"\nclick \"Apply All\"\nwait 0.3")
+        for c in all { assert s.place(c).scale == v(2.0, 2.0, 2.0) && s.app.doc.scene.copy_of(c).parts.len() == 2 }
+        assert editor.read_text(full)?.contains("\"scale\": [2, 2, 2]")
+        s.app.doc.scene.change(all[1]) { mut o => o.tag = "Player" }
+        s.app.choose([all[1]])
+        assert s.does("wait 0.1\nclick \"Overrides\"\nwait 0.1\nclick \"Revert All\"\nwait 0.2") && s.app.doc.scene.copy_of(all[1]).tag == "Untagged"
+        // Another program changes the file.
+        editor.write_text(full, editor.read_text(full)?.replace("[2, 2, 2]", "[3, 3, 3]"))?
+        s.app.prefab_times.insert(file.clone(), 0)
+        assert s.does("wait 3.2") && s.place(all[1]).scale == v(3.0, 3.0, 3.0)
+        // What is saved comes back, also under another name of the file.
+        assert s.does("key Ctrl+S\nwait 0.1")
+        s.app.choose_files([file])
+        assert s.does("key F2\nwait 0.1\ntype Box\nkey Enter\nwait 0.3") && s.app.doc.scene.copies("Assets/Box.prefab").len() == 3
+        assert s.does("key Ctrl+S\nwait 0.1")
+        let path = s.app.doc.path.clone()
+        s.app.load_scene(path)
+        assert s.app.doc.scene.len() == 11 && s.app.doc.scene.copies("Assets/Box.prefab").len() == 3 && s.app.log.count(.Error) == 0 && s.app.log.count(.Warning) == 0
+        // Unpacked, it is an object like others.
+        s.app.choose([all[0]])
+        s.app.run(.Unpack)
+        assert s.does("wait 0.1") && s.app.doc.scene.copies("Assets/Box.prefab").len() == 2
+    }
+}
+
+test "components have a menu, and so do fields that differ from their prefab" {
+    provide { std.sys.Host, editor.Desk.InMemory } {
+        let s = started()?
+        let id = s.makes("3D Object", "Cube")
+        // Places in the Inspector: names of fields, and the buttons at the right of the titles.
+        let trigger = s.app.ui.find("Is Trigger", 1) ?? (0.0, 0.0)
+        let title = s.app.ui.find("Box Collider", 1) ?? (0.0, 0.0)
+        assert s.does("click 1269 ${title.1}\nwait 0.1\nclick \"Move Up\"\nwait 0.1") && s.app.kinds.list[s.app.doc.scene.copy_of(id).parts[1].kind].label == "Box Collider"
+        assert s.does("key Ctrl+Z\nwait 0.1\nclick 1269 ${title.1}\nwait 0.1\nclick \"Remove Component\"\nwait 0.1") && s.app.doc.scene.copy_of(id).parts.len() == 2
+        assert s.does("key Ctrl+Z\nwait 0.1\nclick 1269 142\nwait 0.1\nsee \"Reset Position\"\nkey Escape")
+        s.app.run(.MakePrefab)
+        assert s.does("wait 0.2")
+        let down = (s.app.ui.find("Is Trigger", 1) ?? (0.0, 0.0)).1
+        assert down > trigger.1
+        assert s.does("click 1092 $down\nwait 0.1\nright 1000 $down\nwait 0.1\nclick \"Revert\"\nwait 0.1") && s.app.doc.scene.copy_of(id).parts[2].values[0] == .On(false)
+        assert s.does("click 1092 $down\nwait 0.1\nright 1000 $down\nwait 0.1\nclick \"Apply to Prefab 'Cube'\"\nwait 0.1")
+        assert editor.read_text("${s.app.work.path}/Assets/Cube.prefab")?.contains("\"is_trigger\": true")
+        // The Console has a menu for its messages.
+        assert s.does("click \"Console\"\nwait 0.1")
+        assert s.does("right 600 600\nwait 0.1\nsee \"Copy All\"\nclick \"Clear\"\nwait 0.1\nkey Escape")
+    }
+}
+
+test "a material is dropped on an object in the view, and several objects are changed at once" {
+    provide { std.sys.Host, editor.Desk.InMemory } {
+        let s = started()?
+        let id = s.makes("3D Object", "Cube")
+        assert s.does("click 100 10\nmove \"Create\"\nclick \"Material\"\nwait 0.2\ntype Red\nkey Enter\nwait 0.3")
+        assert s.does("drag ${s.asset("Red")} to ${s.at(v(0.0, 0.0, 0.0))}\nwait 0.2")
+        let text = s.app.doc.scene.save(s.app.kinds, "test", s.app.shelf)
+        assert text.contains("Assets/Red.mat") && s.app.doc.scene.len() == 3
+        // Where there is nothing, a material changes nothing.
+        assert s.does("drag ${s.asset("Red")} to 300 480\nwait 0.2") && s.app.doc.scene.save(s.app.kinds, "test", s.app.shelf) == text
+        // Two objects at once: both get the height, and keep what else differs.
+        let ball = s.makes("3D Object", "Sphere")
+        s.app.doc.scene.set_position(ball, v(3.0, 0.0, 0.0))
+        s.app.choose([id, ball])
+        assert s.does("wait 0.2")
+        let row = (s.app.ui.find("Position", 1) ?? (0.0, 0.0)).1
+        assert s.does("click 1180 $row\nkey Ctrl+A\ntype 2\nkey Enter\nwait 0.1")
+        assert s.place(id).position == v(0.0, 2.0, 0.0) && s.place(ball).position == v(3.0, 2.0, 0.0)
+        assert s.does("key Ctrl+Z\nwait 0.1") && s.place(id).position.y == 0.0 && s.place(ball).position.y == 0.0
     }
 }
 

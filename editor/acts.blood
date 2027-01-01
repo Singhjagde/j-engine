@@ -4,7 +4,7 @@ namespace editor
 @derive(Copy, Eq, Show)
 pub enum Act {
     NewScene, OpenScene, Recent(u64), Save, SaveAs, SaveTemplate, NewProject, OpenProject, SaveProject, Build, BuildRun, Exit
-    Undo, Redo, SelectAll, DeselectAll, SelectChildren, SelectRoot, Invert, Cut, Copy, Paste, PasteInside, Duplicate, Rename, Delete
+    Undo, Redo, SelectAll, DeselectAll, SelectChildren, SelectRoot, MakePrefab, OpenPrefab, PrefabFile, Unpack, UnpackAll, Invert, Cut, Copy, Paste, PasteInside, Duplicate, Rename, Delete
     Frame, LockView, Search, Play, Pause, Step
     NewFolder, NewScript, NewSceneFile, NewMaterial, NewPhysics, NewPrefab, ShowInExplorer, OpenFile, CopyPath, Import, Dependencies, Refresh, Properties
     Make(New), MakeParent, Later(u64), Center, ClearParent, First, Last, MoveToView, AlignWithView, AlignView, FlipActive
@@ -84,7 +84,7 @@ pub fn all_acts() -> Vec<ActInfo> {
     row(mut a, .SelectAll, "select_all", "Edit", "Select All", "", 0, ctrl('A'))
     row(mut a, .DeselectAll, "deselect_all", "Edit", "Deselect All", "", 0, shift('D'))
     row(mut a, .SelectChildren, "select_children", "Edit", "Select Children", "", 0, shift('C'))
-    row(mut a, .SelectRoot, "select_prefab_root", "Edit", "Select Prefab Root", "", 4, ctrl_shift('R'))
+    row(mut a, .SelectRoot, "select_prefab_root", "Edit", "Select Prefab Root", "", 0, ctrl_shift('R'))
     row(mut a, .Invert, "invert_selection", "Edit", "Invert Selection", "", 0, ctrl('I'))
     row(mut a, .Cut, "cut", "Edit", "Cut", "", 0, ctrl('X'))
     row(mut a, .Copy, "copy", "Edit", "Copy", "copy", 0, ctrl('C'))
@@ -106,7 +106,7 @@ pub fn all_acts() -> Vec<ActInfo> {
     row(mut a, .NewFolder, "create_folder", "Assets", "Folder", "folder", 0, .None)
     row(mut a, .NewSceneFile, "create_scene", "Assets", "Scene", "c-scene", 0, .None)
     row(mut a, .NewScript, "create_script", "Assets", "Blood Script", "c-script", 3, .None)
-    row(mut a, .NewPrefab, "create_prefab", "Assets", "Prefab", "prefab", 4, .None)
+    row(mut a, .NewPrefab, "create_prefab", "Assets", "Prefab", "prefab", 0, .None)
     row(mut a, .NewMaterial, "create_material", "Assets", "Material", "material", 0, .None)
     row(mut a, .NewPhysics, "create_physics_material", "Assets", "Physics Material", "c-physic", 0, .None)
     row(mut a, .ShowInExplorer, "show_in_explorer", "Assets", "Show in Explorer", "", 0, .None)
@@ -120,6 +120,11 @@ pub fn all_acts() -> Vec<ActInfo> {
     for (n, keys) in [(New.Empty, ctrl_shift('N')), (.EmptyChild, alt_shift('N')), (.Cube, .None), (.Sphere, .None), (.Capsule, .None), (.Cylinder, .None), (.Plane, .None), (.Quad, .None), (.Sprite, .None), (.LineShape, .None), (.Sun, .None), (.Point, .None), (.Spot, .None), (.Camera, .None)] {
         row(mut a, .Make(n), "make_${n.title().replace(" ", "_")}", "GameObject", n.title(), n.icon(), 0, keys)
     }
+    row(mut a, .MakePrefab, "make_prefab", "GameObject", "Create Prefab from Selection", "prefab", 0, .None)
+    row(mut a, .OpenPrefab, "open_prefab", "GameObject", "Open Prefab", "prefab", 0, .None)
+    row(mut a, .PrefabFile, "select_prefab_asset", "GameObject", "Select Prefab Asset", "", 0, .None)
+    row(mut a, .Unpack, "unpack_prefab", "GameObject", "Unpack Prefab", "", 0, .None)
+    row(mut a, .UnpackAll, "unpack_prefab_completely", "GameObject", "Unpack Prefab Completely", "", 0, .None)
     row(mut a, .MakeParent, "create_empty_parent", "GameObject", "Create Empty Parent", "object", 0, ctrl_shift('G'))
     let more = later_objects()
     for i in 0..more.len() { row(mut a, .Later(i), "later_${more[i].0}_${more[i].1}", "GameObject", more[i].1, more[i].2, more[i].3, .None) }

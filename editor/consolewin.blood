@@ -17,6 +17,7 @@ fn App.show_console(mut a: App) {
     a.ui.bar(bar, 2.0, 1.0)
     if a.ui.button("Clear", face: .Bar, tip: "Empty the Console") { a.log.clear() }
     let menu = a.ui.key("clear menu")
+    let one = a.ui.key("line menu")
     if a.ui.button("Clear Options", face: .Bar, tight: true, icon: "drop", tip: "When the Console empties itself") { let b = a.ui.button_id("Clear Options", "drop"); a.below(menu, b) }
     if a.ui.menu(menu, [gui.Item { text: "Clear on Play", act: .Some(1u8), on: .Some(a.log.clear_on_play) }]).is_some() { a.log.clear_on_play = !a.log.clear_on_play }
     a.ui.divider()
@@ -64,7 +65,7 @@ fn App.show_console(mut a: App) {
         }
         a.ui.close()
         if m.pressed || m.right { a.log.chosen = .Some(i); a.ui.again = true }
-        if m.right { let (x, y) = a.ui.mouse(); let one = a.ui.key("line menu"); a.ui.show_popup(one, x, y) }
+        if m.right { let (x, y) = a.ui.mouse(); a.ui.show_popup(one, x, y) }
     }
     a.ui.end_rows(list)
     // New lines stay in sight until people scroll up themselves.
@@ -89,7 +90,6 @@ fn App.show_console(mut a: App) {
     a.ui.close()
     a.ui.close()
 
-    let one = a.ui.key("line menu")
     let items: Vec<gui.Item<u8>> = [gui.Item { text: "Copy", icon: "copy", act: .Some(1), keys: .Some(gui.Shortcut { key: 'C', ctrl: true }) }, gui.Item { text: "Copy All", act: .Some(2) }, gui.Item { line: true }, gui.Item { text: "Clear", act: .Some(3) }]
     let did = a.ui.menu(one, move items) ?? 0
     if did == 0 && a.has_focus(.Console) && a.ui.focus == 0 && !a.ui.is_covered() {

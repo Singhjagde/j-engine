@@ -53,7 +53,7 @@ fn App.make(mut a: App, n: New, parent: u64) {
 }
 
 /// The middle of what the Scene view looks at, in round numbers.
-priv fn App.place_for_new(a: App) -> math.DVec3 {
+fn App.place_for_new(a: App) -> math.DVec3 {
     let p = a.views[a.view_at()].now.pivot
     math.DVec3 { x: std.f64.round(p.x * 2.0) / 2.0, y: std.f64.round(p.y * 2.0) / 2.0, z: std.f64.round(p.z * 2.0) / 2.0 }
 }
@@ -63,6 +63,7 @@ fn App.make_parent(mut a: App) {
     let tops = a.doc.scene.tops(a.doc.chosen)
     if tops.is_empty() { return }
     let parent = a.doc.scene.parent(tops[0])
+    if !a.may_move(tops, 1 << 50) { return }
     let at = a.doc.scene.rank(tops[0])
     let middle = math.DVec3 { x: 0.0, y: 0.0, z: 0.0 }
     for id in tops { middle = middle.add(a.doc.scene.position(id)) }

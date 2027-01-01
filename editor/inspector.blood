@@ -22,6 +22,8 @@ struct Inspect {
     /// The object whose menu is open, and which of its components: 1000 stands for the Transform.
     menu_of: u64 = 0
     menu_part: u64 = 0
+    /// The field that was clicked with the right button, for what differs from a prefab.
+    menu_field: u64 = 0
 }
 
 /// What the Inspector shows: objects or one file.
@@ -45,13 +47,16 @@ fn App.show_inspector(mut a: App) needs { Desk } {
     let active = objects[objects.len() - 1]
     let list = a.ui.area("inspector", gui.Style { pad: gui.Edges { b: 12.0 } })
     a.object_head(objects, active)
+    if objects.len() == 1 { a.prefab_line(active) }
     a.show_place(objects, active)
     let o = a.doc.scene.copy_of(active)
     for i in 0..o.parts.len() { a.show_part(objects, active, i) }
     a.show_materials(objects, active)
     a.add_button(objects, list)
-    a.ui.end_area(list)
+    // Inside the area, because a name of a menu counts only where it was given.
     a.part_menu()
+    a.field_menu()
+    a.ui.end_area(list)
     // A file that is dropped on the empty part goes to the object.
     if a.carry.files.len() == 1 && objects.len() == 1 && a.ui.within(a.ui.key("inspector")) && a.takes_file(active, a.carry.files[0]) {
         a.carry.fits = true
@@ -150,13 +155,17 @@ priv fn App.show_place(mut a: App, objects: Vec<u64>, active: u64) {
     if !e.open { return }
     a.ui.group(dir: .Column, w: gui.GROW, gap: 2.0, pad: gui.Edges { l: 18.0, t: 4.0, r: 6.0, b: 7.0 })
     let p = a.doc.scene.place(active)
+    let link = a.doc.scene.link(active)
+    let from: Option<scene.Place> = if a.doc.scene.source(active, a.shelf) is .Some(x) { .Some(x.place) } else { .None }
     let all = [a.doc.scene.place(id) for id in objects]
     for (k, label, tip) in [(0u64, "Position", "In meters, from the place of its parent"), (1, "Rotation", "In degrees around the axes, as seen from its parent"), (2, "Scale", "1 is its own size. Negative numbers mirror it.")] {
         let pick: math.DVec3 = match k { 0 => p.position, 1 => p.euler, _ => p.scale }
         let values: Vec<f64> = [pick.x, pick.y, pick.z]
         let mixed: u32 = 0
         for o in all { let v = match k { 0 => o.position, 1 => o.euler, _ => o.scale }; if v.x != pick.x { mixed |= 1 }; if v.y != pick.y { mixed |= 2 }; if v.z != pick.z { mixed |= 4 } }
-        let _ = a.ui.prop(label, tip: tip)
+        // The top of a copy stands where it likes, which is no difference.
+        let own = if from is .Some(x) { match k { 0 => x.position != p.position && link is .Some(l) && l.id != 0, 1 => x.euler != p.euler && link is .Some(l) && l.id != 0, _ => x.scale != p.scale } } else { false }
+        let _ = a.ui.prop(label, tip: tip, strong: own)
         if k == 2 { if a.ui.button("even", face: .Flat, tight: true, small: true, icon: if a.look.even { "link" } else { "unlock" }, on: a.look.even, tip: "Keep the proportions: all three change together") { a.look.even = !a.look.even } }
         if a.ui.axes(label, mut values, gui.NumberLook {}, mixed) {
             let old = [pick.x, pick.y, pick.z]
@@ -215,10 +224,14 @@ priv fn App.show_part(mut a: App, objects: Vec<u64>, active: u64, i: u64) {
     if kind.stage > 0 { a.ui.group(w: gui.GROW, pad: gui.edges(6.0)); a.ui.help_box("This works from stage ${kind.stage} on (${stage_name(kind.stage)}). Until then it is kept with the scene.", .Info); a.ui.close() }
     a.ui.open(a.ui.key("fields $i"), dir: .Column, w: gui.GROW, gap: 2.0, pad: gui.Edges { l: 18.0, t: 4.0, r: 6.0, b: 7.0 })
     let now = p.clone()
-    let around = a.around(false)
+    let from: Option<scene.Part> = if a.doc.scene.source(active, a.shelf) is .Some(x) { o.source_part(x, i) } else { .None }
+    let around = Around { from, ..a.around(false) }
     let did = show_fields(mut a.ui, a.kinds, mut now, others, a.doc.scene, around)
     a.ui.close()
-    for x in did { a.field_did(objects, p, now, n, x) }
+    for x in did {
+        if x.did == .Menu { a.look.menu_of = active; a.look.menu_part = i; a.look.menu_field = x.field; let (mx, my) = a.ui.mouse(); let m = a.ui.key("field menu"); a.ui.hide_popups(); a.ui.show_popup(m, mx, my); continue }
+        a.field_did(objects, p, now, n, x)
+    }
 }
 
 /// What the title of a Mesh Filter says: the shape that it holds.
@@ -244,7 +257,7 @@ priv fn App.field_did(mut a: App, objects: Vec<u64>, old: scene.Part, now: scene
         .Changed => a.change_part(objects, old.kind, n, "Change ${f.label}") { mut p => take_change(mut p.values[x.field], old.values[x.field], now.values[x.field]) }
         .Pick(at) => a.start_pick(Pick { target: .Field { objects: objects.clone(), kind: old.kind, n, field: x.field, at }, type: picked_type(f.type), start: value_at(old.values[x.field], at) })
         .Show(at) => a.show_value(value_at(old.values[x.field], at))
-        .Nothing | .Over => {}
+        .Nothing | .Over | .Menu => {}
     }
 }
 
@@ -257,10 +270,23 @@ fn App.show_value(mut a: App, v: scene.Value) {
     match v { .Object(id) => a.choose([id]), .Asset(path) => a.show_file(path), _ => {} }
 }
 
-@derive(Copy, Eq, Show) enum PartAct { Reset, Remove, Up, Down, Copy, PasteNew, PasteValues, CopyPosition, CopyRotation, CopyScale, ResetPosition, ResetRotation, ResetScale }
+@derive(Copy, Eq, Show) enum PartAct { Reset, Remove, Up, Down, Copy, PasteNew, PasteValues, CopyPosition, CopyRotation, CopyScale, ResetPosition, ResetRotation, ResetScale, Apply, Revert }
+
+/// The menu of a field that differs from its prefab.
+priv fn App.field_menu(mut a: App) needs { Desk } {
+    let menu = a.ui.key("field menu")
+    if !a.ui.popup_shows(menu) { return }
+    let id = a.look.menu_of
+    let name = if a.doc.scene.link(id) is .Some(l) { stem(base_name(l.file)) } else { "" }
+    let items: Vec<gui.Item<bool>> = [gui.Item { text: "Apply to Prefab '$name'", act: .Some(true), off: a.playing() }, gui.Item { text: "Revert", act: .Some(false) }]
+    let .Some(apply) = a.ui.menu(menu, move items) else { return }
+    let list: Vec<scene.Override> = [scene.Override { id, own: .Value(a.look.menu_part, a.look.menu_field), name: a.doc.scene.name(id) }]
+    let top = a.doc.scene.top_of(id)
+    if apply { a.apply_to_prefab(top, list) } else { a.revert_to_prefab(top, list) }
+}
 
 /// The menu of a component.
-priv fn App.part_menu(mut a: App) {
+priv fn App.part_menu(mut a: App) needs { Desk } {
     let menu = a.ui.key("part menu")
     if !a.ui.popup_shows(menu) { return }
     let (id, i) = (a.look.menu_of, a.look.menu_part)
@@ -278,6 +304,14 @@ priv fn App.part_menu(mut a: App) {
         gui.Item { text: "Move Up", act: .Some(.Up), off: i == 0 }, gui.Item { text: "Move Down", act: .Some(.Down), off: i + 1 >= o.parts.len() }
         gui.Item { line: true }, gui.Item { text: "Copy Component", act: .Some(.Copy), off: kind == 0 }, gui.Item { text: "Paste Component As New", act: .Some(.PasteNew), off: a.look.copied.is_none() }, gui.Item { text: "Paste Component Values", act: .Some(.PasteValues), off: !same }
     ] }
+    // What a copy of a prefab has of its own can go into the prefab, or go.
+    let top = a.doc.scene.top_of(id)
+    let own: Vec<scene.Override> = if top == 0 { [] } else if a.doc.scene.link(top) is .Some(l) { if a.shelf.at.get_view(l.file) is .Some(p) { [x.clone() for x in a.doc.scene.overrides(top, p) if x.id == id && if place { x.own == .Values } else { x.own == .Part(i) || x.own == .NewPart(i) }] } else { [] } } else { [] }
+    if !own.is_empty() {
+        items.push(gui.Item { line: true })
+        items.push(gui.Item { text: "Apply to Prefab", act: .Some(.Apply), off: a.playing() })
+        items.push(gui.Item { text: "Revert to Prefab", act: .Some(.Revert) })
+    }
     let .Some(act) = a.ui.menu(menu, move items) else { return }
     let objects = a.inspected().0
     let label = if place { "Transform" } else if kind == 0 { o.parts[i].name.clone() } else { a.kinds.list[kind].label.clone() }
@@ -285,6 +319,8 @@ priv fn App.part_menu(mut a: App) {
     let zero = math.DVec3 { x: 0.0, y: 0.0, z: 0.0 }
     let one = math.DVec3 { x: 1.0, y: 1.0, z: 1.0 }
     match act {
+        .Apply => a.apply_to_prefab(top, own)
+        .Revert => a.revert_to_prefab(top, own)
         .Reset => {
             if place { a.change_all(objects, "Reset Transform") { mut x => x.place = scene.Place {} } } else { let fresh = a.kinds.make_at(kind); a.change_part(objects, kind, n, "Reset $label") { mut p => p.values = fresh.values.clone(); p.on = true } }
         }

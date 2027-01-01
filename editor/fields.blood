@@ -12,11 +12,14 @@ struct Around {
     off: bool = false
     /// The key of a field that shows somewhere else already.
     skip: str = ""
+    /// The same component in the prefab that the object is a copy of.
+    from: Option<scene.Part> = .None
 }
 
 /// What somebody did with a field. `at` is the place in a list.
+/// `Menu` is a right click on the name of a field that differs from its prefab.
 /// `Over` tells that what is dragged would fit here.
-@derive(Copy, Eq, Show) enum Did { Nothing, Changed, Pick(u64), Show(u64), Over }
+@derive(Copy, Eq, Show) enum Did { Nothing, Changed, Menu, Pick(u64), Show(u64), Over }
 @derive(Copy, Eq, Show) struct Touched { field: u64, did: Did }
 
 /// Shows every field of `p` that counts now. `others` are the same component of the other chosen
@@ -34,7 +37,8 @@ fn show_fields(mut ui: gui.Ui, k: scene.Kinds, mut p: scene.Part, others: Vec<sc
         for o in others { if i < o.values.len() { mixed |= differs(p.values[i], o.values[i]) } }
         // What only counts with a tick above it stands a little to the right.
         let depth: u64 = (if f.group.is_empty() { 0 } else { 1 }) + if f.when is .Some(w) && (w.words.contains("on") || w.words.contains("some")) { 1 } else { 0 }
-        let did = show_field(mut ui, k, f, mut p.values[i], mixed, depth, s, around)
+        let strong = if around.from is .Some(x) { i < x.values.len() && x.values[i] != p.values[i] } else { false }
+        let did = show_field(mut ui, k, f, mut p.values[i], mixed, depth, s, around, strong)
         if did != .Nothing { out.push(Touched { field: i, did }) }
     }
     out
@@ -52,13 +56,13 @@ fn take_change(mut value: scene.Value, old: scene.Value, new: scene.Value) {
     value = new.clone()
 }
 
-priv fn show_field(mut ui: gui.Ui, k: scene.Kinds, f: scene.Field, mut v: scene.Value, mixed: u32, depth: u64, s: scene.Scene, around: Around) -> Did {
+priv fn show_field(mut ui: gui.Ui, k: scene.Kinds, f: scene.Field, mut v: scene.Value, mixed: u32, depth: u64, s: scene.Scene, around: Around, strong: bool) -> Did {
     if f.type is .List(inner) { return show_list(mut ui, k, f, inner[0], mut v, depth, s, around) }
-    let strong = false
     let name = ui.prop(f.label, depth: depth, tip: f.tip, strong: strong, off: around.off)
+    let asked = strong && ui.touch(name).right
     let did = show_value(mut ui, k, f.key, f.type, mut v, mixed, name, 0, s, around)
     ui.close()
-    did
+    if asked { .Menu } else { did }
 }
 
 /// The value itself, at the right end of a line whose name has the id `name`.

@@ -1,0 +1,324 @@
+/// Prefabs in the editor: making them, putting copies into the scene, opening them by themselves, and
+/// deciding what a copy has of its own. How copies follow their file is the work of `scene.Shelf`.
+namespace editor
+
+pub const PREFAB_END: str = ".prefab"
+
+/// Reads a prefab and those that it holds, unless this was done before. A file that holds itself ends
+/// at some depth, where the scene reports it as missing.
+fn App.read_prefab(mut a: App, path: str, depth: u64 = 0) needs { Desk } {
+    if a.shelf.at.contains_str(path) || depth > 20 { return }
+    let full = join(a.work.path, path)
+    if !Desk.exists(full) { return }
+    let problems: Vec<str> = []
+    let text = read_text(full) catch { e => { a.log.add(.Error, "$path cannot be read: ${e.why}"); return } }
+    for other in scene.prefabs_in(text) { a.read_prefab(other, depth + 1) }
+    let s = scene.Scene.load(a.kinds, text, mut problems, a.shelf) catch { e => { a.log.add(.Error, "$path cannot be read: ${e.why}"); return } }
+    for p in problems { a.log.add(.Warning, "$path: $p") }
+    if s.root() == 0 { a.log.add(.Error, "$path holds no object."); return }
+    a.shelf.at.insert(path.clone(), s)
+    a.prefab_times.insert(path.clone(), Desk.info(full).1)
+}
+
+/// Reads the prefabs that a file names, before the file itself.
+fn App.read_prefabs_of(mut a: App, text: str) needs { Desk } { for p in scene.prefabs_in(text) { a.read_prefab(p) } }
+
+priv fn App.write_prefab(mut a: App, path: str) -> bool needs { Desk } {
+    let full = join(a.work.path, path)
+    let text = if a.shelf.at.get_view(path) is .Some(p) { p.save(a.kinds, VERSION, a.shelf) } else { return false }
+    let done = try { Desk.make_folder(folder_of(full))?; write_text(full, text)? }
+    if done is .Err(e) { a.say(.Error, "${base_name(path)} could not be saved: ${e.why}"); return false }
+    a.prefab_times.insert(path.clone(), Desk.info(full).1)
+    true
+}
+
+/// Lets every open scene follow prefabs that changed.
+priv fn App.spread(mut a: App, news: Vec<(str, scene.Scene, scene.Scene)>) {
+    for (file, old, new) in news {
+        if a.doc.path != file { a.doc.follow(file, old, new) }
+        for d in mut a.under { if d.path != file { d.follow(file, old, new) } }
+    }
+    a.stage.dirty = true
+    a.ui.again = true
+}
+
+/// Takes a prefab's news over. That is no step for Undo, as the file has changed for good.
+priv fn Doc.follow(mut d: Doc, file: str, old: scene.Scene, new: scene.Scene) {
+    let clean = !d.is_dirty()
+    d.commit()
+    if !d.scene.follow(file, old, new) { return }
+    d.scene.forget()
+    if !d.history.follow(d.scene, file, old, new) { d.saved_at = if clean { .Some(0) } else { .None } } else if clean { d.saved_at = .Some(d.history.at) }
+    d.mend()
+}
+
+/// Takes over what other programs changed in prefabs, and forgets those that are gone.
+fn App.look_at_prefabs(mut a: App) needs { Desk } {
+    let root = a.work.path.clone()
+    for path in a.prefab_times.keys_view().to_vec() {
+        let time = Desk.info(join(root, path)).1
+        if !Desk.exists(join(root, path)) {
+            // Without it, scenes write down everything about its copies, so that nothing is lost.
+            a.shelf.at.shift_remove(path)
+            a.prefab_times.shift_remove(path)
+            a.ui.again = true
+            continue
+        }
+        if a.prefab_times.get_cloned_str(path) == .Some(time) { continue }
+        let problems: Vec<str> = []
+        // A program that is still writing the file keeps it to itself. The next look tries again.
+        let text = read_text(join(root, path)) catch { _ => continue }
+        a.prefab_times.insert(path.clone(), time)
+        a.read_prefabs_of(text)
+        let s = scene.Scene.load(a.kinds, text, mut problems, a.shelf) catch { e => { a.log.add(.Error, "$path cannot be read: ${e.why}"); continue } }
+        for p in problems { a.log.add(.Warning, "$path: $p") }
+        if s.root() == 0 { a.log.add(.Error, "$path holds no object."); continue }
+        if a.doc.prefab && a.doc.path == path { let d = Doc { scene: s.clone(), path: path.clone(), prefab: true }; a.set_doc(d) }
+        for d in mut a.under { if d.prefab && d.path == path { d.scene = s.clone(); d.history = scene.History {}; d.saved_at = .Some(0); d.mend() } }
+        let news = a.shelf.put(path, s)
+        a.spread(news)
+    }
+}
+
+/// The names of files cannot hold everything that names of objects can.
+priv fn file_name(name: str) -> str {
+    let out = ""
+    for c in name.trim().chars() {
+        let bad = c < 32 || c == '/' || c == '\\' || c == ':' || c == '*' || c == '?' || c == '"' || c == '<' || c == '>' || c == '|'
+        if bad { out.push("_") } else { std.text.push_scalar(mut out, c) }
+    }
+    while out.ends_with(".") { out = out[0..out.len() - 1].clone() }
+    if name_problem(out).is_empty() { out } else { "Prefab" }
+}
+
+/// Makes a prefab of an object, which becomes its first copy.
+fn App.make_prefab(mut a: App, id: u64, folder: str) needs { Desk } {
+    if a.playing() { a.say(.Warning, "Stop the game first: what it made is gone when it ends."); return }
+    if a.doc.prefab && id == a.doc.scene.root() { a.say(.Warning, "${a.doc.scene.name(id)} is the prefab that is open already."); return }
+    a.doc.commit()
+    let path = a.free_path(folder, file_name(a.doc.scene.name(id)), PREFAB_END)
+    let old = a.doc.scene.link(id)
+    let s = a.doc.scene.make_prefab(a.kinds, id, path, a.shelf)
+    let _ = a.shelf.put(path, s)
+    if !a.write_prefab(path) { a.shelf.at.shift_remove(path); a.doc.commit(); a.undo(); return }
+    a.acting("Create Prefab ${a.doc.scene.name(id)}")
+    a.log.add(.Message, if old is .Some(l) && l.id == 0 { "$path is a variant of ${l.file}: it follows that prefab." } else { "Made $path" })
+    a.work.files.next_look = 0.0
+}
+
+/// Puts a copy of a prefab into the scene. Without a place it stands where new things do.
+fn App.place_prefab(mut a: App, path: str, parent: u64, at: Option<math.DVec3>) -> u64 needs { Desk } {
+    a.read_prefab(path)
+    let .Some(p) = a.shelf.at.get_cloned_str(path) else { a.say(.Error, "${base_name(path)} cannot be read. The Console says why."); return 0 }
+    if a.doc.prefab && a.shelf.holds(path, a.doc.path) { a.say(.Warning, "${stem(base_name(path))} cannot go into ${a.doc.name()}, because it would hold itself."); return 0 }
+    let up = if parent == 0 && a.doc.prefab { a.doc.scene.root() } else { parent }
+    let name = a.doc.scene.free_name(p.name(p.root()), up)
+    let id = a.doc.scene.add_prefab(p, path, up)
+    a.doc.scene.change(id) { mut o => o.name = name.clone() }
+    if at is .Some(to) { a.doc.scene.set_position(id, scene.tidy3(to)) }
+    a.acting("Place $name")
+    a.choose([id])
+    id
+}
+
+/// Opens a prefab by itself. The scene waits below it and comes back in the end.
+fn App.open_prefab(mut a: App, path: str) needs { Desk } {
+    if a.playing() { a.stop_playing() }
+    if a.doc.prefab && a.doc.path == path { return }
+    // It may be open already, below the one that shows.
+    if a.under.any({ d => d.prefab && d.path == path }) { while a.doc.path != path { a.leave_prefab() }; return }
+    a.read_prefab(path)
+    let .Some(p) = a.shelf.at.get_cloned_str(path) else { a.say(.Error, "${base_name(path)} cannot be read. The Console says why."); return }
+    a.doc.commit()
+    a.doc.looks = [v.goal for v in a.views]
+    let d = Doc { scene: p, path: path.clone(), prefab: true }
+    d.open.insert(d.scene.root(), true)
+    let root = d.scene.root()
+    let old = a.doc.clone()
+    a.set_doc(d)
+    a.under.push(old)
+    a.doc.chosen = [root]
+    a.doc.commit()
+    a.doc.saved_at = .Some(a.doc.history.at)
+    a.frame_soon = true
+}
+
+/// Goes back to what was open before the prefab. Its changes are saved already, or are now.
+fn App.leave_prefab(mut a: App) needs { Desk } {
+    if a.under.is_empty() { return }
+    a.doc.commit()
+    if a.doc.is_dirty() { a.save_prefab() }
+    let .Ok(old) = try a.under.pop() else { return }
+    let looks = old.looks.clone()
+    a.set_doc(old)
+    for n in 0..std.num.min(looks.len(), a.views.len()) { a.views[n].goal = looks[n]; a.views[n].now = looks[n] }
+    a.show_chosen = true
+}
+fn App.leave_prefabs(mut a: App) needs { Desk } { while !a.under.is_empty() { a.leave_prefab() } }
+
+/// Writes the open prefab into its file, and lets the scenes below it follow.
+fn App.save_prefab(mut a: App) needs { Desk } {
+    let s = a.doc.scene.clone()
+    s.forget()
+    let _ = s.take_news()
+    let path = a.doc.path.clone()
+    let news = a.shelf.put(path, s)
+    let _ = a.write_prefab(path)
+    a.doc.saved_at = .Some(a.doc.history.at)
+    a.spread(news)
+}
+
+/// Goes before each step of a prefab ends: it has one object at the top, so what was made beside that
+/// one goes inside.
+fn App.keep_one_top(mut a: App) {
+    if !a.doc.prefab || a.doc.scene.roots.len() < 2 { return }
+    let top = a.doc.scene.root()
+    let others = [id for id in a.doc.scene.roots if id != top]
+    let _ = a.doc.scene.move_to(others, top, 1_000_000)
+    a.doc.open.insert(top, true)
+}
+
+/// Whether objects can get another parent. What belongs to a copy of a prefab cannot, as the copy would
+/// no longer fit its file.
+fn App.may_move(mut a: App, ids: Vec<u64>, parent: u64) -> bool {
+    for id in ids {
+        if a.doc.scene.parent(id) == parent { continue }
+        if a.doc.prefab && id == a.doc.scene.root() { a.say(.Warning, "${a.doc.scene.name(id)} is the top of the prefab, so it stays there."); return false }
+        if a.doc.scene.link(id) is .Some(l) { if l.id != 0 { a.say(.Warning, "${a.doc.scene.name(id)} belongs to a copy of ${stem(base_name(l.file))}, so it cannot get another parent. Open the prefab to change how it is built, or unpack the copy."); return false } }
+    }
+    true
+}
+
+/// The top of the copy that the active object belongs to, or 0.
+fn App.active_copy(a: App) -> u64 { a.doc.scene.top_of(a.doc.active()) }
+
+fn App.unpack(mut a: App, all: bool) {
+    let tops = [id for id in a.doc.chosen if a.doc.scene.link(id) is .Some(l) && l.id == 0]
+    for id in tops { a.doc.scene.unpack(id, a.shelf, all) }
+    a.acting(if all { "Unpack Prefab Completely" } else { "Unpack Prefab" })
+}
+
+/// Writes things that a copy has of its own into the prefab, for all copies.
+fn App.apply_to_prefab(mut a: App, top: u64, list: Vec<scene.Override>) needs { Desk } {
+    let .Some(l) = a.doc.scene.link(top) else { return }
+    let .Some(p) = a.shelf.at.get_cloned_str(l.file) else { return }
+    if a.doc.prefab && list.any({ x => x.own == .NewObject && a.doc.scene.family(x.id).any({ k => a.doc.scene.link(k) is .Some(y) && a.shelf.holds(y.file, l.file) }) }) { a.say(.Warning, "${a.doc.scene.name(top)} would hold itself."); return }
+    a.doc.commit()
+    // From the last to the first, so that the numbers of components stay right while some go.
+    for i in 0..list.len() { a.doc.scene.apply(top, mut p, list[list.len() - 1 - i]) }
+    p.forget()
+    let _ = p.take_news()
+    a.acting("Apply to ${stem(base_name(l.file))}")
+    a.doc.commit()
+    let news = a.shelf.put(l.file, p)
+    let _ = a.write_prefab(l.file)
+    a.spread(news)
+    a.tell(.Message, "${stem(base_name(l.file))} is saved, and its copies follow.")
+}
+
+fn App.revert_to_prefab(mut a: App, top: u64, list: Vec<scene.Override>) {
+    let .Some(l) = a.doc.scene.link(top) else { return }
+    let .Some(p) = a.shelf.at.get_cloned_str(l.file) else { return }
+    for i in 0..list.len() { a.doc.scene.revert(top, p, list[list.len() - 1 - i]) }
+    a.acting("Revert ${a.doc.scene.name(top)}")
+}
+
+/// What a copy has of its own, in words.
+priv fn App.own_words(a: App, x: scene.Override, p: scene.Scene) -> (str, str) {
+    let o = a.doc.scene.copy_of(x.id)
+    match x.own {
+        .Values => ("${x.name}: place or settings", a.object_icon(x.id))
+        .Part(i) | .Value(i, _) => ("${x.name}: ${a.part_title(o.parts[i])}", a.part_icon(o.parts[i]))
+        .NewPart(i) => ("${x.name}: ${a.part_title(o.parts[i])} (added)", a.part_icon(o.parts[i]))
+        .LostPart(i) => {
+            let from = if a.doc.scene.source(x.id, a.shelf) is .Some(s) { s.parts } else { [] }
+            if i < from.len() { ("${x.name}: ${a.part_title(from[i])} (removed)", a.part_icon(from[i])) } else { (x.name.clone(), "") }
+        }
+        .NewObject => ("${x.name} (added)", a.object_icon(x.id))
+        .LostObject(_) => ("${x.name} (removed)", "object")
+    }
+}
+priv fn App.part_title(a: App, p: scene.Part) -> str { if p.kind == 0 { p.name.clone() } else { a.kinds.list[p.kind].label.clone() } }
+priv fn App.part_icon(a: App, p: scene.Part) -> str { if p.kind == 0 { "warning" } else { a.kinds.list[p.kind].icon.clone() } }
+
+/// The line of the Inspector for the top of a copy: open the prefab, show its file, see what differs.
+fn App.prefab_line(mut a: App, id: u64) needs { Desk } {
+    let .Some(l) = a.doc.scene.link(id) else { return }
+    if l.id != 0 || a.doc.prefab && id == a.doc.scene.root() && !a.shelf.at.contains_str(l.file) { return }
+    let t = a.ui.theme
+    a.ui.group(w: gui.GROW, gap: 5.0, y: .Middle, pad: gui.Edges { l: 6.0, r: 6.0, b: 6.0 }, fill: t.heading)
+    let .Some(p) = a.shelf.at.get_cloned_str(l.file) else {
+        a.ui.icon("prefab", gui.WHITE)
+        a.ui.text("Missing prefab: ${l.file}", color: .Some(t.text_missing), w: gui.GROW)
+        a.ui.close()
+        return
+    }
+    a.ui.text("Prefab")
+    if a.ui.button("Open", tip: "Change ${l.file}, for all its copies") { a.ui.close(); a.open_prefab(l.file); return }
+    if a.ui.button("Select", tip: "Show ${l.file} in the Project window") { a.show_file(l.file) }
+    a.ui.fill()
+    let list = a.doc.scene.overrides(id, p)
+    let menu = a.ui.key("overrides")
+    if a.ui.button("Overrides", arrow: true, tip: "What this copy has of its own") { let r = a.ui.rect(a.ui.button_id("Overrides")); a.ui.show_popup(menu, r.right() - 320.0 * a.text_part(), r.bottom() + 2.0) }
+    a.ui.close()
+    if !a.ui.popup(menu, dir: .Column, w: .Px(320.0 * a.text_part()), pad: gui.edges(8.0), gap: 5.0) { return }
+    a.ui.text("Overrides to ${stem(base_name(l.file))}", font: .Strong)
+    a.ui.rule()
+    if list.is_empty() { a.ui.text("This copy is like its prefab.", color: .Some(t.text_dim)) }
+    let did: Option<(bool, Vec<scene.Override>)> = .None
+    for i in 0..std.num.min(list.len(), 14) {
+        let (words, icon) = a.own_words(list[i], p)
+        a.ui.open(a.ui.key_at("override", i), w: gui.GROW, gap: 5.0, y: .Middle)
+        if !icon.is_empty() { a.ui.icon(icon, gui.WHITE) }
+        a.ui.text(words, w: gui.GROW)
+        if a.ui.button("Apply", small: true, off: a.playing(), tip: "Change the prefab and all its copies") { did = .Some((true, [list[i].clone()])) }
+        if a.ui.button("Revert", small: true, tip: "Take back what this copy has of its own") { did = .Some((false, [list[i].clone()])) }
+        a.ui.close()
+    }
+    if list.len() > 14 { a.ui.text("and ${list.len() - 14} more", color: .Some(t.text_dim)) }
+    if !list.is_empty() {
+        a.ui.rule()
+        a.ui.group(w: gui.GROW, gap: 6.0, x: .End)
+        if a.ui.button("Revert All") { did = .Some((false, list.clone())) }
+        if a.ui.button("Apply All", off: a.playing()) { did = .Some((true, list.clone())) }
+        a.ui.close()
+    }
+    a.ui.close()
+    if did is .Some(d) { if d.1.len() == list.len() { a.ui.hide_popup(menu) }; if d.0 { a.apply_to_prefab(id, d.1) } else { a.revert_to_prefab(id, d.1) } }
+}
+
+/// The line above an open prefab that leads back. It stands in the Hierarchy instead of the scene's line.
+fn App.prefab_head(mut a: App, height: f32) needs { Desk } {
+    let t = a.ui.theme
+    a.ui.open(a.ui.key("prefab head"), w: gui.GROW, h: .Px(height), y: .Middle, gap: 4.0, solid: true, pad: gui.Edges { l: 2.0, r: 4.0 }, fill: if t.dark { t.deep } else { t.heading })
+    let back = a.ui.button("back", face: .Flat, tight: true, small: true, icon: "left", tip: "Back to ${a.under[a.under.len() - 1].name()}")
+    a.ui.icon("prefab", gui.WHITE, a.ui.icon_size())
+    a.ui.text(a.doc.name(), font: .Strong, color: .Some(t.text_strong), w: gui.GROW)
+    a.ui.close()
+    if back { a.leave_prefab() }
+}
+
+/// The way from the scene to the open prefab, above the Scene view. Each part leads back to it.
+fn App.prefab_crumbs(mut a: App) needs { Desk } {
+    if !a.doc.prefab || a.under.is_empty() { return }
+    let t = a.ui.theme
+    a.ui.group(w: gui.GROW, h: .Px(a.ui.line_height() + 4.0), y: .Middle, gap: 4.0, pad: gui.sides(6.0, 0.0), fill: t.heading, clip: true)
+    let to: Option<u64> = .None
+    for i in 0..a.under.len() {
+        let id = a.ui.key_at("crumb", i)
+        let m = a.ui.touch(id)
+        a.ui.open(id, solid: true, y: .Middle, gap: 4.0)
+        a.ui.icon(if a.under[i].prefab { "prefab" } else { "c-scene" }, gui.WHITE)
+        a.ui.text(a.under[i].name(), color: .Some(if m.over { t.text_strong } else { t.text }))
+        a.ui.close()
+        a.ui.icon("fold-shut", t.text_dim, 9.0)
+        if m.clicked { to = .Some(i) }
+    }
+    a.ui.icon("prefab", gui.WHITE)
+    a.ui.text(a.doc.name(), font: .Strong, color: .Some(t.text_strong))
+    a.ui.fill()
+    a.ui.text("Saved as you work", color: .Some(t.text_dim))
+    a.ui.close()
+    a.ui.rule()
+    if to is .Some(i) { while a.under.len() > i { a.leave_prefab() } }
+}

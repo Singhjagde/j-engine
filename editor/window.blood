@@ -45,6 +45,9 @@ pub fn App.open_project(mut a: App, path: str) needs { Desk } {
         a.views[n].drawn = .None
     }
     a.stage.forget()
+    a.under = []
+    a.shelf = scene.Shelf {}
+    a.prefab_times.clear()
     a.set_doc(blank(a.kinds))
     if !state.scene.is_empty() && Desk.exists(join(p, state.scene)) { a.load_scene(state.scene) }
     for x in mut a.projects { if x.path == p { x.opened = a.now; x.missing = false } }
@@ -67,6 +70,9 @@ fn App.close_project(mut a: App) needs { Desk } {
     a.save_all()
     let path = a.work.path.clone()
     a.work = Work { project: Book.read(PROJECT_SETTINGS) }
+    a.under = []
+    a.shelf = scene.Shelf {}
+    a.prefab_times.clear()
     a.set_doc(blank(a.kinds))
     a.stage.forget()
     a.front = .Nothing
@@ -318,6 +324,10 @@ fn App.why_off(a: App, x: ActInfo) -> str {
         .PasteInside => if a.clip.is_empty() || !some { "off" } else { "" }
         .Paste => if a.clip.is_empty() { "off" } else { "" }
         .Step => if a.playing() { "" } else { "off" }
+        .MakePrefab => if some && !a.playing() { "" } else { "off" }
+        .SelectRoot | .OpenPrefab | .PrefabFile => if a.active_copy() != 0 { "" } else { "off" }
+        .Unpack | .UnpackAll => if a.doc.scene.link(a.doc.active()) is .Some(l) && l.id == 0 && !a.playing() { "" } else { "off" }
+        .SaveAs => if a.doc.prefab { "off" } else { "" }
         _ => ""
     }
 }

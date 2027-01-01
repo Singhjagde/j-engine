@@ -97,6 +97,7 @@ fn App.is_locked(a: App, id: u64) -> bool {
 
 fn App.show_scene(mut a: App, mut g: gfx.Gpu, n: u64) needs { Desk } {
     a.scene_bar(n)
+    a.prefab_crumbs()
     let id = a.ui.key("view")
     let r = a.ui.rect(id)
     let (w, h) = (std.f32.round(r.w * a.ui.scale).to_u32(), std.f32.round(r.h * a.ui.scale).to_u32())
@@ -115,6 +116,7 @@ fn App.show_scene(mut a: App, mut g: gfx.Gpu, n: u64) needs { Desk } {
         let angle = a.prefs.number("Scene View", "field_of_view")
         let f = Frame { eye: a.views[n].eye_now(angle, a.tools.layers), w: r.w, h: r.h, at: math.Vec3.ZERO, turn: math.Quat.IDENTITY }
         a.steer(n, id, r, f)
+        if a.carry.files.len() == 1 && a.ui.within(id) && !a.playing() { a.drop_on_view(n, r, f) }
         a.glide(n)
         a.look_for_view(n, r)
         a.show_signs(n)
@@ -473,6 +475,44 @@ priv fn App.surface_under(a: App, f: Frame, x: f32, y: f32) -> Option<math.Vec3>
     .None
 }
 
+/// A file that is dropped on the view: a prefab gets a copy where the mouse is, a material paints what is
+/// there, and a picture becomes a sprite.
+priv fn App.drop_on_view(mut a: App, n: u64, r: gui.Rect, f: Frame) needs { Desk } {
+    let (wx, wy) = a.ui.mouse()
+    let (x, y) = (wx - r.x, wy - r.y)
+    let path = a.carry.files[0].clone()
+    let kind = asset_kind(path)
+    if kind != "prefab" && kind != "material" && kind != "texture" { return }
+    let hit = a.objects_at(n, f, x, y)
+    let on = if hit.is_empty() { 0 } else { hit[0] }
+    if on != 0 && a.takes_file(on, path) { a.carry.fits = true; if a.carry.dropped { a.give_file(on, path) }; return }
+    if kind == "material" { return }
+    a.carry.fits = true
+    if !a.carry.dropped { return }
+    a.last_view = n
+    let at = a.ground_under(n, f, x, y)
+    if kind == "prefab" { let _ = a.place_prefab(path, 0, .Some(at)); return }
+    let o = new_object(a.kinds, .Sprite)
+    o.name = a.doc.scene.free_name(stem(base_name(path)), 0)
+    o.place.position = at
+    let id = a.doc.scene.add(o)
+    a.give_file(id, path)
+    a.choose([id])
+}
+
+/// Where something that is dropped would stand: on what is under the mouse, on the ground, or in front.
+priv fn App.ground_under(a: App, n: u64, f: Frame, x: f32, y: f32) -> math.DVec3 {
+    let (from, way) = f.ray(x, y)
+    let pivot = a.views[n].now.pivot
+    if a.views[n].two_d { let p = math.DVec3.from_f32(from); return scene.tidy3(math.DVec3 { x: p.x, y: p.y, z: 0.0 }) }
+    for (_, d) in a.draw.pick_all(a.stage.seen, from, way, a.tools.layers) { return rounded(from.add(way.scale(d))) }
+    if way.y < -0.01 && from.y > 0.0 { let d = -from.y / way.y; if d < 500.0 { return rounded(from.add(way.scale(d))) } }
+    let away = pivot.sub(math.DVec3.from_f32(from)).length().to_f32()
+    rounded(from.add(way.scale(away)))
+}
+priv fn rounded(p: math.Vec3) -> math.DVec3 { math.DVec3 { x: cents(p.x), y: cents(p.y), z: cents(p.z) } }
+priv fn cents(x: f32) -> f64 { std.f64.round(x.to_f64() * 100.0) / 100.0 }
+
 /// Ends a click or a box: chooses what is under the mouse or inside the box.
 priv fn App.end_box(mut a: App, n: u64, f: Frame, x: f32, y: f32, add: bool, flip: bool) {
     let Point { x: px, y: py } = a.views[n].press
@@ -482,6 +522,10 @@ priv fn App.end_box(mut a: App, n: u64, f: Frame, x: f32, y: f32, add: bool, fli
         // A click on what is chosen already goes on to what lies behind it.
         let at = found.find_index({ id => a.doc.chosen.len() == 1 && a.doc.chosen[0] == id }) ?? found.len()
         let id = if flip || add || at >= found.len() { found[0] } else { found[(at + 1) % found.len()] }
+        // The first click takes a copy of a prefab as a whole, the next one the part under the mouse.
+        let top = a.doc.scene.top_of(found[0])
+        if top != 0 && !flip && !add && !a.doc.chosen.any({ c => a.doc.scene.is_inside(c, top) }) { a.choose([top]); return }
+        if top != 0 && a.doc.chosen.len() == 1 && a.doc.chosen[0] == top && found[0] != top && !flip && !add { a.choose([found[0]]); return }
         if flip || add { a.flip_choice(id) } else { a.choose([id]) }
         return
     }
